@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: zh-TW
+reviews:
+  profile: chill
+  poem: false
+  auto_review:
+    enabled: true
+    base_branches:
+      - dev
+  path_instructions:
+    - path: "**/*.go"
+      instructions: "防護層不能有可關閉的選項或旁路。檢查分層方向 entity ← usecase ← repository ← 根套件。"
+    - path: "**/*_test.go"
+      instructions: "開頭必須有 //go:build test。例外：example/example_test.go 不加 tag；tests/notag_test.go 必須保留 //go:build !test，用來攔截沒帶 tag 的測試執行。"
