@@ -19,7 +19,7 @@ behaviors: [output-number-verify]
 - 仍對不到的數字，在所在行尾加 ` ⚠未核對`，結尾補空行與 `有 N 個數字無法對到工具資料`。沒有未核對數字時，文字原樣不動。
 - 複核失敗、額度用完、逾時（`timeout`）、取消、回覆不是 JSON 陣列、`Ask` panic，都保留標記，不放行。
 - provider 是 remote 時：送去複核的工具資料與回答先套遮蔽。被遮掉的數字無法核對，不算錯，不標記也不送出。複核資料每段先遮再截，截斷處不會留下半個沒遮的數字。`hideResult` 的工具資料不進複核資料。
-- 驗證器本身失敗或 panic（例如 `KnownNumbers` 失敗）時，`RunTurn` 保留原回答，在結尾加 `⚠ 這則回答未能完成核對`（只加一次），並寫稽核 `output_flag`，`Reason` 為 `驗證器失敗`。
+- 驗證器本身失敗或 panic（例如 `KnownNumbers` 失敗）時，`RunTurn` 保留原回答，把這則訊息的 `Message.Unverified` 設為 `true`，並寫稽核 `output_flag`，`Reason` 為 `驗證器失敗`。回答文字不加任何句子：模型寫得出同樣的句子，畫面分不出是誰寫的。`Unverified` 只有 cuirass 會設，app 照它在回答區外畫「這則回答未能完成核對」。
 - 驗證器卡住時，這一輪不會被拖住。受本輪逾時管轄，逾時就中止。
 - 這個標記只給畫面看，不影響其他防護。
 

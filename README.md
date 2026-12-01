@@ -532,6 +532,7 @@ agent, err := cuirass.New(cuirass.AgentOptions{ /* … */ Restore: &restored })
 - **輸出的連結與圖片**:每則送出的 `message`(包含出錯、中止的半截回答與帶工具呼叫的中間訊息)都會拿掉非 https 連結;markdown 圖片 `![…](…)` 不論協定一律拿掉,因為畫面自動載入圖片時,網址本身就能把資料帶出去。
 - **JSON 鍵值的機密**:工具結果裡鍵名以 key、token、secret、password、passwd、pwd 結尾(不分大小寫)的字串值會被遮(例如 `"apiKey"`、`"DB_PASSWORD"`);`max_tokens`、`keyboard` 這類鍵不遮。數字值不遮。
 - **`text_delta` 在輸出檢查之前送出**。畫面要用最後的 `message` 事件(`Final: true`)內容取代串流文字:那則可能已被攔下或改寫(例如換成「已攔下」、拿掉不安全連結、加上未核對標記)。
+- **驗證器失敗看 `Message.Unverified`**:這輪沒被中止、驗證器回 error 或 panic 時,最後那則 `message` 的 `Unverified` 是 `true`,回答文字不加任何句子(模型寫得出同樣的句子)。畫面要照這個欄位,在回答區外自己畫「這則回答未能完成核對」。驗證期間整輪逾時或被中止時不會送出最後那則 `message`,看 `turn_end` 的原因(例如 `timeout`)。`NumberVerifier` 的複核逾時不算驗證器失敗:數字照樣標 `⚠未核對`,`Unverified` 是 `false`。
 - **`TurnTimeout`** 回 ≤ 0 代表「用 `Policy.Limits.TurnTimeoutMs`」。
 
 ## 授權
