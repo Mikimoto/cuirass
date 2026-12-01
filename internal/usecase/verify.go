@@ -137,7 +137,7 @@ func NumberVerifier(timeout time.Duration) Verifier {
 		timeout = DefaultVerifyTimeout
 	}
 	return func(ctx context.Context, text string, vc VerifyCtx) (out string, err error) {
-		// KnownNumbers 等不在保護範圍內:失敗就整個 verifier 失敗(turn 加「未能完成核對」)
+		// KnownNumbers 等不在保護範圍內:失敗就整個 verifier 失敗(turn 設 Message.Unverified)
 		defer func() {
 			if r := recover(); r != nil {
 				out, err = "", fmt.Errorf("panic: %v", r)

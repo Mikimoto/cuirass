@@ -79,6 +79,9 @@ func run(out io.Writer) error {
 		case cuirass.EventMessage:
 			if e.Final {
 				fmt.Fprintln(out, "  [回答]", cuirass.TextOf(*e.Message))
+				if e.Message.Unverified { // cuirass 設的欄位,模型寫不出來
+					fmt.Fprintln(out, "  ⚠ 這則回答未能完成核對")
+				}
 			}
 		case cuirass.EventTurnEnd:
 			fmt.Fprintln(out, "  [這輪結束]", e.Reason)
