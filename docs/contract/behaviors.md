@@ -66,7 +66,7 @@
 
 ## 數字核對（output-number-verify）
 
-- `output-number-verify`：`NumberVerifier` 在最終回答標出對不到工具資料的數字；驗證器失敗時加註並寫 `output_flag`
+- `output-number-verify`：`NumberVerifier` 在最終回答標出對不到工具資料的數字；驗證器失敗時設 `Message.Unverified` 並寫 `output_flag`
 
 ## 稽核（audit-log）
 

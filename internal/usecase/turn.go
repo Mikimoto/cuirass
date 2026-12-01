@@ -55,9 +55,7 @@ type TurnResult struct {
 const (
 	blockedText = "(已攔下:回答含系統指令內容)"
 	abortedText = "已中止"
-	// unverifiedLine 驗證器失敗時加在回答結尾(R15):不放行沒標記的未核對內容(spec §11.3、§7.1)。
-	unverifiedLine = "⚠ 這則回答未能完成核對"
-	noDoneText     = "provider 沒有回傳完成訊息"
+	noDoneText  = "provider 沒有回傳完成訊息"
 )
 
 var (
@@ -558,10 +556,8 @@ func (t *turn) final(p LLMProvider, msg entity.Message) (string, error) {
 	}
 	// 驗證器都準時回來了:快照拿到的遮蔽數字併回共用集合
 	d.MaskSet.Add(vs.setCopy().Values())
-	// 迴圈後才加:之後的驗證器拿不掉
-	if failed {
-		text += "\n\n" + unverifiedLine
-	}
+	// 驗證器失敗(R15)記在欄位,不加進文字:模型寫得出同樣的句子,驗證器也拿不掉欄位
+	msg.Unverified = failed
 	text = entity.StripUnsafeLinks(text)
 	content := make([]entity.Part, 0, len(msg.Content)+1)
 	for _, part := range msg.Content {

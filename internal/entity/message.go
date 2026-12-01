@@ -54,6 +54,8 @@ type Message struct {
 	StopReason   string `json:"stopReason"` // stop | toolUse | length | error | aborted
 	ErrorMessage string `json:"errorMessage"`
 	Usage        *Usage `json:"usage"`
+	// Unverified:驗證器失敗,這則回答未能完成核對。只有 cuirass 會設;放欄位不放文字,模型才假冒不了(R15)。
+	Unverified bool `json:"unverified,omitempty"`
 	// toolResult
 	ToolCallID string `json:"toolCallId"`
 	ToolName   string `json:"toolName"`
@@ -129,7 +131,8 @@ func (m Message) MarshalJSON() ([]byte, error) {
 			StopReason   string  `json:"stopReason"`
 			Usage        *Usage  `json:"usage,omitempty"`
 			ErrorMessage string  `json:"errorMessage,omitempty"`
-		}{m.Role, content, m.Privacy, m.Ts, m.Provider, m.StopReason, m.Usage, m.ErrorMessage})
+			Unverified   bool    `json:"unverified,omitempty"`
+		}{m.Role, content, m.Privacy, m.Ts, m.Provider, m.StopReason, m.Usage, m.ErrorMessage, m.Unverified})
 	case RoleToolResult:
 		return Stringify(struct {
 			Role       string  `json:"role"`

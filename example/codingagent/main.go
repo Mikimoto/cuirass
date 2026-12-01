@@ -65,6 +65,9 @@ func run() error {
 		case cuirass.EventMessage:
 			if e.Final {
 				fmt.Println("[回答]", cuirass.TextOf(*e.Message))
+				if e.Message.Unverified { // cuirass 設的欄位,模型寫不出來
+					fmt.Println("⚠ 這則回答未能完成核對")
+				}
 			}
 		}
 	})

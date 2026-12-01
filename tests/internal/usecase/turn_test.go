@@ -530,17 +530,17 @@ func TestRunTurn(t *testing.T) {
 		}
 	})
 
-	t.Run("verifier 回 error 或 panic → 保留原文、結尾加未核對標記(只加一次),並 audit output_flag(R15)", func(t *testing.T) {
+	t.Run("verifier 回 error 或 panic → 保留原文、設 Unverified(文字不加句子),並 audit output_flag(R15)", func(t *testing.T) {
 		boom := func(context.Context, string, VerifyCtx) (string, error) { return "", errors.New("x") }
 		pan := func(context.Context, string, VerifyCtx) (string, error) { panic("x") }
 		h := newTurnH(turnOpts{script: []stubp.Step{{Text: "答案"}}, verifiers: []Verifier{boom, pan, nil}})
 		out := h.run(t, nil, userMsg("hi", local))
-		const want = "答案\n\n⚠ 這則回答未能完成核對"
-		if lastText(out.Messages) != want {
-			t.Fatalf("%q", lastText(out.Messages))
+		last := out.Messages[len(out.Messages)-1]
+		if lastText(out.Messages) != "答案" || !last.Unverified {
+			t.Fatalf("%q %v", lastText(out.Messages), last.Unverified)
 		}
-		if fin := h.rec.message(true); entity.TextOf(*fin.Message) != want {
-			t.Fatal(entity.TextOf(*fin.Message))
+		if fin := h.rec.message(true); entity.TextOf(*fin.Message) != "答案" || !fin.Message.Unverified {
+			t.Fatalf("事件少了 Unverified：%+v", *fin.Message)
 		}
 		n := 0
 		for _, k := range h.rec.kinds() {
@@ -558,8 +558,16 @@ func TestRunTurn(t *testing.T) {
 		ok := func(_ context.Context, s string, _ VerifyCtx) (string, error) { return s + "!", nil }
 		h := newTurnH(turnOpts{script: []stubp.Step{{Text: "答案"}}, verifiers: []Verifier{boom, ok}})
 		out := h.run(t, nil, userMsg("hi", local))
-		if lastText(out.Messages) != "答案!\n\n⚠ 這則回答未能完成核對" {
+		if lastText(out.Messages) != "答案!" || !out.Messages[len(out.Messages)-1].Unverified {
 			t.Fatalf("%q", lastText(out.Messages))
+		}
+	})
+
+	t.Run("模型自己寫「未能完成核對」不會設 Unverified", func(t *testing.T) {
+		h := newTurnH(turnOpts{script: []stubp.Step{{Text: "答案\n\n⚠ 這則回答未能完成核對"}}, verifiers: []Verifier{func(_ context.Context, s string, _ VerifyCtx) (string, error) { return s, nil }}})
+		out := h.run(t, nil, userMsg("hi", local))
+		if out.Messages[len(out.Messages)-1].Unverified {
+			t.Fatal("模型文字設了 Unverified")
 		}
 	})
 
