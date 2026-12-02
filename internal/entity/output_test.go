@@ -271,7 +271,9 @@ func TestNumbers(t *testing.T) {
 		}
 	})
 	t.Run("extractNumbers:跳過日期、時間、清單序號、網址、黏英文字、個位整數", func(t *testing.T) {
-		for _, s := range []string{"資料時間 2026-10-20 13:30、10-20、2026年10月、10/20", "1. 報價\n2) 新聞\nMA20 與 Q3,近 5 日\nhttps://x.tw/2024/123456"} {
+		for _, s := range []string{"資料時間 2026-10-20 13:30、10-20、2026年10月、10/20", "1. 報價\n2) 新聞\nMA20 與 Q3,近 5 日\nhttps://x.tw/2024/123456",
+			// 日期後面接逗號、句點仍是日期(全形逗號經 Half 後也是半形)
+			Half("截至 2026-08-23，資料"), "期間 2025-01～2025-12,共", "最後一筆 2026-08-23.", "10/20, 之後", Half("10-20，之後")} {
 			if got := ExtractNumbers(s); len(got) != 0 {
 				t.Errorf("%q → %v", s, got)
 			}
