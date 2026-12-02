@@ -316,8 +316,9 @@ func notDigitBefore(s string, i int) bool {
 var skipRules = []lookRule{
 	// /https?:\/\/\S+/g
 	newLookRule(`https?://[^`+jsWS+`]+`, nil, nil),
-	// /(?<!\d)(?:19|20)\d{2}\s*[-/]\s*\d{1,2}(?:\s*[-/]\s*\d{1,2})?(?![\d,.])/g
-	newLookRule(`(?:19|20)\d{2}[`+jsWS+`]*[-/][`+jsWS+`]*\d{1,2}(?:[`+jsWS+`]*[-/][`+jsWS+`]*\d{1,2})?(?P<la>[^\d,.]|\z)`, notDigitBefore, isDigit),
+	// /(?<!\d)(?:19|20)\d{2}\s*[-/]\s*\d{1,2}(?:\s*[-/]\s*\d{1,2})?(?!\d|[,.]\d)/g
+	// 結尾只擋「接著還是數字」:日期後面接標點(「2026-08-23,」;全形逗號經 Half 也成了半形)仍是日期。
+	newLookRule(`(?:19|20)\d{2}[`+jsWS+`]*[-/][`+jsWS+`]*\d{1,2}(?:[`+jsWS+`]*[-/][`+jsWS+`]*\d{1,2})?(?P<la>[^\d,.]|[,.](?:[^\d]|\z)|\z)`, notDigitBefore, isDigit),
 	// /(?<!\d)\d{4}\s*年(?:\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?)?/g
 	newLookRule(`\d{4}[`+jsWS+`]*年(?:[`+jsWS+`]*\d{1,2}[`+jsWS+`]*月(?:[`+jsWS+`]*\d{1,2}[`+jsWS+`]*日)?)?`, notDigitBefore, isDigit),
 	// /(?<!\d)\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?/g
@@ -336,8 +337,8 @@ var skipRules = []lookRule{
 		}
 		return true
 	}, isDigit),
-	// /(?<![\d.,])\d{1,2}[-/]\d{1,2}(?![\d.,])/g
-	newLookRule(`\d{1,2}[-/]\d{1,2}(?P<la>[^\d.,]|\z)`, func(s string, i int) bool {
+	// /(?<![\d.,])\d{1,2}[-/]\d{1,2}(?!\d|[.,]\d)/g
+	newLookRule(`\d{1,2}[-/]\d{1,2}(?P<la>[^\d.,]|[.,](?:[^\d]|\z)|\z)`, func(s string, i int) bool {
 		r, _, ok := prevRune(s, i)
 		return !ok || !(isDigit(r) || r == '.' || r == ',')
 	}, isDigit),
