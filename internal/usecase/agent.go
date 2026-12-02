@@ -74,6 +74,8 @@ type AgentOptions struct {
 	TurnTimeout func(ProviderInfo) time.Duration
 	// Restore 還原額度;壞值(含零值 BudgetState)一律當成整個 session 用完(entity.NewBudget)。
 	Restore *entity.BudgetState
+	// NumberUnits 是自訂單位,遮蔽與 NumberVerifier 共用;不合法 NewAgent 回錯。
+	NumberUnits []entity.NumberUnit
 }
 
 // ProviderInfo 是目前 provider 的公開資訊;不交出 Stream。
@@ -216,6 +218,9 @@ func NewAgent(o AgentOptions, newClient func(hosts []string, audit entity.AuditS
 	if err != nil {
 		return nil, err
 	}
+	if err := entity.ValidateUnits(o.NumberUnits); err != nil {
+		return nil, fmt.Errorf("number_units:%w", err)
+	}
 	active := slices.Clone(p.Tools)
 	if p.Tools == nil {
 		for _, t := range o.Tools {
@@ -283,7 +288,7 @@ func NewAgent(o AgentOptions, newClient func(hosts []string, audit entity.AuditS
 		Tools: tools, Policy: policy, Budget: entity.NewBudget(limits, o.Restore), Audit: audit, Emit: &Emitter{},
 		HTTP:    newClient(policy.Hosts, audit),
 		MaskSet: entity.NewMaskSet(), Masking: masking, Rewrite: o.Rewrite, Verifiers: slices.Clone(o.Verifiers),
-		NumberBook: entity.NewNumberBook(entity.DefaultNumberBookMax),
+		NumberBook: entity.NewNumberBook(entity.DefaultNumberBookMax), Units: slices.Clone(o.NumberUnits),
 	}
 	return a, nil
 }

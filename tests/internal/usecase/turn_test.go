@@ -166,6 +166,7 @@ type turnOpts struct {
 	leakSources func() []string
 	timeout     time.Duration
 	tool        *entity.ToolDef
+	units       []entity.NumberUnit
 }
 
 type turnH struct {
@@ -215,6 +216,7 @@ func newTurnH(o turnOpts) *turnH {
 		},
 		System:      func() string { return turnSystem },
 		LeakSources: o.leakSources,
+		Units:       o.units,
 		Tools:       map[string]entity.ToolDef{tool.Name: tool},
 		Policy:      entity.Policy{Tools: []string{tool.Name}, Limits: l},
 		Budget:      entity.NewBudget(l, nil),
@@ -1509,5 +1511,37 @@ func TestTurnIntermediateMessageStripsLinks(t *testing.T) {
 	}
 	if !strings.Contains(jsonStr(t, m.Message.Content), "[連結已移除]") || !strings.Contains(jsonStr(t, m.Message.Content), "[圖片已移除]") {
 		t.Fatalf("%s", jsonStr(t, m.Message.Content))
+	}
+}
+
+// 使用者寫「1.5K」、回答照抄,不能因為註冊了單位就被標(也不能靠複核放行)。
+func TestTurnUserUnitNumbers(t *testing.T) {
+	var reqs []LLMRequest
+	p := stubp.New(stubp.Options{
+		Script:    &[]stubp.Step{{Text: "你有 1.5K 預算、5 SOL"}, {Text: `["1.5","5"]`}},
+		OnRequest: func(r LLMRequest) { reqs = append(reqs, r) },
+	})
+	units := []entity.NumberUnit{{Name: "K", Mult: 1e3}, {Name: "SOL", Mult: 1e9}}
+	h := newTurnH(turnOpts{provider: p, units: units, verifiers: []Verifier{NumberVerifier(0)}})
+	out := h.run(t, nil, userMsg("我有 1.5K 預算、5 SOL", entity.Local))
+	if len(reqs) != 1 {
+		t.Fatalf("走了複核:%d 次請求", len(reqs))
+	}
+	if txt := entity.TextOf(out.Messages[len(out.Messages)-1]); strings.Contains(txt, "⚠未核對") || !strings.Contains(txt, "1.5K") {
+		t.Fatalf("%q", txt)
+	}
+}
+
+// 使用者訊息的數字去重後才進 NumberBook:重複的值不能把其他數字擠出 5000 筆上限(沒註冊單位也一樣)。
+func TestTurnUserNumbersDeduped(t *testing.T) {
+	user := "金額 1234.56789；" + strings.Repeat("70 USD；", 1667)
+	h := newTurnH(turnOpts{script: []stubp.Step{{Text: "好"}}})
+	h.run(t, nil, userMsg(user, entity.Local))
+	v := h.deps.NumberBook.Values()
+	if !slices.Contains(v, 1234.56789) {
+		t.Fatalf("1234.56789 被擠掉;book 有 %d 筆", len(v))
+	}
+	if n := len(v); n != 2 {
+		t.Fatalf("去重後應只有 2 筆,得到 %d", n)
 	}
 }

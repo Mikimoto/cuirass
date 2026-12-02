@@ -42,6 +42,10 @@ Security usually depends on each developer adding it by hand, and one missed or 
 - Network allowlist: tools connect through the framework's `tc.HTTP`, which only reaches allowlisted HTTPS hosts and does not follow redirects. A tool that uses `net/http` directly is not blocked yet; that needs the sandbox.
 - Secrets are masked first: tool results are masked before the model sees them; a final answer that copies the system prompt is blocked entirely; sensitive numbers can be masked before a request goes to a cloud model.
 - Numbers can be checked: with `NumberVerifier`, numbers in an answer that don't match tool data are flagged.
+  - Custom units: set `AgentOptions.NumberUnits: []cuirass.NumberUnit{{Name: "SOL", Mult: 1e9}}` and "1.5 SOL" or "1.5SOL" matches 1,523,000,000 lamports from any tool, at any nesting depth. Masking uses the same units, so a value the verifier can match is also masked before a request goes to a cloud model.
+  - Matching uses the answer's own precision on the unit's scale, so a coarse answer matches a wider range ("3 K" matches 2,500 to 3,499). Built-in units (億, 萬, 千元) work the same way. The 0.5% tolerance stays fixed, and custom units can't override built-in ones.
+  - Units are case-sensitive and must not be followed by an ASCII letter or digit: with `K` registered, "1.5k" and "12.5Kg" are not units.
+  - Invalid units make `New` return an error (`ExtractNumbers` and `FindUnverified` panic): `Name` must be 1 to 16 ASCII letters with no duplicates, and `Mult` must be finite and greater than 1.
 - Traceable: with an audit sink, tool calls, rule or limit blocks, blocked connections, and blocked output are each logged.
 
 Not done yet: the sandbox (tools that read/write files or run commands are refused at registration) and session persistence.
@@ -110,6 +114,30 @@ agent.Prompt(context.Background(), "100 美元換多少新台幣?")
 ```
 
 完整程式在 `example/example_test.go` 的 `ExampleNumberVerifier`,`go test` 會核對這段輸出。
+
+### 自訂單位
+
+工具回的單位跟回答不同時(例如工具回 lamports、回答寫 SOL,或回答寫「1.5K」),可以在 `AgentOptions` 註冊自訂單位:
+
+```go
+cuirass.New(cuirass.AgentOptions{
+	// ...
+	NumberUnits: []cuirass.NumberUnit{
+		{Name: "SOL", Mult: 1e9},
+		{Name: "K", Mult: 1e3},
+	},
+	Verifiers: []cuirass.Verifier{cuirass.NumberVerifier(0)},
+})
+```
+
+- 註冊的單位對所有工具生效,工具資料放在第幾層都一樣。
+- 回答寫「1.5 SOL」或「1.5SOL」時,已知數字先除以 1e9,再照回答的位數比對:1,523,000,000 lamports 對得上,1,560,000,000 對不上。內建的 `億`、`萬`、`千元` 也這樣比對。
+- 只認註冊的大小寫,單位後面不能再接英文字母或數字:註冊 `K` 時,「1.5k」「12.5Kg」都不算。
+- 代價是範圍變寬:回答寫「3 K」時,2,500 到 3,499 都對得上;回答寫得越粗,能對上的範圍越大。內建單位也一樣。
+- 0.5% 的誤差上限不變,自訂單位不能蓋掉內建單位。
+- 遮蔽用同一份單位:NumberVerifier 對得上的帶單位數字,送 remote 前也會被遮。遮蔽另外認隔空白的 `K`、`M`、`B` 與「5千萬」這類中文複合單位。
+- 公開的 `ExtractNumbers`、`FindUnverified` 也可以帶單位,不合法時 panic。
+- 單位不合法時 `New` 回 error:`Name` 要是 1 到 16 個 ASCII 英文字母、不重複,`Mult` 要是大於 1 的有限值。
 
 ## 安裝
 

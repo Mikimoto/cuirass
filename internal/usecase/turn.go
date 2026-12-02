@@ -44,6 +44,7 @@ type TurnDeps struct {
 	Rewrite     ContentRewrite
 	Verifiers   []Verifier
 	NumberBook  *entity.NumberBook
+	Units       []entity.NumberUnit // AgentOptions.NumberUnits,遮蔽與驗證器共用
 }
 
 // TurnResult:Messages 是本輪新增的訊息(含使用者訊息);StopReason 是 turn_end 的 reason。
@@ -284,7 +285,7 @@ type streamItem struct {
 func (t *turn) call(ctx context.Context, p LLMProvider, system string, msgs []entity.Message, tools []ToolSpec, forward bool, set *entity.MaskSet) (entity.Message, error) {
 	req, err := PrepareRequest(PrepareInput{
 		Provider: p, System: system, Messages: msgs, Tools: tools, MaxTokens: min(t.deps.Policy.Limits.MaxOutputTokens, p.MaxTokens()),
-		Rewrite: t.deps.Rewrite, MaskSet: set, Masking: t.deps.Masking, Audit: t.deps.Audit,
+		Rewrite: t.deps.Rewrite, MaskSet: set, Masking: t.deps.Masking, Units: t.deps.Units, Audit: t.deps.Audit,
 	})
 	if err != nil {
 		return entity.Message{}, err
@@ -356,7 +357,24 @@ func (t *turn) loop() (string, error) {
 	d := t.deps
 	agent := d.AgentID
 	// 只影響數字核對(多標記),不影響防護
-	_ = try(func() error { d.NumberBook.Add(entity.CollectNumbers(t.user.Content)); return nil })
+	// 另收使用者寫的「1.5K」「5 SOL」本體,回答照抄時才對得上;逐個 text part 收(串起來會黏出沒人寫過的數字)。
+	// 去重後才加:核對只看值在不在,重複的值會把其他數字擠出 NumberBook 的上限。
+	_ = try(func() error {
+		nums := entity.CollectNumbers(t.user.Content)
+		for _, p := range t.user.Content {
+			if p.Type == "text" {
+				nums = append(nums, entity.UserUnitNumbers(p.Text)...)
+			}
+		}
+		seen := map[float64]bool{}
+		nums = slices.DeleteFunc(nums, func(n float64) bool {
+			dup := seen[n]
+			seen[n] = true
+			return dup
+		})
+		d.NumberBook.Add(nums)
+		return nil
+	})
 	d.Budget.ResetTurn(agent)
 	system := entity.SecurityPreamble + "\n\n" + d.System()
 	// 順序照 Policy.Tools(Agent 預設的 Policy.Tools 就是註冊順序)
@@ -499,7 +517,7 @@ func (t *turn) final(p LLMProvider, msg entity.Message) (string, error) {
 		}
 		vs.mu.Lock()
 		defer vs.mu.Unlock()
-		return entity.MaskText(s, vs.set)
+		return entity.MaskText(s, vs.set, d.Units...)
 	}
 	vc := VerifyCtx{
 		Final: true,
@@ -513,6 +531,7 @@ func (t *turn) final(p LLMProvider, msg entity.Message) (string, error) {
 		KnownNumbers: vs.book.Values,
 		Remote:       func() bool { return remote },
 		Mask:         mask,
+		Units:        slices.Clone(d.Units),
 		// 與 Remote()/Mask 同一個 provider。任何失敗(含 panic)回 error。
 		Ask: func(actx context.Context, system, user string) (reply string, err error) {
 			defer func() {
