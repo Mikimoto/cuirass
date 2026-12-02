@@ -48,6 +48,16 @@ func TestMask(t *testing.T) {
 	t.Run("maskText:命中集合的數字換成 MASK(千分位、trunc)", func(t *testing.T) {
 		eq(t, MaskText("損益 +12,345 元,均價 1000.5", setOf(12345, 1000)), "損益 +"+MASK+" 元,均價 "+MASK)
 	})
+	t.Run("maskText:日期後接標點時,日期裡命中集合的數字照樣遮(第二輪不跳日期)", func(t *testing.T) {
+		for _, c := range [][2]string{
+			{"截至 2026-08-23，資料", "截至 " + MASK + "-08-" + MASK + "，資料"},
+			{"截至 2026-08-23,資料", "截至 " + MASK + "-08-" + MASK + ",資料"},
+			{"最後 2026-08-23.", "最後 " + MASK + "-08-" + MASK + "."},
+			{"10/23, 之後", "10/" + MASK + ", 之後"},
+		} {
+			eq(t, MaskText(c[0], setOf(23, 2026)), c[1])
+		}
+	})
 	t.Run("maskText:同一數字出現多次都遮、不在集合的不動", func(t *testing.T) {
 		eq(t, MaskText("600 與 600,現價 1050", setOf(600)), MASK+" 與 "+MASK+",現價 1050")
 	})
