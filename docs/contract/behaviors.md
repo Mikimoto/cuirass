@@ -5,6 +5,7 @@
 ## 建立 agent（agent-new-fails-closed）
 
 - `new-rejects-bad-tool`：工具名不符 `^[a-zA-Z0-9_-]{1,64}$`、重複、`Effects` 是 fs/exec 或無法辨識時，`New` 回 error
+- `new-rejects-bad-units`：`NumberUnits` 的單位名稱不是 1 到 16 個 ASCII 英文字母、重複，或倍數不是大於 1 的有限值時，`New` 回 error
 - `new-rejects-open-schema`：工具 schema 根層不是封閉的 object、用了不支援的關鍵字或值型別不對時，`New` 回 error
 - `new-rejects-bad-policy`：`Policy.Tools` 含未註冊工具、`Limits` 是負數或超過 2^53-1、`AuditFailure` 不是 `""`/`halt`/`warn` 時，`New` 回 error
 - `new-rejects-bad-provider`：沒有 provider、provider 是 nil 或重名、`InitialProvider` 找不到、`System` 是 nil 時，`New` 回 error
@@ -66,7 +67,7 @@
 
 ## 數字核對（output-number-verify）
 
-- `output-number-verify`：`NumberVerifier` 在最終回答標出對不到工具資料的數字；驗證器失敗時設 `Message.Unverified` 並寫 `output_flag`
+- `output-number-verify`：`NumberVerifier` 在最終回答標出對不到工具資料的數字，可在 `AgentOptions.NumberUnits` 註冊自訂單位（遮蔽共用同一份）；驗證器失敗時設 `Message.Unverified` 並寫 `output_flag`
 
 ## 稽核（audit-log）
 

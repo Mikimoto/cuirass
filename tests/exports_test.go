@@ -17,7 +17,7 @@ var _ = []any{
 	cuirass.ToolDef{}, cuirass.ToolCtx{}, cuirass.ToolOutput{}, cuirass.ToolRule(nil), cuirass.RuleCtx{}, cuirass.Effects(""),
 	cuirass.Schema{}, cuirass.Policy{}, cuirass.Limits{}, cuirass.HTTPClient(nil), cuirass.HTTPOptions{}, cuirass.HTTPResponse{},
 	cuirass.Message{}, cuirass.Part{}, cuirass.Usage{}, cuirass.Privacy(""), cuirass.AuditSink(nil), cuirass.AuditEvent{},
-	cuirass.BudgetState{}, cuirass.TurnState{}, cuirass.RedactPattern{}, cuirass.NumToken{}, (*cuirass.NumberBook)(nil),
+	cuirass.BudgetState{}, cuirass.TurnState{}, cuirass.RedactPattern{}, cuirass.NumToken{}, cuirass.NumberUnit{}, (*cuirass.NumberBook)(nil),
 	(*cuirass.Provider)(nil), cuirass.ProviderConfig{}, cuirass.Compat{}, cuirass.CreateDeps{},
 	cuirass.StubOptions{}, cuirass.StubStep{}, cuirass.StubCall{},
 	cuirass.EffectsNone, cuirass.EffectsNetwork, cuirass.Local, cuirass.Remote,

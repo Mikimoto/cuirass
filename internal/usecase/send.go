@@ -33,6 +33,7 @@ type PrepareInput struct {
 	Rewrite   ContentRewrite
 	MaskSet   *entity.MaskSet
 	Masking   Masking
+	Units     []entity.NumberUnit
 	Audit     entity.AuditSink
 }
 
@@ -113,7 +114,7 @@ func PrepareRequest(o PrepareInput) (LLMRequest, error) {
 				}
 				o.MaskSet.Add(snap)
 			}
-			masked = entity.MaskMessages(msgs, o.MaskSet, o.Masking.HideResult)
+			masked = entity.MaskMessages(msgs, o.MaskSet, o.Masking.HideResult, o.Units...)
 			return nil
 		})
 		if err != nil {

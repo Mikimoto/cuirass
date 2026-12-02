@@ -271,7 +271,9 @@ func TestNumbers(t *testing.T) {
 		}
 	})
 	t.Run("extractNumbers:跳過日期、時間、清單序號、網址、黏英文字、個位整數", func(t *testing.T) {
-		for _, s := range []string{"資料時間 2026-10-20 13:30、10-20、2026年10月、10/20", "1. 報價\n2) 新聞\nMA20 與 Q3,近 5 日\nhttps://x.tw/2024/123456"} {
+		for _, s := range []string{"資料時間 2026-10-20 13:30、10-20、2026年10月、10/20", "1. 報價\n2) 新聞\nMA20 與 Q3,近 5 日\nhttps://x.tw/2024/123456",
+			// 日期後面接逗號、句點仍是日期(全形逗號經 Half 後也是半形)
+			Half("截至 2026-08-23，資料"), "期間 2025-01～2025-12,共", "最後一筆 2026-08-23.", "10/20, 之後", Half("10-20，之後")} {
 			if got := ExtractNumbers(s); len(got) != 0 {
 				t.Errorf("%q → %v", s, got)
 			}
@@ -729,4 +731,166 @@ func TestMatchesWorstCaseFast(t *testing.T) {
 	if el := time.Since(start); !raceEnabled && el > 500*time.Millisecond {
 		t.Fatalf("花了 %v", el)
 	}
+}
+
+func TestNumberUnits(t *testing.T) {
+	us := []NumberUnit{{"K", 1e3}, {"M", 1e6}, {"MB", 1e6}, {"SOL", 1e9}}
+	t.Run("validateUnits:每條合法條件", func(t *testing.T) {
+		for _, u := range [][]NumberUnit{
+			{{"", 10}}, {{"ABCDEFGHIJKLMNOPQ", 10}}, {{"K1", 10}}, {{"億", 10}}, {{"Ｋ", 10}},
+			{{"K", 1e3}, {"K", 1e6}}, {{"K", 1}}, {{"K", 0.5}}, {{"K", math.Inf(1)}}, {{"K", math.NaN()}},
+		} {
+			if ValidateUnits(u) == nil {
+				t.Errorf("%v 應不合法", u)
+			}
+		}
+		if err := ValidateUnits([]NumberUnit{{"K", 1e3}, {"k", 1e3}, {"SOL", 1e9}, {"ABCDEFGHIJKLMNOP", 2}}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("extract:算單位", func(t *testing.T) {
+		for _, c := range []struct {
+			s, raw, unit string
+			base, value  float64
+		}{
+			{"1.5K", "1.5", "K", 1.5, 1500}, {"1.5 K", "1.5", "K", 1.5, 1500}, {"1.5 SOL", "1.5", "SOL", 1.5, 1.5e9},
+			{"1.5SOL", "1.5", "SOL", 1.5, 1.5e9}, {"１．５ K", "１．５", "K", 1.5, 1500}, {"1.5K，", "1.5", "K", 1.5, 1500},
+			{"1.5K。", "1.5", "K", 1.5, 1500}, {"1.5\tK", "1.5", "K", 1.5, 1500}, {"1.5\fK", "1.5", "K", 1.5, 1500},
+			{"2MB", "2", "MB", 2, 2e6}, {"0 SOL", "0", "SOL", 0, 0}, {"0.0 SOL", "0.0", "SOL", 0, 0},
+			{"1,500 K", "1,500", "K", 1500, 1.5e6}, {"5 K", "5", "K", 5, 5000},
+		} {
+			got := ExtractNumbers(c.s, us...)
+			if len(got) != 1 || got[0].Raw != c.raw || got[0].Unit != c.unit || got[0].Base != c.base || got[0].Value != c.value {
+				t.Errorf("%q → %+v", c.s, got)
+			}
+		}
+		got := ExtractNumbers("價格\n約 1.5 K", us...)
+		if len(got) != 1 || got[0].Index != 5 || got[0].Line != 1 {
+			t.Errorf("Index/Line → %+v", got)
+		}
+		long := []NumberUnit{{"ABCDEFGHIJKLMNOP", 2}}
+		if got := ExtractNumbers("3.5 ABCDEFGHIJKLMNOP", long...); len(got) != 1 || got[0].Value != 7 {
+			t.Errorf("16 字 → %+v", got)
+		}
+	})
+	t.Run("extract:不算單位時與今天相同", func(t *testing.T) {
+		for _, s := range []string{"15 March", "12.5Kg", "1.5k", "2M", "1.5K2", "1.5\nK", "1.5\rK", "1.5 K", "x1.5K", "MA20K", "12 1.5Kg%"} {
+			units := us
+			if s == "2M" {
+				units = []NumberUnit{{"MB", 1e6}}
+			}
+			want, got := ExtractNumbers(s), ExtractNumbers(s, units...)
+			if !slices.Equal(want, got) {
+				t.Errorf("%q:不帶 %+v,帶 %+v", s, want, got)
+			}
+		}
+		for s, n := range map[string]int{"1.5k": 0, "2M": 0, "1.5K2": 0, "15 March": 1, "12.5Kg": 1, "1.5\nK": 1} {
+			if got := ExtractNumbers(s, us[0], us[2]); len(got) != n || n == 1 && got[0].Unit != "" {
+				t.Errorf("%q → %+v", s, got)
+			}
+		}
+	})
+	t.Run("extract:單位段前後的數字不受影響", func(t *testing.T) {
+		got := ExtractNumbers("12 1.5K% 與 30", us...)
+		if len(got) != 3 || got[0].Base != 12 || got[0].Unit != "" || got[1].Unit != "K" || got[2].Base != 30 {
+			t.Errorf("%+v", got)
+		}
+	})
+	t.Run("findUnverified:單位尺度比對", func(t *testing.T) {
+		sol, k, x := []NumberUnit{{"SOL", 1e9}}, []NumberUnit{{"K", 1e3}}, []NumberUnit{{"X", 1e6}}
+		for _, c := range []struct {
+			s     string
+			known float64
+			units []NumberUnit
+			pass  bool
+		}{
+			{"1.5 SOL", 1523000000, sol, true}, {"1.5億", 152300000, nil, true}, {"2.0 SOL", 2040000000, sol, true},
+			{"-1.5 SOL", -1523000000, sol, true}, {"1,500 K", 1500000, k, true}, {"1.50 SOL", 1504000000, sol, true},
+			{"4.2萬", 42, nil, true}, // 內建單位保留 /1e3
+			{"1.5 SOL", 1560000000, sol, false}, {"2.0 SOL", 2060000000, sol, false}, {"0 SOL", 400000000, sol, false},
+			{"0.0 SOL", 400000000, sol, false}, {"1.50 SOL", 1510000000, sol, false},
+			{"1.50000000000 SOL", 1600000000, sol, false},    // 小數超過 10 位不 panic
+			{"4.2 X", 4200, x, false},                        // 自訂單位不試 /1e3
+			{"5000 X", 1, []NumberUnit{{"X", 1e308}}, false}, // Value 溢位成 +Inf
+		} {
+			got := FindUnverified(c.s, []float64{c.known}, c.units...)
+			if (len(got) == 0) != c.pass {
+				t.Errorf("%q 對 %v:未核對 %+v,預期通過=%v", c.s, c.known, got, c.pass)
+			}
+		}
+	})
+	t.Run("userUnitNumbers:緊接或隔空白接字母", func(t *testing.T) {
+		got := UserUnitNumbers("價格 1.5K、5K、5 SOL，TWD600、Q3、MA20、2026-10-20、https://x.tw/7K、近 3\n日")
+		slices.Sort(got)
+		if !slices.Equal(got, []float64{1.5, 5, 5}) {
+			t.Fatalf("%v", got)
+		}
+		known := UserUnitNumbers("我有 1.5K、5 SOL")
+		if bad := FindUnverified("你有 1.5K、5 SOL", known, NumberUnit{"K", 1e3}, NumberUnit{"SOL", 1e9}); len(bad) != 0 {
+			t.Fatalf("照抄被標:%+v", bad)
+		}
+	})
+	t.Run("extract:跳過的片段不算單位前後的空白", func(t *testing.T) {
+		for _, c := range []struct {
+			s     string
+			known float64
+		}{
+			{"RSI 70 5日K 線黃金交叉", 70000}, {"成交 1500 13:30 K 線", 1500000}, {"持有 12 2024-05-01 SOL 解鎖", 12e9},
+			{"12 3\n天 K", 12000}, {"報價 1.5Khttps://x.tw/a", 1500}, {"餘額 12SOL1月到期", 12e9},
+		} {
+			if want, got := ExtractNumbers(c.s), ExtractNumbers(c.s, us...); !slices.Equal(want, got) {
+				t.Errorf("%q:不帶 %+v,帶 %+v", c.s, want, got)
+			}
+			if len(ExtractNumbers(c.s)) > 0 && len(FindUnverified(c.s, []float64{c.known}, us...)) == 0 {
+				t.Errorf("%q 不該對上 %v", c.s, c.known)
+			}
+		}
+		// 原文真正的 NUL 不是跳過片段的標記:「5K\x00」照樣是 5 K
+		if got := ExtractNumbers("5K\x00", us...); len(got) != 1 || got[0].Unit != "K" {
+			t.Errorf("5K\\x00 → %+v", got)
+		}
+		if got := UserUnitNumbers("RSI 70 5日K"); len(got) != 0 {
+			t.Errorf("UserUnitNumbers 收到 %v", got)
+		}
+	})
+	t.Run("extract:不變式(隨機語料,會命中的單位)", func(t *testing.T) {
+		r := rand.New(rand.NewPCG(4, 2))
+		ku := []NumberUnit{{"K", 1e3}, {"M", 1e6}}
+		hits := 0
+		for range 20000 {
+			s := randText(r)
+			plain, got := ExtractNumbers(s), ExtractNumbers(s, ku...)
+			half := []rune(Half(s))
+			var custom []NumToken
+			for _, tk := range got {
+				if tk.Unit != "K" && tk.Unit != "M" {
+					if !slices.Contains(plain, tk) {
+						t.Fatalf("%q:%+v 不在不帶單位的結果 %+v", s, tk, plain)
+					}
+					continue
+				}
+				hits++
+				custom = append(custom, tk)
+				// 原文(跳過前)本體後面:同一行空白、整段單位名、後面不是 ASCII 英數
+				i := tk.Index + utf8.RuneCountInString(tk.Raw)
+				for i < len(half) && IsJSSpace(half[i]) && !strings.ContainsRune("\n\r\u2028\u2029", half[i]) {
+					i++
+				}
+				end := i + len(tk.Unit)
+				if end > len(half) || string(half[i:end]) != tk.Unit || end < len(half) && (isDigit(half[end]) || half[end] < 128 && isASCIILetter(byte(half[end]))) {
+					t.Fatalf("%q:%+v 原文後面不是合法單位", s, tk)
+				}
+			}
+			for _, tk := range plain {
+				if !slices.Contains(got, tk) && !slices.ContainsFunc(custom, func(c NumToken) bool {
+					return tk.Index >= c.Index && tk.Index < c.Index+utf8.RuneCountInString(c.Raw)
+				}) {
+					t.Fatalf("%q:%+v 消失了;帶單位 %+v", s, tk, got)
+				}
+			}
+		}
+		if hits == 0 {
+			t.Fatal("語料沒命中任何單位,測不到東西")
+		}
+	})
 }

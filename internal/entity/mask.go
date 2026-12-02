@@ -3,6 +3,7 @@ package entity
 import (
 	"encoding/json"
 	"math"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -130,12 +131,58 @@ func spliceAll(rs []rune, spans []span) []rune {
 	return append(out, rs[last:]...)
 }
 
-// MaskText 把命中集合的數字 token 換成 MASK。
-func MaskText(text string, set *MaskSet) string {
+var (
+	leadSpace = regexp.MustCompile(`^` + sameLineSpace)
+	cjkPrefix = map[rune]float64{'十': 10, '百': 100, '千': 1e3}
+)
+
+// unitAfter:數字後面(可隔同一行空白)的倍數;沒有回 nil。
+// 整段 ASCII 字母等於註冊單位 → 它的倍數;單一字母 K/M/B(大小寫都算)→ 1e3/1e6/1e9,註冊了同名單位也照試(兩個都回);
+// 中文 萬、億、千元,以及 十/百/千 接 萬/億(「5千萬」)。寧可多遮:「5 m」也當 5e6 試。
+func unitAfter(rest string, custom map[string]float64) []float64 {
+	rest = rest[len(leadSpace.FindString(rest)):]
+	n := 0
+	for n < len(rest) && isASCIILetter(rest[n]) {
+		n++
+	}
+	if n > 0 {
+		var ms []float64
+		if v, ok := custom[rest[:n]]; ok {
+			ms = append(ms, v)
+		}
+		if v, ok := suffixMult[rest[0]]; ok && n == 1 {
+			ms = append(ms, v)
+		}
+		return ms
+	}
+	if strings.HasPrefix(rest, "千元") {
+		return []float64{1e3}
+	}
+	r, w := utf8.DecodeRuneInString(rest)
+	p := 1.0
+	if v, ok := cjkPrefix[r]; ok {
+		p = v
+		r, _ = utf8.DecodeRuneInString(rest[w:])
+	}
+	switch r {
+	case '萬':
+		return []float64{p * 1e4}
+	case '億':
+		return []float64{p * 1e8}
+	}
+	return nil
+}
+
+// MaskText 把命中集合的數字 token 換成 MASK。units 是自訂單位(呼叫端已驗過);第一輪照 FindUnverified 的規則比對(tokenMatches)。
+func MaskText(text string, set *MaskSet, units ...NumberUnit) string {
 	known := set.Values()
+	custom := make(map[string]float64, len(units))
+	for _, u := range units {
+		custom[u.Name] = u.Mult
+	}
 	var spans []span
-	for _, t := range ExtractNumbers(text) {
-		if Matches(t.Value, known) || Matches(t.Base, known) {
+	for _, t := range ExtractNumbers(text, units...) {
+		if tokenMatches(t, known, units) {
 			spans = append(spans, span{t.Index, utf8.RuneCountInString(t.Raw)})
 		}
 	}
@@ -146,13 +193,10 @@ func MaskText(text string, set *MaskSet) string {
 	looseRule.each(h, func(m []int) {
 		digits := h[m[2]:m[3]]
 		base := JSNumber(strings.ReplaceAll(digits, ",", ""))
-		mult, hasMult := 0.0, false
-		if e := m[1]; e < len(h) {
-			if v, ok := suffixMult[h[e]]; ok && (e+1 == len(h) || !isASCIILetter(h[e+1])) {
-				mult, hasMult = v, true
-			}
+		scaled := func(mult float64) bool {
+			return Matches(base*mult, known) || matchesScaled(NumToken{Raw: digits, Base: base}, mult, known)
 		}
-		if hit(base, known, !strings.Contains(digits, ".")) || hasMult && Matches(base*mult, known) {
+		if hit(base, known, !strings.Contains(digits, ".")) || slices.ContainsFunc(unitAfter(h[m[1]:], custom), scaled) {
 			spans = append(spans, span{idx.index(m[0]), len(digits)})
 		}
 	})
@@ -161,12 +205,12 @@ func MaskText(text string, set *MaskSet) string {
 
 // maskValue:toolCall args 裡的字串 MaskText,命中的數字換成 MASK 字串(歷史訊息,不再驗 schema)。
 // Go 的 any 可能裝任意型別;不認得的先 JSON 正規化再遮,連 JSON 都轉不了就整個換成 MASK(fail-closed)。
-func maskValue(v any, set *MaskSet) any {
+func maskValue(v any, set *MaskSet, units []NumberUnit) any {
 	switch x := v.(type) {
 	case nil, bool:
 		return x
 	case string:
-		return MaskText(x, set)
+		return MaskText(x, set, units...)
 	case float64:
 		if hit(x, set.Values(), x == math.Trunc(x) && !math.IsInf(x, 0)) {
 			return MASK
@@ -175,13 +219,13 @@ func maskValue(v any, set *MaskSet) any {
 	case []any:
 		out := make([]any, len(x))
 		for i, e := range x {
-			out[i] = maskValue(e, set)
+			out[i] = maskValue(e, set, units)
 		}
 		return out
 	case map[string]any:
 		out := make(map[string]any, len(x))
 		for k, e := range x {
-			out[k] = maskValue(e, set)
+			out[k] = maskValue(e, set, units)
 		}
 		return out
 	}
@@ -189,7 +233,7 @@ func maskValue(v any, set *MaskSet) any {
 	if err != nil {
 		return MASK
 	}
-	return maskValue(n, set)
+	return maskValue(n, set, units)
 }
 
 // MaskMessages 只動 PrivacyOf(m) == local 的訊息(沒標記也是 local);回新切片,不改輸入。
@@ -198,18 +242,18 @@ func maskValue(v any, set *MaskSet) any {
 //   - text、thinking → MaskText;toolCall.Args → maskValue。thinking 也遮:換模型時會被當一般文字送出。
 //   - 無法辨識的 part、無法辨識的 role → 丟掉(fail-closed)。
 //
-// hideResult 可為 nil。它若 panic 會往上傳,由呼叫端(送出管線)當成遮蔽失敗處理。
-func MaskMessages(messages []Message, set *MaskSet, hideResult func(tool string) (string, bool)) []Message {
+// hideResult 可為 nil。它若 panic 會往上傳,由呼叫端(送出管線)當成遮蔽失敗處理。units 轉給 MaskText。
+func MaskMessages(messages []Message, set *MaskSet, hideResult func(tool string) (string, bool), units ...NumberUnit) []Message {
 	maskParts := func(ps []Part) []Part {
 		out := []Part{}
 		for _, p := range ps {
 			switch p.Type {
 			case PartText:
-				out = append(out, Part{Type: PartText, Text: MaskText(p.Text, set)})
+				out = append(out, Part{Type: PartText, Text: MaskText(p.Text, set, units...)})
 			case PartThinking:
-				out = append(out, Part{Type: PartThinking, Text: MaskText(p.Text, set), Signature: p.Signature})
+				out = append(out, Part{Type: PartThinking, Text: MaskText(p.Text, set, units...), Signature: p.Signature})
 			case PartToolCall:
-				args, _ := maskValue(p.Args, set).(map[string]any)
+				args, _ := maskValue(p.Args, set, units).(map[string]any)
 				out = append(out, Part{Type: PartToolCall, ID: p.ID, Name: p.Name, Args: args, Signature: p.Signature})
 			}
 		}
@@ -242,7 +286,7 @@ func MaskMessages(messages []Message, set *MaskSet, hideResult func(tool string)
 				u := *m.Usage
 				base.Usage = &u
 			}
-			base.ErrorMessage = MaskText(m.ErrorMessage, set)
+			base.ErrorMessage = MaskText(m.ErrorMessage, set, units...)
 		default:
 			continue
 		}

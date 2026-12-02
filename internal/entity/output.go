@@ -2,6 +2,7 @@ package entity
 
 import (
 	"encoding/binary"
+	"fmt"
 	"maps"
 	"math"
 	"regexp"
@@ -315,8 +316,9 @@ func notDigitBefore(s string, i int) bool {
 var skipRules = []lookRule{
 	// /https?:\/\/\S+/g
 	newLookRule(`https?://[^`+jsWS+`]+`, nil, nil),
-	// /(?<!\d)(?:19|20)\d{2}\s*[-/]\s*\d{1,2}(?:\s*[-/]\s*\d{1,2})?(?![\d,.])/g
-	newLookRule(`(?:19|20)\d{2}[`+jsWS+`]*[-/][`+jsWS+`]*\d{1,2}(?:[`+jsWS+`]*[-/][`+jsWS+`]*\d{1,2})?(?P<la>[^\d,.]|\z)`, notDigitBefore, isDigit),
+	// /(?<!\d)(?:19|20)\d{2}\s*[-/]\s*\d{1,2}(?:\s*[-/]\s*\d{1,2})?(?!\d|[,.]\d)/g
+	// 結尾只擋「接著還是數字」:日期後面接標點(「2026-08-23,」;全形逗號經 Half 也成了半形)仍是日期。
+	newLookRule(`(?:19|20)\d{2}[`+jsWS+`]*[-/][`+jsWS+`]*\d{1,2}(?:[`+jsWS+`]*[-/][`+jsWS+`]*\d{1,2})?(?P<la>[^\d,.]|[,.](?:[^\d]|\z)|\z)`, notDigitBefore, isDigit),
 	// /(?<!\d)\d{4}\s*年(?:\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?)?/g
 	newLookRule(`\d{4}[`+jsWS+`]*年(?:[`+jsWS+`]*\d{1,2}[`+jsWS+`]*月(?:[`+jsWS+`]*\d{1,2}[`+jsWS+`]*日)?)?`, notDigitBefore, isDigit),
 	// /(?<!\d)\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?/g
@@ -335,8 +337,8 @@ var skipRules = []lookRule{
 		}
 		return true
 	}, isDigit),
-	// /(?<![\d.,])\d{1,2}[-/]\d{1,2}(?![\d.,])/g
-	newLookRule(`\d{1,2}[-/]\d{1,2}(?P<la>[^\d.,]|\z)`, func(s string, i int) bool {
+	// /(?<![\d.,])\d{1,2}[-/]\d{1,2}(?!\d|[.,]\d)/g
+	newLookRule(`\d{1,2}[-/]\d{1,2}(?P<la>[^\d.,]|[.,](?:[^\d]|\z)|\z)`, func(s string, i int) bool {
 		r, _, ok := prevRune(s, i)
 		return !ok || !(isDigit(r) || r == '.' || r == ',')
 	}, isDigit),
@@ -357,8 +359,8 @@ var numRule = newLookRule(`(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?P<la>[^
 }, isDigit)
 
 var (
-	units    = []string{"%", "％", "億", "萬", "千元"}
-	unitMult = map[string]float64{"億": 1e8, "萬": 1e4, "千元": 1e3}
+	builtinUnits = []string{"%", "％", "億", "萬", "千元"}
+	unitMult     = map[string]float64{"億": 1e8, "萬": 1e4, "千元": 1e3}
 )
 
 // replaceRule 把每個匹配換成等量(rune 數)空白。
@@ -389,46 +391,124 @@ func (x *runeIndexer) index(b int) int {
 	return x.at
 }
 
+// NumberUnit 是 NumberVerifier 的自訂單位:回答裡「數字 Name」代表 數字 × Mult。
+type NumberUnit struct {
+	Name string
+	Mult float64
+}
+
+// ValidateUnits 檢查自訂單位:Name 只能是 ASCII 英文字母 1 到 16 個字(分大小寫、不重複),Mult 是有限值且大於 1。
+func ValidateUnits(units []NumberUnit) error {
+	seen := map[string]bool{}
+	for _, u := range units {
+		if n := len(u.Name); n < 1 || n > 16 || !asciiLetters(u.Name) {
+			return fmt.Errorf("單位名稱 %q 要是 1 到 16 個 ASCII 英文字母", u.Name)
+		}
+		if seen[u.Name] {
+			return fmt.Errorf("單位名稱 %q 重複", u.Name)
+		}
+		seen[u.Name] = true
+		if math.IsNaN(u.Mult) || math.IsInf(u.Mult, 0) || u.Mult <= 1 {
+			return fmt.Errorf("單位 %q 的倍數 %v 要是大於 1 的有限值", u.Name, u.Mult)
+		}
+	}
+	return nil
+}
+
+func asciiLetters(s string) bool {
+	for i := range len(s) {
+		if !isASCIILetter(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// sameLineSpace:IsJSSpace 扣掉換行類(\n、\r、U+2028、U+2029)。
+const sameLineSpace = `[\t\v\f \x{a0}\x{1680}\x{2000}-\x{200a}\x{202f}\x{205f}\x{3000}\x{feff}]*`
+
+// unitRule:數字本體(同 numRule)+ 同一行空白 + 一整段 ASCII 字母。字母段要整段等於註冊的 Name、後面不是數字,才算單位。
+var unitRule = newLookRule(`(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)`+sameLineSpace+`([A-Za-z]+)`, numRule.before, isDigit)
+
 // ExtractNumbers 抓回答裡的數字主張。個位整數(無小數、無單位)不算,避免「近 5 日」這類雜訊。
-func ExtractNumbers(text string) []NumToken {
+// units 是自訂單位;數字後面沒接合法的註冊單位時,結果與不帶 units 完全相同。
+func ExtractNumbers(text string, units ...NumberUnit) []NumToken {
 	work := Half(text)
 	for _, r := range skipRules {
 		work = replaceRule(work, r)
 	}
-	runes := []rune(text)
-	idx := runeIndexer{s: work}
-	var out []NumToken
-	line, lineAt := 0, 0
+	type hit struct {
+		start, end int // 本體的 byte 範圍
+		unit       string
+		mult       float64
+	}
+	var hits []hit
+	var spans [][2]int // 帶自訂單位的整段(本體到字母段結尾)
+	if len(units) > 0 {
+		// 單位判斷看 marked:跳過的片段填 \x00(不是空白也不是英數),byte 位置與 work 相同。
+		// 用 work 的話,「70 5日K」裡被跳過的「5日」會變成空白,70 就被當成接了 K。
+		marked := skipMarked(text)
+		mult := map[string]float64{}
+		for _, u := range units {
+			mult[u.Name] = u.Mult
+		}
+		unitRule.each(marked, func(m []int) {
+			name := marked[m[4]:m[5]]
+			mu, ok := mult[name]
+			// 字母段後面是跳過的片段(marked 是 \x00、work 是空白)也不算;原文真正的 NUL 在 work 裡還是 NUL,不受影響
+			skipped := m[5] < len(marked) && marked[m[5]] == 0 && work[m[5]] != 0
+			if r, _ := utf8.DecodeRuneInString(marked[m[5]:]); !ok || isDigit(r) || skipped {
+				return
+			}
+			hits = append(hits, hit{m[2], m[3], name, mu})
+			spans = append(spans, [2]int{m[0], m[1]})
+		})
+	}
+	// numRule 照原樣跑,開頭落在帶單位那段裡的匹配丟掉(那段已經抽過);其他匹配與不帶 units 完全相同。
 	numRule.each(work, func(m []int) {
-		digits := work[m[2]:m[3]]
+		for len(spans) > 0 && spans[0][1] <= m[0] {
+			spans = spans[1:]
+		}
+		if len(spans) > 0 && spans[0][0] <= m[0] {
+			return
+		}
 		rest := strings.TrimLeftFunc(work[m[1]:], IsJSSpace)
 		unit := ""
-		for _, u := range units {
+		for _, u := range builtinUnits {
 			if strings.HasPrefix(rest, u) {
 				unit = u
 				break
 			}
 		}
-		base := JSNumber(strings.ReplaceAll(digits, ",", ""))
-		if math.IsInf(base, 0) || math.IsNaN(base) {
-			return
-		}
-		if unit == "" && !strings.Contains(digits, ".") && base < 10 {
-			return
-		}
-		at := idx.index(m[0])
 		mult, ok := unitMult[unit]
 		if !ok {
 			mult = 1
 		}
+		hits = append(hits, hit{m[2], m[3], unit, mult})
+	})
+	slices.SortFunc(hits, func(a, b hit) int { return a.start - b.start })
+	runes := []rune(text)
+	idx := runeIndexer{s: work}
+	var out []NumToken
+	line, lineAt := 0, 0
+	for _, h := range hits {
+		digits := work[h.start:h.end]
+		base := JSNumber(strings.ReplaceAll(digits, ",", ""))
+		if math.IsInf(base, 0) || math.IsNaN(base) {
+			continue
+		}
+		if h.unit == "" && !strings.Contains(digits, ".") && base < 10 {
+			continue
+		}
+		at := idx.index(h.start)
 		for _, r := range runes[lineAt:at] { // 行號也遞增計算,避免每個數字都從頭掃(二次方)
 			if r == '\n' {
 				line++
 			}
 		}
 		lineAt = at
-		out = append(out, NumToken{Raw: string(runes[at : at+len(digits)]), Value: base * mult, Base: base, Unit: unit, Line: line, Index: at})
-	})
+		out = append(out, NumToken{Raw: string(runes[at : at+len(digits)]), Value: base * h.mult, Base: base, Unit: h.unit, Line: line, Index: at})
+	}
 	return out
 }
 
@@ -496,21 +576,96 @@ func collectNumbers(v any, out []float64) []float64 {
 	return collectNumbers(n, out)
 }
 
-// FindUnverified:回答中對不到 known 的數字。帶單位的另試原數與千元換算;% 另試比率。
-func FindUnverified(text string, known []float64) []NumToken {
+// FindUnverified:回答中對不到 known 的數字。比對規則見 tokenMatches。
+func FindUnverified(text string, known []float64, units ...NumberUnit) []NumToken {
 	var out []NumToken
-	for _, t := range ExtractNumbers(text) {
-		cands := []float64{t.Value, t.Base}
-		if _, ok := unitMult[t.Unit]; ok {
-			cands = append(cands, t.Value/1e3)
-		}
-		if t.Unit == "%" || t.Unit == "％" {
-			cands = append(cands, t.Base/100)
-		}
-		if !slices.ContainsFunc(cands, func(c float64) bool { return Matches(c, known) }) {
+	for _, t := range ExtractNumbers(text, units...) {
+		if !tokenMatches(t, known, units) {
 			out = append(out, t)
 		}
 	}
+	return out
+}
+
+// tokenMatches:帶單位的另試原數與千元換算(只限內建單位);% 另試比率;
+// 帶倍數的單位(內建 億、萬、千元 與 units)另試單位尺度比對,見 matchesScaled。遮蔽也用這個,核對對得上的一定會遮。
+func tokenMatches(t NumToken, known []float64, units []NumberUnit) bool {
+	cands := []float64{t.Value, t.Base}
+	mult, builtin := unitMult[t.Unit]
+	if builtin {
+		cands = append(cands, t.Value/1e3)
+	} else if t.Unit != "" {
+		for _, u := range units {
+			if u.Name == t.Unit {
+				mult = u.Mult
+			}
+		}
+	}
+	if t.Unit == "%" || t.Unit == "％" {
+		cands = append(cands, t.Base/100)
+	}
+	return slices.ContainsFunc(cands, func(c float64) bool { return Matches(c, known) }) || mult > 1 && matchesScaled(t, mult, known)
+}
+
+// matchesScaled:已知數字除以單位倍數,跟本體比:依本體原文的小數位數(「2.0」是 1 位,上限 10)四捨五入相等,
+// 或相對誤差 ≤ 0.5%(正負號不論)。本體是 0 不試,否則任何小於倍數一半的已知數字都會對上。
+func matchesScaled(t NumToken, mult float64, known []float64) bool {
+	v := math.Abs(t.Base)
+	if v == 0 {
+		return false
+	}
+	_, frac, _ := strings.Cut(Half(t.Raw), ".")
+	d := min(len(frac), 10)
+	for _, k0 := range known {
+		k := math.Abs(k0) / mult
+		if math.Abs(k-v)/v <= 0.005 {
+			return true
+		}
+		// 同 Matches:|k−v| > 1 時四捨五入不可能相等;寫成 !(… > 1),NaN 照舊走原判斷。
+		if !(math.Abs(k-v) > 1) && JSToFixedNumber(k, d) == v {
+			return true
+		}
+	}
+	return false
+}
+
+// skipMarked:Half 後套 skipRules(照 ExtractNumbers 的做法填空白),再把被換掉的字元標成 \x00(不是空白也不是英數)。
+// 原文本來就有的 NUL 也會留著,要區分時對照 work:跳過的位置在 work 是空白。
+// 規則照樣填空白跑,後面的規則才會匹配得跟 work 一樣;rune 數不變,換掉的字元都是 1 byte,所以 byte 位置與 work 相同。
+func skipMarked(text string) string {
+	half := Half(text)
+	work := half
+	for _, r := range skipRules {
+		work = replaceRule(work, r)
+	}
+	if work == half {
+		return work
+	}
+	b := []byte(work)
+	i := 0
+	for _, h := range half {
+		w, n := utf8.DecodeRune(b[i:])
+		if w != h {
+			b[i] = 0
+		}
+		i += n
+	}
+	return string(b)
+}
+
+// userUnitRule:數字本體後面緊接 ASCII 字母,或隔同一行空白接 ASCII 字母。
+var userUnitRule = newLookRule(`(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)`+sameLineSpace+`[A-Za-z]`, numRule.before, isDigit)
+
+// UserUnitNumbers 收使用者文字裡「後面接 ASCII 字母」的數字本體(不換算,個位整數也收),例如「1.5K」「5 SOL」。
+// 回答照抄使用者寫的帶單位數字時才對得上;只會增加已知數字,影響是少標。
+func UserUnitNumbers(text string) []float64 {
+	work := skipMarked(text)
+	var out []float64
+	userUnitRule.each(work, func(m []int) {
+		if n := JSNumber(strings.ReplaceAll(work[m[2]:m[3]], ",", "")); !math.IsNaN(n) && !math.IsInf(n, 0) {
+			out = append(out, n)
+		}
+	})
 	return out
 }
 

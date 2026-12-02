@@ -120,6 +120,9 @@ func TestDifferentialGolden(t *testing.T) {
 	fails := 0
 	for i, c := range cases {
 		got, _ := json.Marshal(goResult(c))
+		if c.Fn == "mask" && maskSuperset(want[i], got) {
+			continue
+		}
 		if !reflectEqual(normalize(t, got), normalize(t, want[i])) {
 			fails++
 			if fails <= 10 {
@@ -128,6 +131,34 @@ func TestDifferentialGolden(t *testing.T) {
 		}
 	}
 	t.Logf("差異測試 %d 筆,不一致 %d 筆", len(cases), fails)
+}
+
+// maskSuperset:golden 凍結時遮蔽只認緊接的 K/M/B;現在多認隔空白的後綴、中文複合單位與單位尺度比對(寧可多遮)。
+// 所以 mask 只要求:golden 遮的 Go 都遮,Go 多遮的只能是一段數字(含全形、千分位、小數點)。
+func maskSuperset(gold, got []byte) bool {
+	var g, o string
+	if json.Unmarshal(gold, &g) != nil || json.Unmarshal(got, &o) != nil {
+		return false
+	}
+	gr, or, m := []rune(g), []rune(o), []rune(MASK)
+	isNum := func(r rune) bool {
+		return r >= '0' && r <= '9' || r >= '０' && r <= '９' || strings.ContainsRune(",，.．", r)
+	}
+	i, j := 0, 0
+	for i < len(gr) && j < len(or) {
+		if gr[i] == or[j] {
+			i, j = i+1, j+1
+			continue
+		}
+		if j+len(m) > len(or) || string(or[j:j+len(m)]) != MASK || !isNum(gr[i]) {
+			return false
+		}
+		for i < len(gr) && isNum(gr[i]) {
+			i++
+		}
+		j += len(m)
+	}
+	return i == len(gr) && j == len(or)
 }
 
 func reflectEqual(a, b any) bool {

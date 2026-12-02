@@ -30,6 +30,7 @@ func TestOptionsConvertAllFields(t *testing.T) {
 		LeakAllow:       []string{"x"},
 		TurnTimeout:     func(ProviderInfo) time.Duration { return time.Second },
 		Restore:         &BudgetState{},
+		NumberUnits:     []NumberUnit{{Name: "K", Mult: 1e3}},
 	}
 	zero := func(name string, v reflect.Value) {
 		for i := range v.NumField() {
