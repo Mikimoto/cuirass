@@ -24,6 +24,8 @@ type VerifyCtx struct {
 	Remote func() bool
 	// Mask:remote 時遮敏感數字;local 時原樣。
 	Mask func(text string) string
+	// Units 是 AgentOptions.NumberUnits 的複本(New 已驗過);遮蔽用同一份。
+	Units []entity.NumberUnit
 	// Ask 走送出管線並吃 session 額度;額度不足或失敗回 error。
 	// 逾時或取消時 verifier 不等 Ask 回來就返回:Ask 在 ctx 結束後不可再碰共用狀態(MaskSet、NumberBook 沒上鎖)。
 	Ask func(ctx context.Context, system, user string) (string, error)
@@ -102,7 +104,7 @@ func review(ctx context.Context, timeout time.Duration, text string, bad []entit
 		data = vc.Mask(data)
 		answer = vc.Mask(text)
 		left := map[string]bool{}
-		for _, n := range entity.ExtractNumbers(answer) {
+		for _, n := range entity.ExtractNumbers(answer, vc.Units...) {
 			left[n.Raw] = true
 		}
 		out = slices.DeleteFunc(slices.Clone(out), func(b entity.NumToken) bool { return !left[b.Raw] })
@@ -132,6 +134,7 @@ func review(ctx context.Context, timeout time.Duration, text string, bad []entit
 
 // NumberVerifier:回答裡對不到工具資料的數字,final 時請模型複核一次,仍不行就標記 ⚠未核對。複核失敗或逾時保留標記。
 // timeout ≤ 0 用 DefaultVerifyTimeout(Go 沒有「沒填」;絕不無上限)。
+// 自訂單位從 vc.Units 拿(AgentOptions.NumberUnits),遮蔽用同一份。
 func NumberVerifier(timeout time.Duration) Verifier {
 	if timeout <= 0 {
 		timeout = DefaultVerifyTimeout
@@ -143,7 +146,7 @@ func NumberVerifier(timeout time.Duration) Verifier {
 				out, err = "", fmt.Errorf("panic: %v", r)
 			}
 		}()
-		bad := entity.FindUnverified(text, vc.KnownNumbers())
+		bad := entity.FindUnverified(text, vc.KnownNumbers(), vc.Units...)
 		if len(bad) > 0 && vc.Final {
 			bad = review(ctx, timeout, text, bad, vc)
 		}

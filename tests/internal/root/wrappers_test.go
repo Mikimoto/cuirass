@@ -35,6 +35,8 @@ func TestPureWrappersMatchEntity(t *testing.T) {
 		{"ExtractNumbers", ExtractNumbers(text), entity.ExtractNumbers(text)},
 		{"FindUnverified", FindUnverified(text, []float64{1234}), unv},
 		{"MarkUnverified", MarkUnverified(text, unv), entity.MarkUnverified(text, unv)},
+		{"ExtractNumbers 帶單位", ExtractNumbers("約 1.5K", NumberUnit{Name: "K", Mult: 1e3}), entity.ExtractNumbers("約 1.5K", entity.NumberUnit{Name: "K", Mult: 1e3})},
+		{"FindUnverified 帶單位", FindUnverified("約 1.5K、2.5K", []float64{1500}, NumberUnit{Name: "K", Mult: 1e3}), entity.FindUnverified("約 1.5K、2.5K", []float64{1500}, entity.NumberUnit{Name: "K", Mult: 1e3})},
 		{"LeaksPrompt", LeaksPrompt("好的:"+prompt, prompt, nil), entity.LeaksPrompt("好的:"+prompt, prompt, nil)},
 		{"StripUnsafeLinks", StripUnsafeLinks("看 [這裡](javascript:alert(1))"), entity.StripUnsafeLinks("看 [這裡](javascript:alert(1))")},
 		{"NormalizeLeak", NormalizeLeak("ＡＢＣ　１２３"), entity.NormalizeLeak("ＡＢＣ　１２３")},
@@ -54,6 +56,18 @@ func TestPureWrappersMatchEntity(t *testing.T) {
 	}
 	if got := FilterAuditArgs(map[string]any{"q": "a", "token": "x"}, []string{"q"}); len(got) != 1 || got["q"] != "a" {
 		t.Errorf("FilterAuditArgs 沒濾掉 token:%v", got)
+	}
+	// 根套件要把 units 轉傳下去:忘了傳時「1.5K」抽不到,FindUnverified 也會少一筆
+	if got := ExtractNumbers("約 1.5K", NumberUnit{Name: "K", Mult: 1e3}); len(got) != 1 || got[0].Unit != "K" {
+		t.Errorf("ExtractNumbers 沒轉傳單位:%v", got)
+	}
+	if got := FindUnverified("約 1.5K、2.5K", []float64{1500}, NumberUnit{Name: "K", Mult: 1e3}); len(got) != 1 || got[0].Raw != "2.5" {
+		t.Errorf("FindUnverified 沒轉傳單位:%v", got)
+	}
+	if out, err := NumberVerifier(0)(t.Context(), "約 1.5 K", VerifyCtx{
+		Final: true, Units: []NumberUnit{{Name: "K", Mult: 1e3}}, KnownNumbers: func() []float64 { return []float64{1500} },
+	}); err != nil || strings.Contains(out, "⚠未核對") {
+		t.Errorf("NumberVerifier 沒轉傳單位:%q %v", out, err)
 	}
 	if len(unv) == 0 || len(ExtractNumbers(text)) < 3 {
 		t.Errorf("數字沒抽到:unverified=%v", unv)
@@ -113,5 +127,23 @@ func TestCreateProviderOK(t *testing.T) {
 	}
 	if p.Name() != "a" || p.Model() != "m" || p.Privacy() != Local {
 		t.Fatalf("provider %s %s %s", p.Name(), p.Model(), p.Privacy())
+	}
+}
+
+// 公開的 ExtractNumbers、FindUnverified 跟 New 一樣驗單位:Mult 0 會讓任何小數字都對得上,防護變弱。
+func TestPublicNumberFuncsRejectBadUnits(t *testing.T) {
+	bad := NumberUnit{Name: "X", Mult: 0}
+	for name, f := range map[string]func(){
+		"ExtractNumbers": func() { ExtractNumbers("5000 X", bad) },
+		"FindUnverified": func() { FindUnverified("5000 X", []float64{0.2}, bad) },
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s 應 panic", name)
+				}
+			}()
+			f()
+		}()
 	}
 }

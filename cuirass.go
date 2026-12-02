@@ -52,6 +52,7 @@ type (
 	TurnState     = entity.TurnState
 	RedactPattern = entity.RedactPattern
 	NumToken      = entity.NumToken
+	NumberUnit    = entity.NumberUnit
 	NumberBook    = entity.NumberBook
 )
 
@@ -111,6 +112,8 @@ type AgentOptions struct {
 	TurnTimeout func(ProviderInfo) time.Duration
 	// Restore 還原額度;壞值(含零值 BudgetState)一律當成整個 session 用完。
 	Restore *BudgetState
+	// NumberUnits 是自訂單位,例如 NumberUnit{Name: "SOL", Mult: 1e9};NumberVerifier 與遮蔽共用。不合法 New 回 error。
+	NumberUnits []NumberUnit
 }
 
 // toInternal 逐欄轉成 internal 選項。nil 與零值 *Provider 轉成 nil 介面,由 NewAgent 照原本的訊息回錯。
@@ -127,7 +130,7 @@ func (o AgentOptions) toInternal() usecase.AgentOptions {
 	return usecase.AgentOptions{
 		Providers: ps, InitialProvider: o.InitialProvider, System: o.System, Tools: o.Tools, Policy: o.Policy,
 		Audit: o.Audit, Masking: o.Masking, Rewrite: o.Rewrite, Verifiers: o.Verifiers, LeakSources: o.LeakSources,
-		LeakAllow: o.LeakAllow, TurnTimeout: o.TurnTimeout, Restore: o.Restore,
+		LeakAllow: o.LeakAllow, TurnTimeout: o.TurnTimeout, Restore: o.Restore, NumberUnits: o.NumberUnits,
 	}
 }
 
@@ -170,8 +173,10 @@ func NewStubProvider(o StubOptions) *Provider {
 // NewFileAudit 建檔案稽核(JSON Lines,目錄 0700、檔案 0600);warn 收寫入失敗的訊息;nil = 寫到標準 log(stderr)。
 func NewFileAudit(dir string, warn func(string)) AuditSink { return repository.NewFileAudit(dir, warn) }
 
-// NumberVerifier 核對回答裡的數字;timeout ≤ 0 用預設。
-func NumberVerifier(timeout time.Duration) Verifier { return usecase.NumberVerifier(timeout) }
+// NumberVerifier 核對回答裡的數字;timeout ≤ 0 用預設。自訂單位設在 AgentOptions.NumberUnits。
+func NumberVerifier(timeout time.Duration) Verifier {
+	return usecase.NumberVerifier(timeout)
+}
 
 // 預設值:每次回新的複本,改了不影響框架。
 
@@ -209,12 +214,23 @@ func CollectNumbers(v any) []float64 { return entity.CollectNumbers(v) }
 // NewNumberBook 建數字帳本;max 是已知數字的上限,≤ 0 什麼都不留。
 func NewNumberBook(max int) *NumberBook { return entity.NewNumberBook(max) }
 
-// ExtractNumbers 抓回答裡的數字主張;個位整數(無小數、無單位)不算。
-func ExtractNumbers(text string) []NumToken { return entity.ExtractNumbers(text) }
+// ExtractNumbers 抓回答裡的數字主張;個位整數(無小數、無單位)不算。units 是自訂單位,不合法時 panic(規則同 AgentOptions.NumberUnits)。
+func ExtractNumbers(text string, units ...NumberUnit) []NumToken {
+	mustUnits(units)
+	return entity.ExtractNumbers(text, units...)
+}
 
-// FindUnverified 回 text 裡對不到 known 的數字。
-func FindUnverified(text string, known []float64) []NumToken {
-	return entity.FindUnverified(text, known)
+// FindUnverified 回 text 裡對不到 known 的數字。units 是自訂單位,不合法時 panic(規則同 AgentOptions.NumberUnits)。
+func FindUnverified(text string, known []float64, units ...NumberUnit) []NumToken {
+	mustUnits(units)
+	return entity.FindUnverified(text, known, units...)
+}
+
+// mustUnits:不合法的單位(例如 Mult 0)會讓任何小數字都對得上,公開函式跟 NumberVerifier 一樣直接 panic。
+func mustUnits(units []NumberUnit) {
+	if err := entity.ValidateUnits(units); err != nil {
+		panic("cuirass:" + err.Error())
+	}
 }
 
 // MarkUnverified 在對應行尾加 ⚠未核對,結尾補一行總數。只給畫面用。

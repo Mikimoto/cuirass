@@ -330,3 +330,28 @@ func TestNumberVerifierFullWidth(t *testing.T) {
 		t.Fatalf("out=%q asked=%q", out, asked)
 	}
 }
+
+func TestNumberVerifierUnits(t *testing.T) {
+	bg := context.Background()
+	k := entity.NumberUnit{Name: "K", Mult: 1e3}
+	t.Run("單位尺度對得上,不複核", func(t *testing.T) {
+		asked := false
+		out := runV(t, NumberVerifier(0), bg, "餘額 1.5 SOL", vctx(func(c *VerifyCtx) {
+			c.Units = []entity.NumberUnit{{Name: "SOL", Mult: 1e9}}
+			c.KnownNumbers = func() []float64 { return []float64{1523000000} }
+			c.Ask = func(context.Context, string, string) (string, error) { asked = true; return "[]", nil }
+		}))
+		if strings.Contains(out, "⚠未核對") || asked {
+			t.Fatalf("out=%q asked=%v", out, asked)
+		}
+	})
+	t.Run("remote 複核不把 1.5K 當成已遮掉", func(t *testing.T) {
+		out := runV(t, NumberVerifier(0), bg, "約 1.5K", vctx(func(c *VerifyCtx) {
+			c.Units = []entity.NumberUnit{k}
+			c.Remote = func() bool { return true }
+		}))
+		if !strings.Contains(out, "⚠未核對") {
+			t.Fatalf("out=%q", out)
+		}
+	})
+}

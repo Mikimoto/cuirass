@@ -1,7 +1,7 @@
 ---
 id: agent-new-fails-closed
-tests: [TestAgent, TestAgentRegistrationChecks, TestAgentLimitsValidation, TestNewRejectsNilAndZeroProvider, TestSchemaRejectsAtCompile, TestSchemaRoot]
-behaviors: [new-rejects-bad-tool, new-rejects-open-schema, new-rejects-bad-policy, new-rejects-bad-provider]
+tests: [TestAgent, TestAgentRegistrationChecks, TestAgentLimitsValidation, TestNewRejectsNilAndZeroProvider, TestSchemaRejectsAtCompile, TestSchemaRoot, TestNewNumberUnits]
+behaviors: [new-rejects-bad-tool, new-rejects-open-schema, new-rejects-bad-policy, new-rejects-bad-provider, new-rejects-bad-units]
 ---
 # 設定不合法時 `New` 回 error，不帶著壞設定跑
 
@@ -30,6 +30,7 @@ behaviors: [new-rejects-bad-tool, new-rejects-open-schema, new-rejects-bad-polic
   - `Providers` 有兩個同名，訊息為「provider 名稱重複:<名稱>」。
   - `InitialProvider` 不是空字串，且找不到同名 provider，訊息為「找不到 provider:<名稱>」。
   - `System` 是 `nil`，訊息為「system 必填」。
+- 自訂單位（`AgentOptions.NumberUnits`）：任一個 `Name` 不是 1 到 16 個 ASCII 英文字母、`Name` 重複，或 `Mult` 不是大於 1 的有限值，訊息以「number_units:」開頭並指出是哪一個。
 - 合法的設定照常建立：`AuditFailure` 為 `""`、`"halt"`、`"warn"`，`Limits` 為 `0` 或 2^53-1。
 - 這份 contract 不涵蓋 `LeakAllow` 太短的檢查，見 `output-prompt-leak`。
 

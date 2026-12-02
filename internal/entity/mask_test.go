@@ -180,3 +180,52 @@ func TestMaskValueUnknownTypes(t *testing.T) {
 	mustNotContain(t, j, "1000")
 	mustContain(t, j, `"f":"`+MASK+`"`)
 }
+
+// 帶倍數的寫法:K/M/B 隔空白、中文複合單位、自訂單位都要遮;NumberVerifier 認得的,遮蔽一定認得。
+func TestMaskUnits(t *testing.T) {
+	sol := []NumberUnit{{Name: "SOL", Mult: 1e9}}
+	for _, c := range []struct {
+		in    string
+		set   []float64
+		units []NumberUnit
+		want  string
+	}{
+		{"約 5 K", []float64{5000}, nil, "約 ▇▇ K"},
+		{"約 5　k 元", []float64{5000}, nil, "約 ▇▇　k 元"},
+		{"約 1.2 M", []float64{1234567}, nil, "約 ▇▇ M"}, // 單位尺度比對:1234567/1e6 照 1 位小數是 1.2
+		{"共 5千萬", []float64{5e7}, nil, "共 ▇▇千萬"},
+		{"共 3 百萬", []float64{3e6}, nil, "共 ▇▇ 百萬"},
+		{"約 1.5億", []float64{152300000}, nil, "約 ▇▇億"},
+		{"約 1.5 SOL", []float64{1523000000}, sol, "約 ▇▇ SOL"},
+		{"約 1.5SOL", []float64{1523000000}, sol, "約 ▇▇SOL"},
+		{"約 1.5 SOL", []float64{1523000000}, nil, "約 1.5 SOL"}, // 沒註冊就不換算
+		{"約 1.5 sol", []float64{1523000000}, sol, "約 1.5 sol"}, // 分大小寫
+		{"重 5 kg", []float64{5000}, nil, "重 5 kg"},             // 後面還有字母,不是 K 後綴
+		{"約 5\nK", []float64{5000}, nil, "約 5\nK"},             // 換行不算同一行
+		{"約 5萬", []float64{50}, nil, "約 ▇▇萬"},                  // 內建單位另試 ÷1000(千元資料),同 FindUnverified
+		{"約 3億", []float64{300000}, nil, "約 ▇▇億"},
+		{"約 50%", []float64{0.5}, nil, "約 ▇▇%"},                                       // % 另試比率
+		{"約 5.000K", []float64{5000}, []NumberUnit{{Name: "K", Mult: 1024}}, "約 ▇▇K"}, // 註冊同名單位不能拿掉內建 K
+		{"約 5K", []float64{5120}, []NumberUnit{{Name: "K", Mult: 1024}}, "約 ▇▇K"},
+	} {
+		if got := MaskText(c.in, NewMaskSet(c.set...), c.units...); got != c.want {
+			t.Errorf("MaskText(%q, %v, %v) = %q, want %q", c.in, c.set, c.units, got, c.want)
+		}
+	}
+	// MaskMessages 也帶單位
+	msgs := []Message{{Role: RoleUser, Content: []Part{{Type: PartText, Text: "我有 1.5 SOL"}}}}
+	if got := MaskMessages(msgs, NewMaskSet(1523000000), nil, sol...)[0].Content[0].Text; got != "我有 ▇▇ SOL" {
+		t.Errorf("MaskMessages 沒帶單位:%q", got)
+	}
+	// NumberVerifier 認得的帶單位數字(FindUnverified 對得上),遮蔽一定遮
+	units := []NumberUnit{{Name: "SOL", Mult: 1e9}, {Name: "K", Mult: 1e3}}
+	for _, s := range []string{"1.5 SOL", "2.0SOL", "3 K", "12.5K", "1.5億", "3萬", "7千元", "50%", "12.5％"} {
+		for _, k := range []float64{1523000000, 2004000000, 3100, 12460, 152300000, 31000, 7000, 30, 150000, 7, 0.5, 0.125} {
+			text := "約 " + s + " 左右"
+			if len(ExtractNumbers(text, units...)) == 1 && len(FindUnverified(text, []float64{k}, units...)) == 0 &&
+				MaskText(text, NewMaskSet(k), units...) == text {
+				t.Errorf("%q 對得上 %v 卻沒遮", text, k)
+			}
+		}
+	}
+}
