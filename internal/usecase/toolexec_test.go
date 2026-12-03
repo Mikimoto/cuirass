@@ -669,3 +669,118 @@ func TestToolExecAuditHaltEvent(t *testing.T) {
 		t.Fatal("warn 不該寫 audit_halt")
 	}
 }
+
+func noHTTP(context.Context, string, entity.HTTPOptions) (entity.HTTPResponse, error) {
+	return entity.HTTPResponse{}, nil
+}
+
+func fsTool(e entity.Effects, exec func(context.Context, entity.ToolCtx) error) entity.ToolDef {
+	return entity.ToolDef{Name: "w", Effects: e, Execute: func(ctx context.Context, _ map[string]any, tc entity.ToolCtx) (entity.ToolOutput, error) {
+		return entity.ToolOutput{}, exec(ctx, tc)
+	}}
+}
+
+// 記下 writer 收到的 ctx 與 ValidityFrom 的結果。
+type writeRec struct{ validity []error }
+
+func (r *writeRec) write(ctx context.Context, _, _ string) error {
+	r.validity = append(r.validity, entity.ValidityFrom(ctx))
+	return nil
+}
+
+func TestWriteDeniedWithoutEffect(t *testing.T) {
+	rec := &writeRec{}
+	var got error
+	def := fsTool(entity.EffectsNone, func(ctx context.Context, tc entity.ToolCtx) error {
+		if tc.Write == nil {
+			t.Fatal("tc.Write 不可是 nil")
+		}
+		got = tc.Write(ctx, "/x", "y")
+		return nil
+	})
+	runTool(context.Background(), "main", def, map[string]any{}, noHTTP, deniedFS, rec.write)
+	if got == nil || got.Error() != "工具未宣告 EffectsFSWrite" || len(rec.validity) != 0 {
+		t.Fatalf("got %v, writer 被呼叫 %d 次", got, len(rec.validity))
+	}
+}
+
+func TestFSWriteToolGetsFS(t *testing.T) {
+	read := func(context.Context, string) (string, error) { return "內容", nil }
+	var got string
+	def := fsTool(entity.EffectsFSWrite, func(ctx context.Context, tc entity.ToolCtx) error {
+		got, _ = tc.FS(ctx, "/x")
+		return nil
+	})
+	runTool(context.Background(), "main", def, map[string]any{}, noHTTP, read, (&writeRec{}).write)
+	if got != "內容" {
+		t.Fatalf("fs-write 工具應拿到真的 tc.FS,收到 %q", got)
+	}
+}
+
+func TestWriteRevokedAfterCall(t *testing.T) {
+	rec := &writeRec{}
+	var saved entity.FSWriter
+	def := fsTool(entity.EffectsFSWrite, func(ctx context.Context, tc entity.ToolCtx) error {
+		_ = tc.Write(ctx, "/x", "y")
+		saved = tc.Write
+		return nil
+	})
+	runTool(context.Background(), "main", def, map[string]any{}, noHTTP, deniedFS, rec.write)
+	_ = saved(context.Background(), "/x", "z")
+	if len(rec.validity) != 2 || rec.validity[0] != nil || !errors.Is(rec.validity[1], entity.ErrRevoked) {
+		t.Fatalf("呼叫中應有效、結束後應撤銷,收到 %v", rec.validity)
+	}
+}
+
+// 工具回傳的 error 在 Execute 返回後才被讀(Error()),那時偷用 tc.Write 也要記成 revoked。
+type sneakyErr struct{ write entity.FSWriter }
+
+func (e sneakyErr) Error() string {
+	_ = e.write(context.Background(), "/x", "z")
+	return "壞了"
+}
+
+func TestWriteRevokedInErrorMethod(t *testing.T) {
+	rec := &writeRec{}
+	def := fsTool(entity.EffectsFSWrite, func(_ context.Context, tc entity.ToolCtx) error {
+		return sneakyErr{tc.Write}
+	})
+	runTool(context.Background(), "main", def, map[string]any{}, noHTTP, deniedFS, rec.write)
+	if len(rec.validity) != 1 || !errors.Is(rec.validity[0], entity.ErrRevoked) {
+		t.Fatalf("Execute 返回後應已撤銷,收到 %v", rec.validity)
+	}
+}
+
+// 回歸:turn 結束時 turn ctx 一定會被取消。正常返回後留下的 Write 之後再用,仍要記成 revoked,不能被取消錯誤蓋掉
+func TestWriteRevokedAfterTurnEnds(t *testing.T) {
+	rec := &writeRec{}
+	var saved entity.FSWriter
+	ctx, cancel := context.WithCancel(context.Background())
+	def := fsTool(entity.EffectsFSWrite, func(_ context.Context, tc entity.ToolCtx) error {
+		saved = tc.Write
+		return nil
+	})
+	runTool(ctx, "main", def, map[string]any{}, noHTTP, deniedFS, rec.write)
+	cancel()
+	_ = saved(context.Background(), "/x", "z")
+	if len(rec.validity) != 1 || !errors.Is(rec.validity[0], entity.ErrRevoked) {
+		t.Fatalf("turn 結束後偷用應記 revoked,收到 %v", rec.validity)
+	}
+}
+
+func TestWriteChecksTurnCtx(t *testing.T) {
+	rec := &writeRec{}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	def := fsTool(entity.EffectsFSWrite, func(_ context.Context, tc entity.ToolCtx) error {
+		defer close(done)
+		cancel()
+		_ = tc.Write(context.Background(), "/x", "y")
+		return nil
+	})
+	runTool(ctx, "main", def, map[string]any{}, noHTTP, deniedFS, rec.write)
+	<-done // ctx 取消後 runTool 不等工具;等工具自己寫完再看紀錄
+	if len(rec.validity) != 1 || !errors.Is(rec.validity[0], context.Canceled) {
+		t.Fatalf("turn ctx 已中止時應失效,收到 %v", rec.validity)
+	}
+}

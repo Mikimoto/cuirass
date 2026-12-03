@@ -58,12 +58,15 @@ func newClient(hosts []string, audit entity.AuditSink) entity.HTTPClient {
 // newFS 是根套件交給 NewAgent 的檔案 reader 工廠(同 cuirass.New)。
 var newFS = repository.NewFSReader
 
+// newWrite 是根套件交給 NewAgent 的檔案 writer 工廠(同 cuirass.New)。
+var newWrite = repository.NewFSWriter
+
 func mustAgent(t *testing.T, o AgentOptions) *Agent {
 	t.Helper()
 	if o.System == nil {
 		o.System = sys
 	}
-	a, err := NewAgent(o, newClient, newFS)
+	a, err := NewAgent(o, newClient, newFS, newWrite)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +321,7 @@ func TestAgent(t *testing.T) {
 		if mod != nil {
 			mod(&o)
 		}
-		_, err := NewAgent(o, newClient, newFS)
+		_, err := NewAgent(o, newClient, newFS, newWrite)
 		return err
 	}
 	wantErr := func(t *testing.T, err error, msg string) {
@@ -629,7 +632,7 @@ func TestAgentEgressWithInjectedTransport(t *testing.T) {
 		System:    sys, Tools: []entity.ToolDef{tool}, Policy: PolicyOptions{Hosts: []string{"api.example.com"}}, Audit: rec,
 	}, func(hosts []string, audit entity.AuditSink) entity.HTTPClient {
 		return repository.NewHTTPClient(repository.HTTPClientOptions{Hosts: hosts, HTTP: &http.Client{Transport: tr}, Audit: audit})
-	}, newFS)
+	}, newFS, newWrite)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -818,7 +821,7 @@ func TestAgentSetProviderMidTurnQueued(t *testing.T) {
 // 剩下負數與超過 2^53-1(Number.isSafeInteger 的上限)。
 func TestAgentLimitsValidation(t *testing.T) {
 	mk := func(l LimitsOptions) error {
-		_, err := NewAgent(AgentOptions{Providers: []LLMProvider{stubOf("", "", nil, nil)}, System: sys, Tools: []entity.ToolDef{agentTool(nil)}, Policy: PolicyOptions{Limits: l}}, newClient, newFS)
+		_, err := NewAgent(AgentOptions{Providers: []LLMProvider{stubOf("", "", nil, nil)}, System: sys, Tools: []entity.ToolDef{agentTool(nil)}, Policy: PolicyOptions{Limits: l}}, newClient, newFS, newWrite)
 		return err
 	}
 	for _, bad := range []int{-1, -1 << 40, 1 << 53} {
@@ -887,26 +890,26 @@ func TestAgentRegistrationChecks(t *testing.T) {
 	for name, c := range cases {
 		o := base()
 		c.mod(&o)
-		if _, err := NewAgent(o, newClient, newFS); err == nil || err.Error() != c.want {
+		if _, err := NewAgent(o, newClient, newFS, newWrite); err == nil || err.Error() != c.want {
 			t.Errorf("%s:%v", name, err)
 		}
 	}
 	for _, ok := range []string{"", "halt", "warn"} {
 		o := base()
 		o.Policy.AuditFailure = ok
-		if _, err := NewAgent(o, newClient, newFS); err != nil {
+		if _, err := NewAgent(o, newClient, newFS, newWrite); err != nil {
 			t.Fatal(ok, err)
 		}
 	}
 	// fs-read 可以註冊(不要求 ReadDirs);fs、exec 仍拒絕(TestAgent 的「註冊 exec 工具」)
 	o := base()
 	o.Tools = []entity.ToolDef{agentTool(func(d *entity.ToolDef) { d.Effects = entity.EffectsFSRead })}
-	if _, err := NewAgent(o, newClient, newFS); err != nil {
+	if _, err := NewAgent(o, newClient, newFS, newWrite); err != nil {
 		t.Fatal(err)
 	}
 	for _, e := range []entity.Effects{entity.EffectsFS, entity.EffectsExec} {
 		o.Tools = []entity.ToolDef{agentTool(func(d *entity.ToolDef) { d.Effects = e })}
-		if _, err := NewAgent(o, newClient, newFS); err == nil || err.Error() != "專案 1 不支援 fs/exec 工具" {
+		if _, err := NewAgent(o, newClient, newFS, newWrite); err == nil || err.Error() != "專案 1 不支援 fs/exec 工具" {
 			t.Fatal(e, err)
 		}
 	}
@@ -1113,11 +1116,11 @@ func TestAgentToolDefCopied(t *testing.T) {
 
 // 工廠是 nil 時回錯,不可退化成沒有白名單的 client。
 func TestNewAgentNilClientFactory(t *testing.T) {
-	_, err := NewAgent(AgentOptions{Providers: []LLMProvider{stubOf("", "", nil, nil)}, System: sys}, nil, newFS)
+	_, err := NewAgent(AgentOptions{Providers: []LLMProvider{stubOf("", "", nil, nil)}, System: sys}, nil, newFS, newWrite)
 	if err == nil || err.Error() != "缺少 HTTP client 工廠" {
 		t.Fatal(err)
 	}
-	_, err = NewAgent(AgentOptions{Providers: []LLMProvider{stubOf("", "", nil, nil)}, System: sys}, newClient, nil)
+	_, err = NewAgent(AgentOptions{Providers: []LLMProvider{stubOf("", "", nil, nil)}, System: sys}, newClient, nil, newWrite)
 	if err == nil || err.Error() != "缺少檔案 reader 工廠" {
 		t.Fatal(err)
 	}
@@ -1139,12 +1142,12 @@ func TestAgentReadDirsValidation(t *testing.T) {
 	o := AgentOptions{Providers: []LLMProvider{stubOf("", "", nil, nil)}, System: sys}
 	for _, bad := range [][]string{{"rel"}, {dir + "/"}, {"/"}, {filepath.Join(dir, "nope")}, {filepath.Join(dir, "a.log")}} {
 		o.Policy.ReadDirs = bad
-		if _, err := NewAgent(o, newClient, newFS); err == nil || !strings.HasPrefix(err.Error(), "policy.readDirs:") {
+		if _, err := NewAgent(o, newClient, newFS, newWrite); err == nil || !strings.HasPrefix(err.Error(), "policy.readDirs:") {
 			t.Errorf("%v:%v", bad, err)
 		}
 	}
 	o.Policy.ReadDirs = []string{dir}
-	a, err := NewAgent(o, newClient, newFS)
+	a, err := NewAgent(o, newClient, newFS, newWrite)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1264,5 +1267,71 @@ func TestFSAfterDispose(t *testing.T) {
 	a.Dispose() // 重複 Dispose 不重複關
 	if s, err := kept(context.Background(), file); err == nil || s != "" {
 		t.Fatal(s, err)
+	}
+}
+
+func allowConsent(context.Context, entity.ConsentRequest) (bool, error) { return true, nil }
+
+// 需要同意(fs-write 工具或 Confirm 有設)而 Consent 是 nil:New 回錯。
+func TestNewFSWriteNeedsConsent(t *testing.T) {
+	base := AgentOptions{Providers: []LLMProvider{stubOf("", "", nil, nil)}, System: sys, Audit: &turnRec{}}
+	o := base
+	o.Tools = []entity.ToolDef{agentTool(func(d *entity.ToolDef) { d.Effects = entity.EffectsFSWrite })}
+	if _, err := NewAgent(o, newClient, newFS, newWrite); err == nil {
+		t.Fatal("fs-write 工具沒有 Consent 應回錯")
+	}
+	o = base
+	o.Tools = []entity.ToolDef{agentTool(nil)}
+	o.Policy.Confirm = func(string, map[string]any) bool { return true }
+	if _, err := NewAgent(o, newClient, newFS, newWrite); err == nil {
+		t.Fatal("Confirm 有設而沒有 Consent 應回錯")
+	}
+	o.Consent = allowConsent
+	a, err := NewAgent(o, newClient, newFS, newWrite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Dispose()
+}
+
+// 需要同意而 Audit 是 nil:New 回錯(NullAudit 永遠回成功,同意就沒有紀錄)。
+func TestNewConsentNeedsAudit(t *testing.T) {
+	o := AgentOptions{Providers: []LLMProvider{stubOf("", "", nil, nil)}, System: sys, Consent: allowConsent,
+		Tools: []entity.ToolDef{agentTool(func(d *entity.ToolDef) { d.Effects = entity.EffectsFSWrite })}}
+	if _, err := NewAgent(o, newClient, newFS, newWrite); err == nil {
+		t.Fatal("需要同意而 Audit 是 nil 應回錯")
+	}
+	o.Audit = &turnRec{}
+	a, err := NewAgent(o, newClient, newFS, newWrite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Dispose()
+}
+
+func TestNewConsentTimeoutLimit(t *testing.T) {
+	o := AgentOptions{Providers: []LLMProvider{stubOf("", "", nil, nil)}, System: sys}
+	neg, zero := -1, 0
+	o.Policy.Limits.ConsentTimeoutMs = &neg
+	if _, err := NewAgent(o, newClient, newFS, newWrite); err == nil || !strings.Contains(err.Error(), "consentTimeoutMs") {
+		t.Fatalf("負數應回錯,收到 %v", err)
+	}
+	o.Policy.Limits.ConsentTimeoutMs = &zero
+	a, err := NewAgent(o, newClient, newFS, newWrite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Dispose()
+}
+
+func TestNewBadWriteDirs(t *testing.T) {
+	o := AgentOptions{Providers: []LLMProvider{stubOf("", "", nil, nil)}, System: sys}
+	o.Policy.WriteDirs = []string{"rel"}
+	if _, err := NewAgent(o, newClient, newFS, newWrite); err == nil || !strings.HasPrefix(err.Error(), "policy.writeDirs:") {
+		t.Fatalf("相對路徑應回 policy.writeDirs 錯誤,收到 %v", err)
+	}
+	o.Policy.WriteDirs = nil
+	if _, err := NewAgent(o, newClient, newFS, nil); err == nil {
+		t.Fatal("newWrite 是 nil 應回錯")
 	}
 }

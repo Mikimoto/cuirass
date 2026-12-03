@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Mikimoto/cuirass/internal/entity"
 )
 
-// 工具執行管線:schema → gate → 稽核 → 執行 → 機密遮蔽 → 截斷 → 不可信包裝 → 遮蔽集合。
+// 工具執行管線:schema → gate → 同意 → 稽核 → 執行 → 機密遮蔽 → 截斷 → 不可信包裝 → 遮蔽集合。
 // 任何防護步驟回 error 或 panic 都當成擋(spec §7.1);hook 與 listener 的 panic 都接住,不 crash。
 
 const (
@@ -30,6 +32,11 @@ func deniedFS(context.Context, string) (string, error) {
 	return "", errors.New("工具未宣告 EffectsFSRead")
 }
 
+// deniedWrite 是沒宣告 EffectsFSWrite 的工具拿到的 ToolCtx.Write:一律回錯。
+func deniedWrite(context.Context, string, string) error {
+	return errors.New("工具未宣告 EffectsFSWrite")
+}
+
 type ToolExecResult struct {
 	Message entity.Message
 	Cap     bool
@@ -46,7 +53,9 @@ type ToolExecDeps struct {
 	Audit   entity.AuditSink
 	Emit    *Emitter
 	HTTP    entity.HTTPClient
-	FS      entity.FSReader // 只發給宣告 EffectsFSRead 的工具
+	FS      entity.FSReader // 只發給宣告 EffectsFSRead、EffectsFSWrite 的工具
+	Write   entity.FSWriter // 只發給宣告 EffectsFSWrite 的工具,呼叫結束即撤銷
+	Consent entity.ConsentFunc
 	MaskSet *entity.MaskSet
 	Masking Masking
 }
@@ -82,8 +91,18 @@ func redactDetails(details any) (out any) {
 // runTool 用 args 的深複本執行工具;回 error 或 panic → failed,msg 是錯誤訊息。
 // Execute 在另一個 goroutine 跑,與 ctx 賽跑:ctx 先結束就回 abortedText,不等 Execute。
 // 那個 goroutine 等 Execute 自己回來才結束,結果直接丟掉:後面的遮蔽、Collect 都不會為它跑,寫不進共用狀態。
-// fs 只給宣告 EffectsFSRead 的工具;其他工具拿 deniedFS(不是 nil:nil 會 panic)。
-func runTool(ctx context.Context, agent string, def entity.ToolDef, args map[string]any, http entity.HTTPClient, fs entity.FSReader) (out entity.ToolOutput, msg string, failed bool) {
+// fs 只給宣告 EffectsFSRead、EffectsFSWrite 的工具;其他工具拿 deniedFS(不是 nil:nil 會 panic)。
+// write 只給 EffectsFSWrite 的工具,而且 Execute 一返回(含 panic)、或 runTool 因 ctx 結束先放棄 Execute,就撤銷:
+// 同意只涵蓋這一次呼叫,工具把 tc.Write 留到之後再用也寫不進去。
+func runTool(ctx context.Context, agent string, def entity.ToolDef, args map[string]any, http entity.HTTPClient, fs entity.FSReader, write entity.FSWriter) (out entity.ToolOutput, msg string, failed bool) {
+	// abortedAtEnd:撤銷當下 turn 已中止。撤銷前先記下,之後的寫入才分得出「中止」與「事後偷用」。
+	// 撤銷只做一次:Execute 一返回(含 panic)就撤銷,runTool 先因中止返回時也撤銷,先到的決定原因
+	var revoked, abortedAtEnd atomic.Bool
+	revoke := sync.OnceFunc(func() {
+		abortedAtEnd.Store(ctx.Err() != nil)
+		revoked.Store(true)
+	})
+	defer revoke()
 	defer func() {
 		if r := recover(); r != nil {
 			out, msg, failed = entity.ToolOutput{}, fmt.Sprint(r), true
@@ -102,27 +121,45 @@ func runTool(ctx context.Context, agent string, def entity.ToolDef, args map[str
 	if ctx.Err() != nil {
 		return entity.ToolOutput{}, abortedText, true
 	}
-	if def.Effects != entity.EffectsFSRead {
+	if def.Effects != entity.EffectsFSRead && def.Effects != entity.EffectsFSWrite {
 		fs = deniedFS
 	}
+	if def.Effects != entity.EffectsFSWrite {
+		write = deniedWrite
+	}
 	// 擋下時的稽核要記是哪個 agent 的哪個工具:名稱由這裡綁進 ctx,工具傳進來的 ctx 帶什麼都會被蓋掉
-	toolHTTP, toolFS := http, fs
+	toolHTTP, toolFS, toolWrite := http, fs, write
 	http = func(c context.Context, url string, o entity.HTTPOptions) (entity.HTTPResponse, error) {
 		return toolHTTP(entity.WithCaller(c, agent, def.Name), url, o)
 	}
 	fs = func(c context.Context, path string) (string, error) {
 		return toolFS(entity.WithCaller(c, agent, def.Name), path)
 	}
+	// 有效期看撤銷旗標與這次呼叫的 turn ctx,不只看工具傳進來的 ctx(工具可以傳 context.Background())。
+	// 正常返回後才撤銷 → ErrRevoked(turn 結束後 ctx 也會被取消,不能讓取消錯誤蓋掉這個可疑訊號);
+	// 因中止而撤銷 → 回取消錯誤,一般的中止不記成 revoked
+	valid := func() error {
+		if revoked.Load() && !abortedAtEnd.Load() {
+			return entity.ErrRevoked
+		}
+		return ctx.Err()
+	}
+	write = func(c context.Context, path, content string) error {
+		return toolWrite(entity.WithValidity(entity.WithCaller(c, agent, def.Name), valid), path, content)
+	}
 	ch := make(chan res, 1) // 有緩衝:turn 不收了,goroutine 照樣送得出去、結束
 	go func() {
 		var r res
 		defer func() {
-			if p := recover(); p != nil {
+			p := recover()
+			revoke() // 先撤銷再讀 panic 值:它的 String() 也可能偷用 tc.Write
+			if p != nil {
 				r = res{msg: fmt.Sprint(p), failed: true}
 			}
 			ch <- r
 		}()
-		o, err := def.Execute(ctx, execArgs, entity.ToolCtx{HTTP: http, FS: fs})
+		o, err := def.Execute(ctx, execArgs, entity.ToolCtx{HTTP: http, FS: fs, Write: write})
+		revoke() // 先撤銷再讀 err.Error():工具回的 error 也可能偷用 tc.Write
 		if err != nil {
 			r = res{msg: err.Error(), failed: true}
 			return
@@ -207,12 +244,28 @@ func ExecuteToolCall(ctx context.Context, call entity.Part, deps ToolExecDeps) (
 		return blocked(gate.Reason, gate.Cap)
 	}
 
+	// ②' 使用者同意(只有要問的呼叫);拒絕不退還額度。同意寫不進稽核一律 halt:沒有紀錄的同意等於沒問
+	if needsConsent(deps, def, args) {
+		ok, reason := askConsent(ctx, deps, def, args)
+		if reason == "" && !ok {
+			return ToolExecResult{Message: result(abortedText, true)}
+		}
+		if !ok {
+			write(entity.AuditEvent{Kind: "consent_denied", Tool: name, Args: auditArgs, Reason: reason, Agent: agent})
+			return blocked(reason, false)
+		}
+		if !write(entity.AuditEvent{Kind: "consent_granted", Tool: name, Args: auditArgs, Agent: agent}) {
+			write(entity.AuditEvent{Kind: "audit_halt", Tool: name, Reason: auditFailed, Agent: agent})
+			return blocked(auditFailed, false)
+		}
+	}
+
 	// ③ 稽核;halt 時寫不進去就不執行。只有 "halt" 才 halt,空字串依 effects 決定
 	mode := deps.Policy.AuditFailure
 	if mode == "" {
 		mode = "warn"
-		// 讀檔正是資料外流的管道,跟 fs/exec 一樣 halt
-		if def.Effects == entity.EffectsFSRead || def.Effects == entity.EffectsFS || def.Effects == entity.EffectsExec {
+		// 讀檔正是資料外流的管道、寫檔會改動使用者的檔案,跟 fs/exec 一樣 halt
+		if def.Effects == entity.EffectsFSRead || def.Effects == entity.EffectsFSWrite || def.Effects == entity.EffectsFS || def.Effects == entity.EffectsExec {
 			mode = "halt"
 		}
 	}
@@ -223,7 +276,7 @@ func ExecuteToolCall(ctx context.Context, call entity.Part, deps ToolExecDeps) (
 
 	// ④ 執行;工具拿另一份深複本,改了也不影響歷史訊息、稽核與事件
 	deps.Emit.Emit(Event{Type: "tool_start", Agent: agent, ID: id, Name: name, Args: args})
-	out, msg, failed := runTool(ctx, agent, def, args, deps.HTTP, deps.FS)
+	out, msg, failed := runTool(ctx, agent, def, args, deps.HTTP, deps.FS, deps.Write)
 	content, isError, rawDetails := out.Content, out.IsError, out.Details
 	if failed {
 		content, isError, rawDetails = errContent{Error: msg}, true, nil
