@@ -48,6 +48,14 @@
 
 - `fs-read-allowlist`：宣告 `EffectsFSRead` 的工具透過 `ToolCtx.FS` 只能讀 `Policy.ReadDirs` 裡的一般檔案（`os.Root` 釘住），上限 2 MiB、必須是 UTF-8；擋下回 `blocked path` 並寫 `fs_block`；其他工具呼叫 `tc.FS` 回錯
 
+## 工具寫檔（tool-fs-write）
+
+- `fs-write-allowlist`：宣告 `EffectsFSWrite` 的工具透過 `ToolCtx.Write` 只能原子地寫 `Policy.WriteDirs` 裡的一般檔案（`os.Root` 釘住），上限 2 MiB、必須是 UTF-8、唯讀目標不蓋；擋下回 `blocked path` 並寫 `fs_block`（`Reason:"write"`）；`Write` 在這次呼叫結束後撤銷
+
+## 使用者同意（tool-consent）
+
+- `tool-consent`：`EffectsFSWrite` 的工具每次呼叫、`Policy.Confirm` 回 true 的呼叫，要 `AgentOptions.Consent` 回 `(true, nil)` 才執行；hook 沒設、回錯、panic、逾時、拒絕都不執行，寫 `consent_denied`；同意寫 `consent_granted`，寫不進去一律 halt
+
 ## local provider（local-provider-loopback-only）
 
 - `local-provider-loopback-only`：`Privacy: local` 的 provider 只能連 loopback，`CreateProvider` 與撥號時都檢查；privacy 值無法辨識一律當 remote

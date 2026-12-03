@@ -27,35 +27,9 @@ func NewFSReader(dirs []string, audit entity.AuditSink) (read entity.FSReader, c
 	if audit == nil {
 		audit = entity.NullAudit()
 	}
-	roots := make([]*os.Root, 0, len(dirs))
-	closeAll = func() error {
-		var errs []error
-		for _, r := range roots {
-			errs = append(errs, r.Close())
-		}
-		return errors.Join(errs...)
-	}
-	// js、plan9 的 os.Root 依名稱追蹤資料夾(Go 文件),改名或掉包會改變讀到的東西
-	if (runtime.GOOS == "js" || runtime.GOOS == "plan9") && len(dirs) > 0 {
-		return nil, nil, errors.New("policy.readDirs:這個平台的 os.Root 依名稱追蹤資料夾,釘不住,不支援")
-	}
-	for _, d := range dirs {
-		if !filepath.IsAbs(d) || filepath.Clean(d) != d || filepath.Dir(d) == d {
-			_ = closeAll()
-			return nil, nil, fmt.Errorf("policy.readDirs:必須是 Clean 過的絕對路徑且不是根目錄:%q", d)
-		}
-		// 先確認是資料夾:os.OpenRoot 遇到沒有寫入端的 FIFO 會卡住。
-		// ponytail: Stat 與 OpenRoot 之間被換成 FIFO 仍會卡住(OpenRoot 只能用名稱開);要改得等 Go 有用 handle 開 Root 的 API
-		if st, err := os.Stat(d); err != nil || !st.IsDir() {
-			_ = closeAll()
-			return nil, nil, fmt.Errorf("policy.readDirs:不是存在的資料夾:%q", d)
-		}
-		r, err := os.OpenRoot(d)
-		if err != nil {
-			_ = closeAll()
-			return nil, nil, fmt.Errorf("policy.readDirs:無法開啟資料夾:%w", err)
-		}
-		roots = append(roots, r)
+	roots, closeAll, err := openRoots("policy.readDirs", dirs)
+	if err != nil {
+		return nil, nil, err
 	}
 	dirs = append([]string(nil), dirs...)
 
@@ -68,15 +42,7 @@ func NewFSReader(dirs []string, audit entity.AuditSink) (read entity.FSReader, c
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		// 字面比對只挑資料夾;擋跳出(..、symlink)的是 os.Root。不解請求路徑的 symlink:對不上就擋
-		var root *os.Root
-		var rel string
-		for i, d := range dirs {
-			if r, err := filepath.Rel(d, path); err == nil && r != "." && filepath.IsLocal(r) {
-				root, rel = roots[i], r
-				break
-			}
-		}
+		root, rel := pickRoot(dirs, roots, path)
 		if root == nil {
 			return blocked(ctx)
 		}
@@ -109,4 +75,50 @@ func NewFSReader(dirs []string, audit entity.AuditSink) (read entity.FSReader, c
 		return string(b), nil
 	}
 	return read, closeAll, nil
+}
+
+// openRoots 檢查每個 dir(Clean 過的絕對路徑、不是根目錄、存在的資料夾)並 os.OpenRoot 釘住;
+// 任一項不合法就關掉已開的並回錯,訊息以 field 開頭(dir 是開發者設定,可以放進訊息)。
+func openRoots(field string, dirs []string) (roots []*os.Root, closeAll func() error, err error) {
+	roots = make([]*os.Root, 0, len(dirs))
+	closeAll = func() error {
+		var errs []error
+		for _, r := range roots {
+			errs = append(errs, r.Close())
+		}
+		return errors.Join(errs...)
+	}
+	// js、plan9 的 os.Root 依名稱追蹤資料夾(Go 文件),改名或掉包會改變讀寫到的東西
+	if (runtime.GOOS == "js" || runtime.GOOS == "plan9") && len(dirs) > 0 {
+		return nil, nil, fmt.Errorf("%s:這個平台的 os.Root 依名稱追蹤資料夾,釘不住,不支援", field)
+	}
+	for _, d := range dirs {
+		if !filepath.IsAbs(d) || filepath.Clean(d) != d || filepath.Dir(d) == d {
+			_ = closeAll()
+			return nil, nil, fmt.Errorf("%s:必須是 Clean 過的絕對路徑且不是根目錄:%q", field, d)
+		}
+		// 先確認是資料夾:os.OpenRoot 遇到沒有寫入端的 FIFO 會卡住。
+		// ponytail: Stat 與 OpenRoot 之間被換成 FIFO 仍會卡住(OpenRoot 只能用名稱開);要改得等 Go 有用 handle 開 Root 的 API
+		if st, err := os.Stat(d); err != nil || !st.IsDir() {
+			_ = closeAll()
+			return nil, nil, fmt.Errorf("%s:不是存在的資料夾:%q", field, d)
+		}
+		r, err := os.OpenRoot(d)
+		if err != nil {
+			_ = closeAll()
+			return nil, nil, fmt.Errorf("%s:無法開啟資料夾:%w", field, err)
+		}
+		roots = append(roots, r)
+	}
+	return roots, closeAll, nil
+}
+
+// pickRoot 用字面比對挑出 path 所屬的資料夾;擋跳出(..、symlink)的是 os.Root。不解請求路徑的 symlink:對不上回 nil。
+func pickRoot(dirs []string, roots []*os.Root, path string) (*os.Root, string) {
+	for i, d := range dirs {
+		if r, err := filepath.Rel(d, path); err == nil && r != "." && filepath.IsLocal(r) {
+			return roots[i], r
+		}
+	}
+	return nil, ""
 }

@@ -1,6 +1,6 @@
 ---
 id: audit-log
-tests: [TestExecuteToolCall, TestEgressBlockAuditedViaRoot, TestRunTurn, TestResolveProviderPrivacy, TestCreateProviderLocalOverrideErrors, TestFileAudit, TestAuditFilePerms, TestAuditFileSymlinkRefused, TestAuditFileFiltersArgs, TestAuditFileNonFiniteNumbers, TestAuditFileOptionalFields, TestAuditFileConcurrent, TestAuditFileFIFORefused, TestAuditFileFIFOWithReaderRefused, TestAuditFileWarnReentrant, TestAuditFileNoNofollowRefuses, TestFilterAuditArgs, TestAgent, TestAgentRegistrationChecks, TestAgentToolDefCopied, TestToolExecAbortBeforeExecute, TestToolExecAuditHaltEvent, TestFSReaderBlocksEscape, TestFSReadAuditDefaultHalt, TestFSReadViaRoot, TestBlockAuditPanicSink, TestPrivacyOverrideAuditPanicSink]
+tests: [TestExecuteToolCall, TestEgressBlockAuditedViaRoot, TestRunTurn, TestResolveProviderPrivacy, TestCreateProviderLocalOverrideErrors, TestFileAudit, TestAuditFilePerms, TestAuditFileSymlinkRefused, TestAuditFileFiltersArgs, TestAuditFileNonFiniteNumbers, TestAuditFileOptionalFields, TestAuditFileConcurrent, TestAuditFileFIFORefused, TestAuditFileFIFOWithReaderRefused, TestAuditFileWarnReentrant, TestAuditFileNoNofollowRefuses, TestFilterAuditArgs, TestAgent, TestAgentRegistrationChecks, TestAgentToolDefCopied, TestToolExecAbortBeforeExecute, TestToolExecAuditHaltEvent, TestFSReaderBlocksEscape, TestFSReadAuditDefaultHalt, TestFSReadViaRoot, TestBlockAuditPanicSink, TestPrivacyOverrideAuditPanicSink, TestFSWriterBlocksEscape, TestFSWriterValidity, TestFSWriterAuditsSuccess, TestConsentGrantedRuns, TestConsentDeniedReasons, TestConsentGrantedAuditFailHalts, TestFSWriteAuditHaltsByDefault]
 behaviors: [audit-events, audit-declared-args-only, audit-file-safe]
 ---
 # 稽核記錄關鍵事件，只記工具宣告的參數，檔案稽核安全落地
@@ -14,16 +14,20 @@ behaviors: [audit-events, audit-declared-args-only, audit-file-safe]
   - 工具呼叫被規則、白名單或次數上限擋下：`block`；因次數上限擋下時另寫一筆 `cap`。
   - `ToolCtx.HTTP` 擋下連線：`egress_block`（`Host`、`Tool`、`Agent`）。
   - `ToolCtx.FS` 擋下讀檔：`fs_block`（`Tool`、`Agent`，不記路徑）。
-  - 這兩筆的 `Tool` 是發出請求的工具名稱，`Agent` 是執行這個工具的 agent，都由框架在發 `ToolCtx` 時填入，工具改不掉。
+  - `ToolCtx.Write` 擋下寫檔：`fs_block`（`Tool`、`Agent`、`Reason:"write"`，不記路徑）；撤銷後才呼叫：`fs_block`（`Reason:"revoked"`）。
+  - `ToolCtx.Write` 每次成功寫入：`fs_write`（`Tool`、`Agent`，不記路徑）。
+  - 使用者同意：`consent_granted`（`Tool`、`Args`、`Agent`）；拒絕：`consent_denied`（加 `Reason`）。見 `tool-consent`。
+  - `egress_block`、`fs_block`、`fs_write` 的 `Tool` 是發出請求的工具名稱，`Agent` 是執行這個工具的 agent，都由框架在發 `ToolCtx` 時填入，工具改不掉。
   - 一輪逾時：`timeout`（`Reason` 是毫秒數，如 `20ms`），寫在 `turn_end` 之前。
   - 最終輸出被攔下：`output_block`。
   - 工具結果裡的機密被遮蔽：`redacted`（`Count` 是遮蔽個數，不記內容）。
   - `halt` 模式下稽核寫不進去、工具被擋：`audit_halt`。
 - 找不到工具或參數不符 schema 的呼叫不寫稽核，也不計次數。
 - `Audit` 為 nil 時用什麼都不記的 sink，永遠成功。
-- sink 的 `Write` 回 `false` 或 panic 都算寫入失敗，不會讓呼叫端 panic。`egress_block`、`fs_block` 寫入失敗時照樣回 `blocked host`、`blocked path`。
+- sink 的 `Write` 回 `false` 或 panic 都算寫入失敗，不會讓呼叫端 panic。`egress_block`、`fs_block` 寫入失敗時照樣回 `blocked host`、`blocked path`；`fs_write` 寫入失敗不影響已完成的寫入。
 - `Policy.AuditFailure` 只收 `""`、`"halt"`、`"warn"`，其他值讓 `New` 回錯（`policy.auditFailure 只能是 "halt" 或 "warn"(或不填)`）。
-- 工具呼叫寫 `tool` 稽核失敗時：`halt` 不執行工具，回給模型 `稽核寫入失敗`（工具不執行）；`warn` 照樣執行。`""` 時依工具的 `Effects`：`fs-read`、`fs`、`exec` 當 `halt`，`none`、`network` 當 `warn`。
+- 工具呼叫寫 `tool` 稽核失敗時：`halt` 不執行工具，回給模型 `稽核寫入失敗`（工具不執行）；`warn` 照樣執行。`""` 時依工具的 `Effects`：`fs-read`、`fs-write`、`fs`、`exec` 當 `halt`，`none`、`network` 當 `warn`。
+- `consent_granted` 寫入失敗時，不管 `AuditFailure` 是什麼都不執行工具，寫 `audit_halt`。
 - 稽核寫入期間 context 被中止時，工具的 `Execute` 不會開始。
 
 參數
@@ -49,6 +53,6 @@ behaviors: [audit-events, audit-declared-args-only, audit-file-safe]
 
 稽核是事後追責的唯一憑據，所以要記到足以回答「誰在哪一輪呼叫了什麼、什麼被擋了」，又不能自己變成洩漏管道。工具參數常帶使用者資料與機密，預設全不記，只記工具作者明確宣告安全的欄位，且只收簡單型別，避免整個物件被倒進檔案。字串再遮蔽、壓單行、截斷：遮蔽防 key 外流，壓單行防有人塞換行偽造一整條稽核記錄（log injection），截斷防單筆事件過大。寫入端重做一次，是因為 `AuditSink` 的呼叫端不一定先過濾。
 
-稽核寫不進去時要有人知道。具副作用的工具（`fs`、`exec`）與讀檔工具（`fs-read`，讀檔正是資料外流的管道）預設 `halt`：寧可不執行，也不要做了無法追責的事；唯讀的工具預設 `warn`，不因為磁碟問題讓整個 agent 停擺。`AuditFailure` 打錯字會在建立時回錯，不會悄悄降成 `warn`。
+稽核寫不進去時要有人知道。具副作用的工具（`fs`、`exec`、寫檔的 `fs-write`）與讀檔工具（`fs-read`，讀檔正是資料外流的管道）預設 `halt`：寧可不執行，也不要做了無法追責的事；唯讀的工具預設 `warn`，不因為磁碟問題讓整個 agent 停擺。`AuditFailure` 打錯字會在建立時回錯，不會悄悄降成 `warn`。
 
 檔案層面，稽核檔是攻擊者想竄改或轉向的目標。`0600` 避免其他使用者讀到，`O_NOFOLLOW` 避免有人把 `audit.log` 換成指向別處的 symlink 而讓我們覆寫或附加到不該碰的檔案。不支援 `O_NOFOLLOW` 的平台寧可拒寫。稽核目錄與上層路徑不檢查，所以目錄要放在只有執行者可寫的位置，不要放 `/tmp` 這類共用可寫處。
