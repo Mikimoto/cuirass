@@ -3,6 +3,8 @@
 package root_test
 
 import (
+	"context"
+
 	. "github.com/Mikimoto/cuirass"
 	"reflect"
 	"testing"
@@ -31,6 +33,7 @@ func TestOptionsConvertAllFields(t *testing.T) {
 		TurnTimeout:     func(ProviderInfo) time.Duration { return time.Second },
 		Restore:         &BudgetState{},
 		NumberUnits:     []NumberUnit{{Name: "K", Mult: 1e3}},
+		Consent:         func(context.Context, ConsentRequest) (bool, error) { return true, nil },
 	}
 	zero := func(name string, v reflect.Value) {
 		for i := range v.NumField() {

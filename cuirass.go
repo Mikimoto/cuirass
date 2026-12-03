@@ -30,31 +30,34 @@ type (
 
 // 工具、政策、訊息
 type (
-	ToolDef       = entity.ToolDef
-	ToolCtx       = entity.ToolCtx
-	ToolOutput    = entity.ToolOutput
-	ToolRule      = entity.ToolRule
-	RuleCtx       = entity.RuleCtx
-	Effects       = entity.Effects
-	Schema        = entity.Schema
-	Policy        = entity.Policy
-	Limits        = entity.Limits
-	HTTPClient    = entity.HTTPClient
-	HTTPOptions   = entity.HTTPOptions
-	HTTPResponse  = entity.HTTPResponse
-	FSReader      = entity.FSReader
-	Message       = entity.Message
-	Part          = entity.Part
-	Usage         = entity.Usage
-	Privacy       = entity.Privacy
-	AuditSink     = entity.AuditSink
-	AuditEvent    = entity.AuditEvent
-	BudgetState   = entity.BudgetState
-	TurnState     = entity.TurnState
-	RedactPattern = entity.RedactPattern
-	NumToken      = entity.NumToken
-	NumberUnit    = entity.NumberUnit
-	NumberBook    = entity.NumberBook
+	ToolDef        = entity.ToolDef
+	ToolCtx        = entity.ToolCtx
+	ToolOutput     = entity.ToolOutput
+	ToolRule       = entity.ToolRule
+	RuleCtx        = entity.RuleCtx
+	Effects        = entity.Effects
+	Schema         = entity.Schema
+	Policy         = entity.Policy
+	Limits         = entity.Limits
+	HTTPClient     = entity.HTTPClient
+	HTTPOptions    = entity.HTTPOptions
+	HTTPResponse   = entity.HTTPResponse
+	FSReader       = entity.FSReader
+	FSWriter       = entity.FSWriter
+	ConsentRequest = entity.ConsentRequest
+	ConsentFunc    = entity.ConsentFunc
+	Message        = entity.Message
+	Part           = entity.Part
+	Usage          = entity.Usage
+	Privacy        = entity.Privacy
+	AuditSink      = entity.AuditSink
+	AuditEvent     = entity.AuditEvent
+	BudgetState    = entity.BudgetState
+	TurnState      = entity.TurnState
+	RedactPattern  = entity.RedactPattern
+	NumToken       = entity.NumToken
+	NumberUnit     = entity.NumberUnit
+	NumberBook     = entity.NumberBook
 )
 
 // Provider 設定
@@ -69,6 +72,7 @@ const (
 	EffectsNone    = entity.EffectsNone
 	EffectsNetwork = entity.EffectsNetwork
 	EffectsFSRead  = entity.EffectsFSRead
+	EffectsFSWrite = entity.EffectsFSWrite
 	Local          = entity.Local
 	Remote         = entity.Remote
 )
@@ -116,6 +120,9 @@ type AgentOptions struct {
 	Restore *BudgetState
 	// NumberUnits 是自訂單位,例如 NumberUnit{Name: "SOL", Mult: 1e9};NumberVerifier 與遮蔽共用。不合法 New 回 error。
 	NumberUnits []NumberUnit
+	// Consent 是使用者同意的 hook:EffectsFSWrite 的工具每次呼叫、Policy.Confirm 回 true 的呼叫都要它回 (true, nil) 才執行。
+	// ctx 在框架不再等(逾時或中止)時取消;可能被併發呼叫。需要同意時 Consent 與 Audit 都必填,否則 New 回錯。
+	Consent ConsentFunc
 }
 
 // toInternal 逐欄轉成 internal 選項。nil 與零值 *Provider 轉成 nil 介面,由 NewAgent 照原本的訊息回錯。
@@ -132,13 +139,13 @@ func (o AgentOptions) toInternal() usecase.AgentOptions {
 	return usecase.AgentOptions{
 		Providers: ps, InitialProvider: o.InitialProvider, System: o.System, Tools: o.Tools, Policy: o.Policy,
 		Audit: o.Audit, Masking: o.Masking, Rewrite: o.Rewrite, Verifiers: o.Verifiers, LeakSources: o.LeakSources,
-		LeakAllow: o.LeakAllow, TurnTimeout: o.TurnTimeout, Restore: o.Restore, NumberUnits: o.NumberUnits,
+		LeakAllow: o.LeakAllow, TurnTimeout: o.TurnTimeout, Restore: o.Restore, NumberUnits: o.NumberUnits, Consent: o.Consent,
 	}
 }
 
 // New 建立 agent;設定不合法回 error。
 func New(o AgentOptions) (*Agent, error) {
-	return usecase.NewAgent(o.toInternal(), newHTTPClient, repository.NewFSReader)
+	return usecase.NewAgent(o.toInternal(), newHTTPClient, repository.NewFSReader, repository.NewFSWriter)
 }
 
 // newHTTPClient 是交給 usecase 的工具用 HTTP client 工廠:白名單 hosts,擋下的連線寫進使用者的 audit。

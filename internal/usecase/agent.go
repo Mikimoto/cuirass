@@ -26,6 +26,7 @@ type LimitsOptions struct {
 	MaxOutputTokens      *int
 	ToolResultBytes      *int
 	MaxModelCallsPerTurn *int
+	ConsentTimeoutMs     *int
 }
 
 // PolicyOptions 是 entity.Policy 的全選填版。
@@ -33,10 +34,14 @@ type LimitsOptions struct {
 // AuditFailure 只收 ""、"halt"、"warn";打錯字不會悄悄降成 warn,建立時就回錯。
 //
 // ReadDirs 是 ToolCtx.FS 能讀的資料夾:絕對路徑、Clean 過、不是根目錄、存在的資料夾,否則建立時回錯。
+// WriteDirs 是 ToolCtx.Write 能寫的資料夾,規則同 ReadDirs。
+// Confirm 回 true 的呼叫要先經 AgentOptions.Consent 同意;EffectsFSWrite 的工具一律要問。
 type PolicyOptions struct {
 	Tools        []string
 	Hosts        []string
 	ReadDirs     []string
+	WriteDirs    []string
+	Confirm      func(name string, args map[string]any) bool
 	Limits       LimitsOptions
 	Rules        []entity.ToolRule
 	AuditFailure string
@@ -46,7 +51,9 @@ type PolicyOptions struct {
 // AgentOptions 是建立 agent 的選項。
 //
 // 併發:同一個 Agent 同時只跑一輪,但下面這些 hook 可能被不同 goroutine 同時呼叫,必須能併發使用:
-// Audit(AuditSink.Write)、Masking.Snapshot、Rewrite(ContentRewrite)、各 provider 的 Stream。
+// Audit(AuditSink.Write)、Masking.Snapshot、Rewrite(ContentRewrite)、各 provider 的 Stream、Consent。
+// Consent 每次呼叫依序進行,但逾時或中止後被放棄的那次可能還在跑,下一次呼叫(甚至下一輪)又呼叫它;
+// 它拿到的 ctx 在框架不再等時取消,應該看 ctx 盡快返回,否則 goroutine 會累積。
 // Masking.HideResult 也會交給複核(Ask)的送出管線;目前複核請求不含工具結果,實際不會在那裡被呼叫,保守起見也當成可能併發。
 // (repository.NewFileAudit 已上鎖。)
 //
@@ -55,7 +62,7 @@ type PolicyOptions struct {
 // 所以在 Prompt 返回之後(甚至下一輪進行中)仍可能呼叫上面那些 hook。它們的結果一律丟掉,寫不進對話紀錄、
 // 遮蔽集合、數字帳本與額度。工具與驗證器應該尊重 ctx 盡快返回。
 //
-// 其他 hook(System、LeakSources、Masking.Collect、Policy.Rules、Policy.PublicReason、listener、TurnTimeout)
+// 其他 hook(System、LeakSources、Masking.Collect、Policy.Rules、Policy.Confirm、Policy.PublicReason、listener、TurnTimeout)
 // 只在這輪自己的 goroutine 上同步呼叫;它們卡住,這輪就卡住。
 // 這些 hook 不可以同步呼叫 Prompt:新的那輪排在自己這輪後面,兩邊互等。
 // 要接著問就用 go a.Prompt(ctx, ...);萬一同步呼叫了,只有那個 Prompt 的 ctx 被取消或 Dispose 才放得開。
@@ -79,6 +86,9 @@ type AgentOptions struct {
 	Restore *entity.BudgetState
 	// NumberUnits 是自訂單位,遮蔽與 NumberVerifier 共用;不合法 NewAgent 回錯。
 	NumberUnits []entity.NumberUnit
+	// Consent 是使用者同意的 hook:EffectsFSWrite 的工具每次呼叫、Policy.Confirm 回 true 的呼叫都要它回 (true, nil) 才執行。
+	// 需要同意時 Consent 與 Audit 都必填,否則 NewAgent 回錯。
+	Consent entity.ConsentFunc
 }
 
 // ProviderInfo 是目前 provider 的公開資訊;不交出 Stream。
@@ -112,7 +122,7 @@ func checkTools(defs []entity.ToolDef) (map[string]entity.ToolDef, error) {
 		if t.Effects == entity.EffectsFS || t.Effects == entity.EffectsExec {
 			return nil, errors.New("專案 1 不支援 fs/exec 工具")
 		}
-		if t.Effects != entity.EffectsNone && t.Effects != entity.EffectsNetwork && t.Effects != entity.EffectsFSRead {
+		if t.Effects != entity.EffectsNone && t.Effects != entity.EffectsNetwork && t.Effects != entity.EffectsFSRead && t.Effects != entity.EffectsFSWrite {
 			return nil, fmt.Errorf("工具 %s 的 effects 無法辨識", t.Name)
 		}
 		if _, err := entity.CompileSchema(t.Parameters); err != nil {
@@ -167,6 +177,7 @@ func checkLimits(l LimitsOptions) (entity.Limits, error) {
 		{"maxOutputTokens", l.MaxOutputTokens, d.MaxOutputTokens, &out.MaxOutputTokens},
 		{"toolResultBytes", l.ToolResultBytes, d.ToolResultBytes, &out.ToolResultBytes},
 		{"maxModelCallsPerTurn", l.MaxModelCallsPerTurn, d.MaxModelCallsPerTurn, &out.MaxModelCallsPerTurn},
+		{"consentTimeoutMs", l.ConsentTimeoutMs, d.ConsentTimeoutMs, &out.ConsentTimeoutMs},
 	} {
 		if *f.dst, err = limit(f.name, f.v, f.d); err != nil {
 			return out, err
@@ -200,7 +211,7 @@ type Agent struct {
 	history  []entity.Message
 	queue    []*qitem // 排隊中 + 執行中;頭一格永遠是正在跑(或剛被叫醒)的輪,切換一到頭就套用
 	cancel   context.CancelFunc
-	closeFS  func() error // 關閉 ReadDirs 釘住的資料夾;Dispose 時呼叫一次
+	closeFS  func() error // 關閉 ReadDirs、WriteDirs 釘住的資料夾;Dispose 時呼叫一次
 	disposed bool
 	done     chan struct{} // Dispose 時關閉:放掉排隊中的 Prompt
 }
@@ -212,16 +223,22 @@ type Agent struct {
 //
 // newFS 依 Policy.ReadDirs 建工具用的唯讀檔案 reader(由根套件傳 repository.NewFSReader),回 reader 與關閉函式;
 // ReadDirs 不合法時回錯,NewAgent 照樣回錯。擋下的讀檔要寫進 audit(fs_block)。nil 回錯。
+//
+// newWrite 依 Policy.WriteDirs 建工具用的檔案 writer(由根套件傳 repository.NewFSWriter),規則同 newFS。nil 回錯。
 func NewAgent(
 	o AgentOptions,
 	newClient func(hosts []string, audit entity.AuditSink) entity.HTTPClient,
 	newFS func(dirs []string, audit entity.AuditSink) (entity.FSReader, func() error, error),
+	newWrite func(dirs []string, audit entity.AuditSink) (entity.FSWriter, func() error, error),
 ) (*Agent, error) {
 	if newClient == nil {
 		return nil, errors.New("缺少 HTTP client 工廠")
 	}
 	if newFS == nil {
 		return nil, errors.New("缺少檔案 reader 工廠")
+	}
+	if newWrite == nil {
+		return nil, errors.New("缺少檔案 writer 工廠")
 	}
 	tools, err := checkTools(o.Tools)
 	if err != nil {
@@ -247,8 +264,19 @@ func NewAgent(
 		}
 	}
 	policy := entity.Policy{
-		Tools: active, Hosts: slices.Clone(p.Hosts), ReadDirs: slices.Clone(p.ReadDirs), Rules: slices.Clone(p.Rules), Limits: limits,
-		AuditFailure: p.AuditFailure, PublicReason: p.PublicReason,
+		Tools: active, Hosts: slices.Clone(p.Hosts), ReadDirs: slices.Clone(p.ReadDirs), WriteDirs: slices.Clone(p.WriteDirs),
+		Rules: slices.Clone(p.Rules), Limits: limits, AuditFailure: p.AuditFailure, PublicReason: p.PublicReason, Confirm: p.Confirm,
+	}
+	// 需要同意卻沒人能問、或同意了卻記不下來:建立時就失敗,不留到執行時才每次拒絕
+	needConsent := p.Confirm != nil
+	for _, t := range tools {
+		needConsent = needConsent || t.Effects == entity.EffectsFSWrite
+	}
+	if needConsent && o.Consent == nil {
+		return nil, errors.New("有 fs-write 工具或 policy.confirm 時,consent 必填")
+	}
+	if needConsent && o.Audit == nil {
+		return nil, errors.New("有 fs-write 工具或 policy.confirm 時,audit 必填(同意要留紀錄)")
 	}
 
 	if len(o.Providers) == 0 {
@@ -302,11 +330,16 @@ func NewAgent(
 	if err != nil {
 		return nil, err
 	}
-	a.closeFS = closeFS
+	fsWrite, closeWrite, err := newWrite(policy.WriteDirs, audit)
+	if err != nil {
+		_ = closeFS()
+		return nil, err
+	}
+	a.closeFS = func() error { return errors.Join(closeFS(), closeWrite()) }
 	a.deps = TurnDeps{
 		AgentID: "main", System: o.System, LeakSources: leakSources, LeakAllow: slices.Clone(o.LeakAllow),
 		Tools: tools, Policy: policy, Budget: entity.NewBudget(limits, o.Restore), Audit: audit, Emit: &Emitter{},
-		HTTP: newClient(policy.Hosts, audit), FS: fsRead,
+		HTTP: newClient(policy.Hosts, audit), FS: fsRead, Write: fsWrite, Consent: o.Consent,
 		MaskSet: entity.NewMaskSet(), Masking: masking, Rewrite: o.Rewrite, Verifiers: slices.Clone(o.Verifiers),
 		NumberBook: entity.NewNumberBook(entity.DefaultNumberBookMax), Units: slices.Clone(o.NumberUnits),
 	}

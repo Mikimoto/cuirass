@@ -1,6 +1,6 @@
 ---
 id: agent-new-fails-closed
-tests: [TestAgent, TestAgentRegistrationChecks, TestAgentLimitsValidation, TestNewRejectsNilAndZeroProvider, TestSchemaRejectsAtCompile, TestSchemaRoot, TestNewNumberUnits, TestAgentReadDirsValidation]
+tests: [TestAgent, TestAgentRegistrationChecks, TestAgentLimitsValidation, TestNewRejectsNilAndZeroProvider, TestSchemaRejectsAtCompile, TestSchemaRoot, TestNewNumberUnits, TestAgentReadDirsValidation, TestNewFSWriteNeedsConsent, TestNewConsentNeedsAudit, TestNewConsentTimeoutLimit, TestNewBadWriteDirs]
 behaviors: [new-rejects-bad-tool, new-rejects-open-schema, new-rejects-bad-policy, new-rejects-bad-provider, new-rejects-bad-units]
 ---
 # 設定不合法時 `New` 回 error，不帶著壞設定跑
@@ -11,8 +11,8 @@ behaviors: [new-rejects-bad-tool, new-rejects-open-schema, new-rejects-bad-polic
 - 工具（`AgentOptions.Tools`）：
   - `Name` 不符 `^[a-zA-Z0-9_-]{1,64}$`（含空字串、65 字、含引號或空白）。
   - `Name` 與前面的工具重複。
-  - `Effects` 是 `EffectsFS` 或 `EffectsExec`，訊息為「專案 1 不支援 fs/exec 工具」。`EffectsFSRead`（唯讀，見 `tool-fs-read`）可以註冊。
-  - `Effects` 不是 `EffectsNone`、`EffectsNetwork`、`EffectsFSRead`，也不是 fs/exec（例如空字串）。
+  - `Effects` 是 `EffectsFS` 或 `EffectsExec`，訊息為「專案 1 不支援 fs/exec 工具」。`EffectsFSRead`（唯讀，見 `tool-fs-read`）與 `EffectsFSWrite`（見 `tool-fs-write`）可以註冊。
+  - `Effects` 不是 `EffectsNone`、`EffectsNetwork`、`EffectsFSRead`、`EffectsFSWrite`，也不是 fs/exec（例如空字串）。
 - 工具 schema（`ToolDef.Parameters`）：
   - 根層沒有 `additionalProperties: false`，回傳的錯誤可用 `errors.Is` 對到 `entity.ErrSchemaNotClosed`。
   - 根層 `type` 不是 `"object"`。
@@ -22,9 +22,13 @@ behaviors: [new-rejects-bad-tool, new-rejects-open-schema, new-rejects-bad-polic
   - 這些檢查在建立時做完，不會留到執行時才發現。
 - 政策（`AgentOptions.Policy`）：
   - `Policy.Tools` 含未註冊的工具名，訊息為「policy.tools 含未註冊的工具:<名稱>」。`Policy.Tools` 為 `nil` 表示全部已註冊工具，空切片表示一個都不開，兩者都不回錯。
-  - `Policy.Limits` 任一欄位（`PerTurn`、`PerSession`、`TurnTimeoutMs`、`MaxOutputTokens`、`ToolResultBytes`、`MaxModelCallsPerTurn`、`PerTool` 的每個值）是負數或大於 2^53-1，訊息為「policy.limits.<欄位> 必須是非負整數:<值>」。欄位為 `nil` 用預設值，`0` 是有效值。
+  - `Policy.Limits` 任一欄位（`PerTurn`、`PerSession`、`TurnTimeoutMs`、`MaxOutputTokens`、`ToolResultBytes`、`MaxModelCallsPerTurn`、`ConsentTimeoutMs`、`PerTool` 的每個值）是負數或大於 2^53-1，訊息為「policy.limits.<欄位> 必須是非負整數:<值>」。欄位為 `nil` 用預設值（`ConsentTimeoutMs` 預設 120000），`0` 是有效值。
   - `Policy.AuditFailure` 不是 `""`、`"halt"`、`"warn"`（例如 `"Halt"`），不會悄悄當成 `"warn"`。
   - `Policy.ReadDirs` 任一項是相對路徑、沒有 Clean 過（例如結尾帶 `/`）、是根目錄、不存在或不是資料夾，訊息以「policy.readDirs:」開頭。
+  - `Policy.WriteDirs` 的規則同 `ReadDirs`，訊息以「policy.writeDirs:」開頭。
+- 使用者同意（見 `tool-consent`）：
+  - 需要同意時，`AgentOptions.Consent` 是 `nil` → 回錯。「需要同意」指有工具宣告 `EffectsFSWrite`，或 `Policy.Confirm` 不是 `nil`。
+  - 需要同意時，`AgentOptions.Audit` 是 `nil` → 回錯。`nil` 會變成永遠回成功的 `NullAudit`，同意就沒有紀錄。
 - provider 與 system：
   - `Providers` 為空或 `nil`，訊息為「至少要有一個 provider」。
   - `Providers` 含 `nil`，或含零值 `*cuirass.Provider`，訊息為「providers[<索引>] 是 nil」。

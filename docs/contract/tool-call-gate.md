@@ -7,7 +7,7 @@ behaviors: [gate-tool-allowlist, gate-schema-check, gate-rules, gate-call-limits
 
 ## 義務
 
-- 每個工具呼叫依固定順序檢查：schema，允許清單，額度，`Policy.Rules`，稽核。任何一關擋下，工具的 `Execute` 不會被呼叫，模型收到一則 `IsError` 的 toolResult。
+- 每個工具呼叫依固定順序檢查：schema，允許清單，額度，`Policy.Rules`，使用者同意（只有要問的呼叫，見 `tool-consent`），稽核。任何一關擋下，工具的 `Execute` 不會被呼叫，模型收到一則 `IsError` 的 toolResult。
 - schema 關：
   - 工具名沒有註冊，或參數不符該工具的 `Parameters`，模型看到固定文字 `參數不符 schema`。
   - 工具的 `Parameters` 本身編譯失敗，也當成不符。
