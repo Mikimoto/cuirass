@@ -119,10 +119,10 @@ func ResolveProviderPrivacy(cfg ProviderConfig, audit entity.AuditSink) (entity.
 	}
 	privacy, override := entity.ResolvePrivacy(cfg.BaseURL, cfg.Privacy, cfg.Headers)
 	if override {
-		audit.Write(entity.AuditEvent{Kind: "privacy_override", Host: hostOf(cfg.BaseURL), Reason: "provider " + cfg.Name + " 明填 local 但 baseUrl 不是 loopback"})
+		safeWrite(audit, entity.AuditEvent{Kind: "privacy_override", Host: hostOf(cfg.BaseURL), Reason: "provider " + cfg.Name + " 明填 local 但 baseUrl 不是 loopback"})
 	} else if cfg.Privacy != nil && *cfg.Privacy != entity.Local && *cfg.Privacy != entity.Remote {
 		// 原值不寫進稽核(不是每個 sink 都會遮蔽)
-		audit.Write(entity.AuditEvent{Kind: "privacy_override", Host: hostOf(cfg.BaseURL), Reason: "provider " + cfg.Name + " 的 privacy 值無法辨識,當 remote"})
+		safeWrite(audit, entity.AuditEvent{Kind: "privacy_override", Host: hostOf(cfg.BaseURL), Reason: "provider " + cfg.Name + " 的 privacy 值無法辨識,當 remote"})
 	}
 	return privacy, override
 }

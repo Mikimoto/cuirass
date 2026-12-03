@@ -241,3 +241,13 @@ func TestProviderConfigCaseVariantKeys(t *testing.T) {
 		}
 	}
 }
+
+// privacy_override 寫入時 sink panic:算寫入失敗,照樣回解析結果,不讓呼叫端 panic。
+func TestPrivacyOverrideAuditPanicSink(t *testing.T) {
+	if p, o := ResolveProviderPrivacy(ProviderConfig{Name: "p", BaseURL: "https://api.example.com", Privacy: priv(entity.Local)}, panicAudit{}); p != entity.Local || !o {
+		t.Fatal(p, o)
+	}
+	if p, o := ResolveProviderPrivacy(ProviderConfig{Name: "p", BaseURL: "https://api.example.com", Privacy: priv("Local")}, panicAudit{}); p != entity.Remote || o {
+		t.Fatal(p, o)
+	}
+}

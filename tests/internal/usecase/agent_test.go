@@ -9,9 +9,12 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -52,12 +55,15 @@ func newClient(hosts []string, audit entity.AuditSink) entity.HTTPClient {
 	return repository.NewHTTPClient(repository.HTTPClientOptions{Hosts: hosts, Audit: audit})
 }
 
+// newFS 是根套件交給 NewAgent 的檔案 reader 工廠(同 cuirass.New)。
+var newFS = repository.NewFSReader
+
 func mustAgent(t *testing.T, o AgentOptions) *Agent {
 	t.Helper()
 	if o.System == nil {
 		o.System = sys
 	}
-	a, err := NewAgent(o, newClient)
+	a, err := NewAgent(o, newClient, newFS)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +318,7 @@ func TestAgent(t *testing.T) {
 		if mod != nil {
 			mod(&o)
 		}
-		_, err := NewAgent(o, newClient)
+		_, err := NewAgent(o, newClient, newFS)
 		return err
 	}
 	wantErr := func(t *testing.T, err error, msg string) {
@@ -623,7 +629,7 @@ func TestAgentEgressWithInjectedTransport(t *testing.T) {
 		System:    sys, Tools: []entity.ToolDef{tool}, Policy: PolicyOptions{Hosts: []string{"api.example.com"}}, Audit: rec,
 	}, func(hosts []string, audit entity.AuditSink) entity.HTTPClient {
 		return repository.NewHTTPClient(repository.HTTPClientOptions{Hosts: hosts, HTTP: &http.Client{Transport: tr}, Audit: audit})
-	})
+	}, newFS)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -812,7 +818,7 @@ func TestAgentSetProviderMidTurnQueued(t *testing.T) {
 // 剩下負數與超過 2^53-1(Number.isSafeInteger 的上限)。
 func TestAgentLimitsValidation(t *testing.T) {
 	mk := func(l LimitsOptions) error {
-		_, err := NewAgent(AgentOptions{Providers: []LLMProvider{stubOf("", "", nil, nil)}, System: sys, Tools: []entity.ToolDef{agentTool(nil)}, Policy: PolicyOptions{Limits: l}}, newClient)
+		_, err := NewAgent(AgentOptions{Providers: []LLMProvider{stubOf("", "", nil, nil)}, System: sys, Tools: []entity.ToolDef{agentTool(nil)}, Policy: PolicyOptions{Limits: l}}, newClient, newFS)
 		return err
 	}
 	for _, bad := range []int{-1, -1 << 40, 1 << 53} {
@@ -881,15 +887,27 @@ func TestAgentRegistrationChecks(t *testing.T) {
 	for name, c := range cases {
 		o := base()
 		c.mod(&o)
-		if _, err := NewAgent(o, newClient); err == nil || err.Error() != c.want {
+		if _, err := NewAgent(o, newClient, newFS); err == nil || err.Error() != c.want {
 			t.Errorf("%s:%v", name, err)
 		}
 	}
 	for _, ok := range []string{"", "halt", "warn"} {
 		o := base()
 		o.Policy.AuditFailure = ok
-		if _, err := NewAgent(o, newClient); err != nil {
+		if _, err := NewAgent(o, newClient, newFS); err != nil {
 			t.Fatal(ok, err)
+		}
+	}
+	// fs-read 可以註冊(不要求 ReadDirs);fs、exec 仍拒絕(TestAgent 的「註冊 exec 工具」)
+	o := base()
+	o.Tools = []entity.ToolDef{agentTool(func(d *entity.ToolDef) { d.Effects = entity.EffectsFSRead })}
+	if _, err := NewAgent(o, newClient, newFS); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []entity.Effects{entity.EffectsFS, entity.EffectsExec} {
+		o.Tools = []entity.ToolDef{agentTool(func(d *entity.ToolDef) { d.Effects = e })}
+		if _, err := NewAgent(o, newClient, newFS); err == nil || err.Error() != "專案 1 不支援 fs/exec 工具" {
+			t.Fatal(e, err)
 		}
 	}
 }
@@ -1095,8 +1113,156 @@ func TestAgentToolDefCopied(t *testing.T) {
 
 // 工廠是 nil 時回錯,不可退化成沒有白名單的 client。
 func TestNewAgentNilClientFactory(t *testing.T) {
-	_, err := NewAgent(AgentOptions{Providers: []LLMProvider{stubOf("", "", nil, nil)}, System: sys}, nil)
+	_, err := NewAgent(AgentOptions{Providers: []LLMProvider{stubOf("", "", nil, nil)}, System: sys}, nil, newFS)
 	if err == nil || err.Error() != "缺少 HTTP client 工廠" {
 		t.Fatal(err)
+	}
+	_, err = NewAgent(AgentOptions{Providers: []LLMProvider{stubOf("", "", nil, nil)}, System: sys}, newClient, nil)
+	if err == nil || err.Error() != "缺少檔案 reader 工廠" {
+		t.Fatal(err)
+	}
+}
+
+// fsDir:允許讀的資料夾,內含 a.log。路徑不解 symlink(macOS TempDir 在 /var)。
+func fsDir(t *testing.T) (dir, file string) {
+	t.Helper()
+	dir = t.TempDir()
+	file = filepath.Join(dir, "a.log")
+	if err := os.WriteFile(file, []byte("log 內容"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir, file
+}
+
+func TestAgentReadDirsValidation(t *testing.T) {
+	dir, _ := fsDir(t)
+	o := AgentOptions{Providers: []LLMProvider{stubOf("", "", nil, nil)}, System: sys}
+	for _, bad := range [][]string{{"rel"}, {dir + "/"}, {"/"}, {filepath.Join(dir, "nope")}, {filepath.Join(dir, "a.log")}} {
+		o.Policy.ReadDirs = bad
+		if _, err := NewAgent(o, newClient, newFS); err == nil || !strings.HasPrefix(err.Error(), "policy.readDirs:") {
+			t.Errorf("%v:%v", bad, err)
+		}
+	}
+	o.Policy.ReadDirs = []string{dir}
+	a, err := NewAgent(o, newClient, newFS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Dispose()
+}
+
+// 同一個 agent:fs-read 工具讀得到,none 工具拿到的 tc.FS 一律回錯(不是 nil)。
+func TestToolFSGatedByEffects(t *testing.T) {
+	dir, file := fsDir(t)
+	got := map[string]string{}
+	var mu sync.Mutex
+	mk := func(name string, e entity.Effects) entity.ToolDef {
+		return agentTool(func(d *entity.ToolDef) {
+			d.Name, d.Effects = name, e
+			d.Execute = func(ctx context.Context, _ map[string]any, tc entity.ToolCtx) (entity.ToolOutput, error) {
+				s, err := tc.FS(ctx, file)
+				// 工具自己塞假的 caller:稽核仍要記真正的工具與 agent
+				forged := entity.WithCaller(ctx, "fake-agent", "fake-tool")
+				_, _ = tc.FS(forged, filepath.Join(dir, "..", "x"))
+				_, _ = tc.HTTP(forged, "https://evil.example/x", entity.HTTPOptions{})
+				mu.Lock()
+				defer mu.Unlock()
+				if err != nil {
+					got[name] = "err:" + err.Error()
+				} else {
+					got[name] = s
+				}
+				return entity.ToolOutput{Content: "ok"}, nil
+			}
+		})
+	}
+	script := []stubp.Step{{ToolCall: &stubp.Call{Name: "reader"}}, {ToolCall: &stubp.Call{Name: "plain"}}, {Text: "完"}}
+	rec := &turnRec{}
+	a := mustAgent(t, AgentOptions{
+		Providers: []LLMProvider{stubOf("", "", script, nil)},
+		Tools:     []entity.ToolDef{mk("reader", entity.EffectsFSRead), mk("plain", entity.EffectsNone)},
+		Policy:    PolicyOptions{ReadDirs: []string{dir}},
+		Audit:     rec,
+	})
+	defer a.Dispose()
+	if err := a.Prompt(context.Background(), "一"); err != nil {
+		t.Fatal(err)
+	}
+	if got["reader"] != "log 內容" || got["plain"] != "err:工具未宣告 EffectsFSRead" {
+		t.Fatal(got)
+	}
+	// fs_block 只有 reader 會寫(plain 拿到的是 deniedFS);egress_block 兩個工具各一筆
+	want := map[string]int{"fs_block/reader": 1, "egress_block/reader": 1, "egress_block/plain": 1}
+	gotN := map[string]int{}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	for _, e := range rec.audits {
+		if e.Kind == "fs_block" || e.Kind == "egress_block" {
+			if e.Agent != "main" {
+				t.Fatalf("Agent 應由框架填入:%+v", e)
+			}
+			gotN[e.Kind+"/"+e.Tool]++
+		}
+	}
+	if !maps.Equal(gotN, want) {
+		t.Fatal(gotN, rec.audits)
+	}
+}
+
+type failAudit struct{}
+
+func (failAudit) Write(entity.AuditEvent) bool { return false }
+
+// AuditFailure 不填:fs-read 工具預設 halt,稽核寫不進去就不執行。
+func TestFSReadAuditDefaultHalt(t *testing.T) {
+	dir, _ := fsDir(t)
+	var execs atomic.Int32
+	tool := agentTool(func(d *entity.ToolDef) {
+		d.Effects = entity.EffectsFSRead
+		d.Execute = func(context.Context, map[string]any, entity.ToolCtx) (entity.ToolOutput, error) {
+			execs.Add(1)
+			return entity.ToolOutput{Content: "ok"}, nil
+		}
+	})
+	script := []stubp.Step{{ToolCall: &stubp.Call{Name: "t"}}, {Text: "完"}}
+	a := mustAgent(t, AgentOptions{
+		Providers: []LLMProvider{stubOf("", "", script, nil)}, Tools: []entity.ToolDef{tool},
+		Policy: PolicyOptions{ReadDirs: []string{dir}}, Audit: failAudit{},
+	})
+	defer a.Dispose()
+	if err := a.Prompt(context.Background(), "一"); err != nil {
+		t.Fatal(err)
+	}
+	if execs.Load() != 0 {
+		t.Fatal("稽核失敗時 fs-read 工具不應執行")
+	}
+}
+
+// 工具留著 tc.FS,agent Dispose 之後才呼叫:回錯,不 panic。
+func TestFSAfterDispose(t *testing.T) {
+	dir, file := fsDir(t)
+	var kept entity.FSReader
+	tool := agentTool(func(d *entity.ToolDef) {
+		d.Effects = entity.EffectsFSRead
+		d.Execute = func(_ context.Context, _ map[string]any, tc entity.ToolCtx) (entity.ToolOutput, error) {
+			kept = tc.FS
+			return entity.ToolOutput{Content: "ok"}, nil
+		}
+	})
+	script := []stubp.Step{{ToolCall: &stubp.Call{Name: "t"}}, {Text: "完"}}
+	a := mustAgent(t, AgentOptions{
+		Providers: []LLMProvider{stubOf("", "", script, nil)}, Tools: []entity.ToolDef{tool},
+		Policy: PolicyOptions{ReadDirs: []string{dir}},
+	})
+	if err := a.Prompt(context.Background(), "一"); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := kept(context.Background(), file); err != nil || s != "log 內容" {
+		t.Fatal(s, err)
+	}
+	a.Dispose()
+	a.Dispose() // 重複 Dispose 不重複關
+	if s, err := kept(context.Background(), file); err == nil || s != "" {
+		t.Fatal(s, err)
 	}
 }

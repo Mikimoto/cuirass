@@ -17,11 +17,12 @@
 
 - agent 只做你允許的事:只能呼叫開放的工具,參數不合格式就不執行,呼叫次數有上限。
 - 連網有白名單:工具用 framework 給的 `tc.HTTP` 連線,只連得到白名單上的 https 主機,不跟轉址。工具自己用 `net/http` 目前擋不到,要等沙箱。
+- 讀檔有白名單:宣告 `EffectsFSRead` 的工具用 `tc.FS` 讀檔,只讀得到 `Policy.ReadDirs` 裡的一般檔案。工具自己用 `os` 讀檔擋不到,這不是沙箱。
 - 機密先遮再送:工具結果先遮掉機密才給模型看;回答照抄系統提示詞時,最後那則訊息整則攔下;送去雲端模型前,可以先遮掉敏感數字。
 - 數字可以核對:加上 `NumberVerifier`,回答裡對不到工具資料的數字會標出來。
 - 出事查得到:設了稽核,工具呼叫、被規則或上限擋下、連線被擋、輸出被攔,都會寫一筆。
 
-還沒做的:沙箱(讀寫檔案、執行指令的工具現在一律拒絕註冊)與 session 存檔。細節看下方「七層對照」。想直接跑看看,跳到下方「最小範例」。
+還沒做的:沙箱(寫檔、執行指令的工具現在一律拒絕註冊;唯讀檔案已經可以用 `EffectsFSRead`)與 session 存檔。細節看下方「七層對照」。想直接跑看看,跳到下方「最小範例」。
 
 ## English
 
@@ -40,6 +41,7 @@ Security usually depends on each developer adding it by hand, and one missed or 
 
 - The agent only does what you allow: only allowlisted tools, arguments must match the schema, and calls are capped per turn and per session.
 - Network allowlist: tools connect through the framework's `tc.HTTP`, which only reaches allowlisted HTTPS hosts and does not follow redirects. A tool that uses `net/http` directly is not blocked yet; that needs the sandbox.
+- File read allowlist: tools that declare `EffectsFSRead` read files through `tc.FS`, which only reads regular files inside `Policy.ReadDirs`. A tool that uses `os` directly is not blocked; this is not a sandbox.
 - Secrets are masked first: tool results are masked before the model sees them; a final answer that copies the system prompt is blocked entirely; sensitive numbers can be masked before a request goes to a cloud model.
 - Numbers can be checked: with `NumberVerifier`, numbers in an answer that don't match tool data are flagged.
   - Custom units: set `AgentOptions.NumberUnits: []cuirass.NumberUnit{{Name: "SOL", Mult: 1e9}}` and "1.5 SOL" or "1.5SOL" matches 1,523,000,000 lamports from any tool, at any nesting depth. Masking uses the same units, so a value the verifier can match is also masked before a request goes to a cloud model.
@@ -48,7 +50,7 @@ Security usually depends on each developer adding it by hand, and one missed or 
   - Invalid units make `New` return an error (`ExtractNumbers` and `FindUnverified` panic): `Name` must be 1 to 16 ASCII letters with no duplicates, and `Mult` must be finite and greater than 1.
 - Traceable: with an audit sink, tool calls, rule or limit blocks, blocked connections, and blocked output are each logged.
 
-Not done yet: the sandbox (tools that read/write files or run commands are refused at registration) and session persistence.
+Not done yet: the sandbox (tools that write files or run commands are refused at registration; read-only file access is available through `EffectsFSRead`) and session persistence.
 
 **Install**
 
@@ -389,7 +391,7 @@ agent.SetProvider("claude")
 | `Name` | 模型呼叫時用的名字,符合 `^[a-zA-Z0-9_-]{1,64}$`,不能重複 |
 | `Description` | 告訴模型這個工具做什麼、什麼時候用 |
 | `Parameters` | 參數的 JSON Schema。根層必須是 `"type": "object"` 加 `"additionalProperties": false` |
-| `Effects` | 工具會碰到什麼:`EffectsNone`(只在記憶體裡算)或 `EffectsNetwork`(會連網)。讀寫檔案、執行指令的工具(`fs`/`exec`)要等沙箱完成,現在註冊會失敗 |
+| `Effects` | 工具會碰到什麼:`EffectsNone`(只在記憶體裡算)、`EffectsNetwork`(會連網)或 `EffectsFSRead`(透過 `tc.FS` 只讀 `Policy.ReadDirs` 內的一般檔案;其他工具呼叫 `tc.FS` 會回錯)。寫檔、執行指令的工具(`fs`/`exec`)要等沙箱完成,現在註冊會失敗 |
 | `Execute` | 真正做事的函式 |
 | `AuditArgs` | 哪些參數可以寫進稽核紀錄;沒列的不記 |
 
@@ -443,6 +445,7 @@ agent, err := cuirass.New(cuirass.AgentOptions{
 	Policy: cuirass.PolicyOptions{
 		Tools: []string{"get_weather"},     // 開放給模型的工具;nil = 全部已註冊的
 		Hosts: []string{"api.example.com"}, // tc.HTTP 能連的主機
+		// ReadDirs: []string{"/var/log/myapp"}, // tc.FS 能讀的資料夾:絕對路徑、Clean 過、不是根目錄,不合法 New 回錯
 		Limits: cuirass.LimitsOptions{
 			PerTurn: &perTurn,                         // 每輪最多呼叫 5 次工具
 			PerTool: map[string]int{"get_weather": 3}, // get_weather 每輪最多 3 次
@@ -539,17 +542,22 @@ agent, err := cuirass.New(cuirass.AgentOptions{ /* … */ Restore: &restored })
 |---|---|---|
 | L1 Agent Core | 只認註冊的工具,沒有內建危險工具;系統提示詞每輪重設,前面加固定安全前言 | LLM06 |
 | L2 授權 gate | 工具白名單、schema 驗證、開發者規則、每輪/每 session 次數上限;預設擋 | LLM06、LLM01、LLM10 |
-| L3 工具層 | 封閉 schema;工具結果(含錯誤文字)先遮機密,再包成不可信資料;大小上限 | LLM05、LLM01、LLM02、LLM10 |
-| L4 沙箱 | 專案 1 未實作:`Effects` 為 `fs`/`exec` 的工具註冊時直接拒絕 | LLM06 |
+| L3 工具層 | 封閉 schema;工具結果(含錯誤文字)先遮機密,再包成不可信資料;大小上限;唯讀檔案(`tc.FS`)只能讀 `ReadDirs` | LLM05、LLM01、LLM02、LLM10 |
+| L4 沙箱 | 未實作([#6](https://github.com/Mikimoto/cuirass/issues/6)):寫檔、執行指令(`Effects` 為 `fs`/`exec`)的工具註冊時直接拒絕 | LLM06 |
 | L5 狀態層 | 專案 2(session 存檔)才有 | LLM04 |
-| L6 稽核 | 工具呼叫、擋下、出口擋下、逾時、輸出攔截寫 JSON Lines(0600);只記宣告過的參數 | 可究責 |
-| L7 執行範圍 | 可用工具、可連主機、上限在專案 1 強制;可寫路徑與使用者同意等專案 3 | LLM06 |
+| L6 稽核 | 工具呼叫、擋下、出口擋下、讀檔擋下、逾時、輸出攔截寫 JSON Lines(0600);只記宣告過的參數 | 可究責 |
+| L7 執行範圍 | 可用工具、可連主機、唯讀檔案只能讀 `ReadDirs`、上限在專案 1 強制;可寫路徑與使用者同意等專案 3 | LLM06 |
 
 另外:有設 `Masking` 時,送到 remote provider 前,`local` 輪的敏感數字會依 `Masking` 遮掉(沒設就不遮);回答含系統提示詞會整則攔下。
 
 ## 注意
 
 - **出口白名單的範圍**:`Policy.Hosts` 只管 `ToolCtx.HTTP`;provider 的請求只送到它設定的 `BaseURL`。工具自己用 `net/http` 等**擋不到**,要等專案 3 的 L4 沙箱才真正強制。工具請一律用 `tc.HTTP`。framework 自己的程式碼由 `TestNetworkSites` 鎖住:只有 `internal/repository/http.go`、`internal/repository/sse.go` 與 `internal/repository/providers/**` 可以連線。
+- **唯讀檔案(`tc.FS`)不是沙箱**:`Policy.ReadDirs` 只管 `tc.FS`;工具自己用 `os.Open` 等**擋不到**。`tc.FS` 的行為:
+  - 請求路徑不解 symlink,照字面比對:路徑大小寫不同(Windows 除外,那裡比對不分大小寫)、macOS `/var` 與 `/private/var` 對不上、相對路徑,一律擋(`blocked path`,寫 `fs_block` 稽核)。請用跟 `ReadDirs` 一致的路徑。
+  - 資料夾裡指向絕對路徑的 symlink(例如 `current -> /var/log/app/x.log`)會被擋,就算目標在資料夾裡也一樣。只讀一般檔案,FIFO、裝置檔、資料夾都擋。類型在開檔之後才檢查,開裝置檔本身可能有副作用,也可能卡住,`ReadDirs` 裡不要放裝置檔。js、plan9 上有 `ReadDirs` 時 `New` 回錯(那裡的 `os.Root` 釘不住資料夾)。
+  - 上限 2 MiB、內容必須是 UTF-8。但工具結果預設只留 200,000 bytes(`ToolResultBytes`),大檔直接回傳會被截掉大半;請在工具裡自己取尾端或先過濾。
+  - `AuditFailure` 不填時,`fs-read` 工具跟 `fs`/`exec` 一樣稽核寫不進去就不執行(halt)。
 - **保證範圍**:
   - 框架送給非 loopback provider 的請求,一定先經過送出管線;公開 API 沒有能看到或改走請求的管道。
   - 送給 remote 時遮什麼由 `Masking` 決定;沒設就不遮任何內容。`System()` 與 `Ask` 的 system 參數不經遮蔽。
