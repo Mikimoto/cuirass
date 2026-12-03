@@ -4,10 +4,10 @@
 
 ## 建立 agent（agent-new-fails-closed）
 
-- `new-rejects-bad-tool`：工具名不符 `^[a-zA-Z0-9_-]{1,64}$`、重複、`Effects` 是 fs/exec 或無法辨識時，`New` 回 error
+- `new-rejects-bad-tool`：工具名不符 `^[a-zA-Z0-9_-]{1,64}$`、重複、`Effects` 是 fs/exec 或無法辨識時，`New` 回 error（`fs-read` 可以註冊）
 - `new-rejects-bad-units`：`NumberUnits` 的單位名稱不是 1 到 16 個 ASCII 英文字母、重複，或倍數不是大於 1 的有限值時，`New` 回 error
 - `new-rejects-open-schema`：工具 schema 根層不是封閉的 object、用了不支援的關鍵字或值型別不對時，`New` 回 error
-- `new-rejects-bad-policy`：`Policy.Tools` 含未註冊工具、`Limits` 是負數或超過 2^53-1、`AuditFailure` 不是 `""`/`halt`/`warn` 時，`New` 回 error
+- `new-rejects-bad-policy`：`Policy.Tools` 含未註冊工具、`Limits` 是負數或超過 2^53-1、`AuditFailure` 不是 `""`/`halt`/`warn`、`ReadDirs` 不是存在的非根目錄絕對路徑（或沒 Clean 過）時，`New` 回 error
 - `new-rejects-bad-provider`：沒有 provider、provider 是 nil 或重名、`InitialProvider` 找不到、`System` 是 nil 時，`New` 回 error
 
 ## 額度還原（budget-restore-fail-closed）
@@ -44,6 +44,10 @@
 
 - `egress-https-allowlist`：`ToolCtx.HTTP` 只連 https 且主機在 `Policy.Hosts`；不跟轉址，回應有大小與逾時上限，不讀 proxy 環境變數
 
+## 工具讀檔（tool-fs-read）
+
+- `fs-read-allowlist`：宣告 `EffectsFSRead` 的工具透過 `ToolCtx.FS` 只能讀 `Policy.ReadDirs` 裡的一般檔案（`os.Root` 釘住），上限 2 MiB、必須是 UTF-8；擋下回 `blocked path` 並寫 `fs_block`；其他工具呼叫 `tc.FS` 回錯
+
 ## local provider（local-provider-loopback-only）
 
 - `local-provider-loopback-only`：`Privacy: local` 的 provider 只能連 loopback，`CreateProvider` 與撥號時都檢查；privacy 值無法辨識一律當 remote
@@ -71,6 +75,6 @@
 
 ## 稽核（audit-log）
 
-- `audit-events`：工具呼叫（`tool`）、擋下（`block`、`cap`）、出口擋下（`egress_block`）、逾時（`timeout`）、輸出攔截（`output_block`）、遮蔽（`redacted`）、稽核中止（`audit_halt`）各寫一筆
+- `audit-events`：工具呼叫（`tool`）、擋下（`block`、`cap`）、出口擋下（`egress_block`）、讀檔擋下（`fs_block`）、逾時（`timeout`）、輸出攔截（`output_block`）、遮蔽（`redacted`）、稽核中止（`audit_halt`）各寫一筆
 - `audit-declared-args-only`：稽核只記工具 `AuditArgs` 列出的原始型別參數，字串先遮再截
 - `audit-file-safe`：`NewFileAudit` 寫 JSON Lines，檔案 0600，symlink 與非一般檔案拒寫，寫入失敗會警告

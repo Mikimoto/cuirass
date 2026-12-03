@@ -42,6 +42,7 @@ type (
 	HTTPClient    = entity.HTTPClient
 	HTTPOptions   = entity.HTTPOptions
 	HTTPResponse  = entity.HTTPResponse
+	FSReader      = entity.FSReader
 	Message       = entity.Message
 	Part          = entity.Part
 	Usage         = entity.Usage
@@ -67,6 +68,7 @@ type (
 const (
 	EffectsNone    = entity.EffectsNone
 	EffectsNetwork = entity.EffectsNetwork
+	EffectsFSRead  = entity.EffectsFSRead
 	Local          = entity.Local
 	Remote         = entity.Remote
 )
@@ -135,7 +137,9 @@ func (o AgentOptions) toInternal() usecase.AgentOptions {
 }
 
 // New 建立 agent;設定不合法回 error。
-func New(o AgentOptions) (*Agent, error) { return usecase.NewAgent(o.toInternal(), newHTTPClient) }
+func New(o AgentOptions) (*Agent, error) {
+	return usecase.NewAgent(o.toInternal(), newHTTPClient, repository.NewFSReader)
+}
 
 // newHTTPClient 是交給 usecase 的工具用 HTTP client 工廠:白名單 hosts,擋下的連線寫進使用者的 audit。
 func newHTTPClient(hosts []string, audit AuditSink) HTTPClient {

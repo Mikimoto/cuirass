@@ -31,9 +31,12 @@ type LimitsOptions struct {
 // PolicyOptions 是 entity.Policy 的全選填版。
 // Tools 為 nil = 全部已註冊工具(依 AgentOptions.Tools 的順序);非 nil 只能是子集(空切片 = 不開任何工具)。
 // AuditFailure 只收 ""、"halt"、"warn";打錯字不會悄悄降成 warn,建立時就回錯。
+//
+// ReadDirs 是 ToolCtx.FS 能讀的資料夾:絕對路徑、Clean 過、不是根目錄、存在的資料夾,否則建立時回錯。
 type PolicyOptions struct {
 	Tools        []string
 	Hosts        []string
+	ReadDirs     []string
 	Limits       LimitsOptions
 	Rules        []entity.ToolRule
 	AuditFailure string
@@ -109,7 +112,7 @@ func checkTools(defs []entity.ToolDef) (map[string]entity.ToolDef, error) {
 		if t.Effects == entity.EffectsFS || t.Effects == entity.EffectsExec {
 			return nil, errors.New("專案 1 不支援 fs/exec 工具")
 		}
-		if t.Effects != entity.EffectsNone && t.Effects != entity.EffectsNetwork {
+		if t.Effects != entity.EffectsNone && t.Effects != entity.EffectsNetwork && t.Effects != entity.EffectsFSRead {
 			return nil, fmt.Errorf("工具 %s 的 effects 無法辨識", t.Name)
 		}
 		if _, err := entity.CompileSchema(t.Parameters); err != nil {
@@ -197,6 +200,7 @@ type Agent struct {
 	history  []entity.Message
 	queue    []*qitem // 排隊中 + 執行中;頭一格永遠是正在跑(或剛被叫醒)的輪,切換一到頭就套用
 	cancel   context.CancelFunc
+	closeFS  func() error // 關閉 ReadDirs 釘住的資料夾;Dispose 時呼叫一次
 	disposed bool
 	done     chan struct{} // Dispose 時關閉:放掉排隊中的 Prompt
 }
@@ -205,9 +209,19 @@ type Agent struct {
 //
 // newClient 依白名單建工具用的 HTTP client(由根套件傳 repository.NewHTTPClient;usecase 不呼叫實作)。
 // 擋下的連線要寫進 audit(egress_block)。nil 回錯,絕不退化成沒有白名單。
-func NewAgent(o AgentOptions, newClient func(hosts []string, audit entity.AuditSink) entity.HTTPClient) (*Agent, error) {
+//
+// newFS 依 Policy.ReadDirs 建工具用的唯讀檔案 reader(由根套件傳 repository.NewFSReader),回 reader 與關閉函式;
+// ReadDirs 不合法時回錯,NewAgent 照樣回錯。擋下的讀檔要寫進 audit(fs_block)。nil 回錯。
+func NewAgent(
+	o AgentOptions,
+	newClient func(hosts []string, audit entity.AuditSink) entity.HTTPClient,
+	newFS func(dirs []string, audit entity.AuditSink) (entity.FSReader, func() error, error),
+) (*Agent, error) {
 	if newClient == nil {
 		return nil, errors.New("缺少 HTTP client 工廠")
+	}
+	if newFS == nil {
+		return nil, errors.New("缺少檔案 reader 工廠")
 	}
 	tools, err := checkTools(o.Tools)
 	if err != nil {
@@ -233,7 +247,7 @@ func NewAgent(o AgentOptions, newClient func(hosts []string, audit entity.AuditS
 		}
 	}
 	policy := entity.Policy{
-		Tools: active, Hosts: slices.Clone(p.Hosts), Rules: slices.Clone(p.Rules), Limits: limits,
+		Tools: active, Hosts: slices.Clone(p.Hosts), ReadDirs: slices.Clone(p.ReadDirs), Rules: slices.Clone(p.Rules), Limits: limits,
 		AuditFailure: p.AuditFailure, PublicReason: p.PublicReason,
 	}
 
@@ -283,10 +297,16 @@ func NewAgent(o AgentOptions, newClient func(hosts []string, audit entity.AuditS
 	if o.Masking != nil {
 		masking = *o.Masking
 	}
+	// 最後才開:前面任何檢查失敗都不會留下開著的資料夾
+	fsRead, closeFS, err := newFS(policy.ReadDirs, audit)
+	if err != nil {
+		return nil, err
+	}
+	a.closeFS = closeFS
 	a.deps = TurnDeps{
 		AgentID: "main", System: o.System, LeakSources: leakSources, LeakAllow: slices.Clone(o.LeakAllow),
 		Tools: tools, Policy: policy, Budget: entity.NewBudget(limits, o.Restore), Audit: audit, Emit: &Emitter{},
-		HTTP:    newClient(policy.Hosts, audit),
+		HTTP: newClient(policy.Hosts, audit), FS: fsRead,
 		MaskSet: entity.NewMaskSet(), Masking: masking, Rewrite: o.Rewrite, Verifiers: slices.Clone(o.Verifiers),
 		NumberBook: entity.NewNumberBook(entity.DefaultNumberBookMax), Units: slices.Clone(o.NumberUnits),
 	}
@@ -469,11 +489,13 @@ func (a *Agent) ActiveTools() []string { return slices.Clone(a.deps.Policy.Tools
 func (a *Agent) Budget() entity.BudgetState { return a.deps.Budget.Snapshot() }
 
 // Dispose 停用 agent:中止目前這輪,排隊中與之後的 Prompt 都回「agent 已停用」。可重複呼叫。
+// 同時關閉 ReadDirs 釘住的資料夾:之後才呼叫 ToolCtx.FS(被放棄的工具 goroutine)回錯。
 func (a *Agent) Dispose() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !a.disposed {
 		close(a.done)
+		_ = a.closeFS()
 	}
 	a.disposed = true
 	if a.cancel != nil {
