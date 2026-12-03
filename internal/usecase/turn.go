@@ -38,6 +38,7 @@ type TurnDeps struct {
 	Audit       entity.AuditSink // nil = entity.NullAudit()
 	Emit        *Emitter
 	HTTP        entity.HTTPClient
+	FS          entity.FSReader
 	TurnTimeout time.Duration
 	MaskSet     *entity.MaskSet
 	Masking     Masking
@@ -430,7 +431,7 @@ func (t *turn) loop() (string, error) {
 				}
 				r := ExecuteToolCall(t.ctx, c, ToolExecDeps{
 					AgentID: agent, Tools: d.Tools, Policy: d.Policy, Budget: d.Budget, Privacy: msg.Privacy,
-					Audit: d.Audit, Emit: d.Emit, HTTP: d.HTTP, MaskSet: d.MaskSet, Masking: d.Masking,
+					Audit: d.Audit, Emit: d.Emit, HTTP: d.HTTP, FS: d.FS, MaskSet: d.MaskSet, Masking: d.Masking,
 				})
 				// 已中止:結果不用;被放棄的 Execute 回來後也不會寫任何東西
 				if t.ctx.Err() != nil {

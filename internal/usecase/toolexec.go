@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -24,6 +25,11 @@ const (
 	execFailed = "工具執行失敗"
 )
 
+// deniedFS 是沒宣告 EffectsFSRead 的工具拿到的 ToolCtx.FS:一律回錯。
+func deniedFS(context.Context, string) (string, error) {
+	return "", errors.New("工具未宣告 EffectsFSRead")
+}
+
 type ToolExecResult struct {
 	Message entity.Message
 	Cap     bool
@@ -40,6 +46,7 @@ type ToolExecDeps struct {
 	Audit   entity.AuditSink
 	Emit    *Emitter
 	HTTP    entity.HTTPClient
+	FS      entity.FSReader // 只發給宣告 EffectsFSRead 的工具
 	MaskSet *entity.MaskSet
 	Masking Masking
 }
@@ -75,7 +82,8 @@ func redactDetails(details any) (out any) {
 // runTool 用 args 的深複本執行工具;回 error 或 panic → failed,msg 是錯誤訊息。
 // Execute 在另一個 goroutine 跑,與 ctx 賽跑:ctx 先結束就回 abortedText,不等 Execute。
 // 那個 goroutine 等 Execute 自己回來才結束,結果直接丟掉:後面的遮蔽、Collect 都不會為它跑,寫不進共用狀態。
-func runTool(ctx context.Context, def entity.ToolDef, args map[string]any, http entity.HTTPClient) (out entity.ToolOutput, msg string, failed bool) {
+// fs 只給宣告 EffectsFSRead 的工具;其他工具拿 deniedFS(不是 nil:nil 會 panic)。
+func runTool(ctx context.Context, agent string, def entity.ToolDef, args map[string]any, http entity.HTTPClient, fs entity.FSReader) (out entity.ToolOutput, msg string, failed bool) {
 	defer func() {
 		if r := recover(); r != nil {
 			out, msg, failed = entity.ToolOutput{}, fmt.Sprint(r), true
@@ -94,6 +102,17 @@ func runTool(ctx context.Context, def entity.ToolDef, args map[string]any, http 
 	if ctx.Err() != nil {
 		return entity.ToolOutput{}, abortedText, true
 	}
+	if def.Effects != entity.EffectsFSRead {
+		fs = deniedFS
+	}
+	// 擋下時的稽核要記是哪個 agent 的哪個工具:名稱由這裡綁進 ctx,工具傳進來的 ctx 帶什麼都會被蓋掉
+	toolHTTP, toolFS := http, fs
+	http = func(c context.Context, url string, o entity.HTTPOptions) (entity.HTTPResponse, error) {
+		return toolHTTP(entity.WithCaller(c, agent, def.Name), url, o)
+	}
+	fs = func(c context.Context, path string) (string, error) {
+		return toolFS(entity.WithCaller(c, agent, def.Name), path)
+	}
 	ch := make(chan res, 1) // 有緩衝:turn 不收了,goroutine 照樣送得出去、結束
 	go func() {
 		var r res
@@ -103,7 +122,7 @@ func runTool(ctx context.Context, def entity.ToolDef, args map[string]any, http 
 			}
 			ch <- r
 		}()
-		o, err := def.Execute(ctx, execArgs, entity.ToolCtx{HTTP: http})
+		o, err := def.Execute(ctx, execArgs, entity.ToolCtx{HTTP: http, FS: fs})
 		if err != nil {
 			r = res{msg: err.Error(), failed: true}
 			return
@@ -192,7 +211,8 @@ func ExecuteToolCall(ctx context.Context, call entity.Part, deps ToolExecDeps) (
 	mode := deps.Policy.AuditFailure
 	if mode == "" {
 		mode = "warn"
-		if def.Effects == entity.EffectsFS || def.Effects == entity.EffectsExec {
+		// 讀檔正是資料外流的管道,跟 fs/exec 一樣 halt
+		if def.Effects == entity.EffectsFSRead || def.Effects == entity.EffectsFS || def.Effects == entity.EffectsExec {
 			mode = "halt"
 		}
 	}
@@ -203,7 +223,7 @@ func ExecuteToolCall(ctx context.Context, call entity.Part, deps ToolExecDeps) (
 
 	// ④ 執行;工具拿另一份深複本,改了也不影響歷史訊息、稽核與事件
 	deps.Emit.Emit(Event{Type: "tool_start", Agent: agent, ID: id, Name: name, Args: args})
-	out, msg, failed := runTool(ctx, def, args, deps.HTTP)
+	out, msg, failed := runTool(ctx, agent, def, args, deps.HTTP, deps.FS)
 	content, isError, rawDetails := out.Content, out.IsError, out.Details
 	if failed {
 		content, isError, rawDetails = errContent{Error: msg}, true, nil

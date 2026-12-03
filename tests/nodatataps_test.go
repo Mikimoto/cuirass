@@ -42,6 +42,7 @@ var allowedCallbacks = map[string]string{
 	"PolicyOptions.Rules":        "ToolRule:工具政策規則",
 	"RuleCtx.TurnCount":          "ToolRule 的參數:框架給規則查本輪呼叫次數",
 	"ToolCtx.HTTP":               "ToolCtx.HTTP:框架建的 https + 白名單 client,唯一的對外連線出口",
+	"ToolCtx.FS":                 "ToolCtx.FS:框架建的唯讀檔案 reader,只讀 Policy.ReadDirs;不送任何資料出去",
 	"ToolDef.Execute":            "ToolDef.Execute:開發者的工具",
 	"VerifyCtx.Ask":              "VerifyCtx.Ask:Verifier 問目前 provider,走送出管線(system 參數不經遮蔽)",
 	"VerifyCtx.KnownNumbers":     "VerifyCtx:給 Verifier 的資料",

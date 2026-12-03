@@ -124,3 +124,9 @@ func jsonSafe(v any) any {
 	}
 	return v
 }
+
+// safeWrite 寫一筆稽核;sink panic 算寫入失敗(audit-log 契約),不讓呼叫端 panic。擋下照樣擋,不看寫入結果。
+func safeWrite(audit entity.AuditSink, e entity.AuditEvent) {
+	defer func() { _ = recover() }()
+	audit.Write(e)
+}

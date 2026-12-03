@@ -10,7 +10,7 @@ import (
 	"github.com/Mikimoto/cuirass"
 )
 
-// 經 cuirass.New 建的 agent:工具連白名單外主機會被擋,而且 egress_block 稽核進使用者的 Audit
+// 經 cuirass.New 建的 agent:工具連白名單外主機會被擋,而且 egress_block 稽核(帶工具與 agent 名稱)進使用者的 Audit
 // (根套件把 Audit 交給 HTTP client 工廠)。
 func TestEgressBlockAuditedViaRoot(t *testing.T) {
 	script := []cuirass.StubStep{{ToolCall: &cuirass.StubCall{Name: "fetch"}}, {Text: "完"}}
@@ -45,7 +45,7 @@ func TestEgressBlockAuditedViaRoot(t *testing.T) {
 	audit.mu.Lock()
 	defer audit.mu.Unlock()
 	for _, e := range events {
-		if e.Kind == "egress_block" && e.Host == "evil.example" {
+		if e.Kind == "egress_block" && e.Host == "evil.example" && e.Tool == "fetch" && e.Agent == "main" {
 			n++
 		}
 	}

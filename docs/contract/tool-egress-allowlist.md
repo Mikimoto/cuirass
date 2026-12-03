@@ -8,7 +8,7 @@ behaviors: [egress-https-allowlist]
 ## 義務
 
 - 工具透過 `ToolCtx.HTTP` 發出的請求，只在 scheme 是 `https` 且主機（`URL.Hostname()`）完全等於 `Policy.Hosts` 其中一項時才送出。主機與 scheme 不分大小寫，白名單項目也不分大小寫。
-- 下列請求一律不送出，回傳錯誤 `blocked host`，並寫一筆 `egress_block` 稽核（`Host` 欄為小寫 hostname，IPv6 帶中括號）：
+- 下列請求一律不送出，回傳錯誤 `blocked host`，並寫一筆 `egress_block` 稽核（`Host` 欄為小寫 hostname，IPv6 帶中括號；`Tool`、`Agent` 欄為發出請求的工具與 agent，由框架填入）：
   - scheme 是 `http` 或其他非 `https`。
   - 主機不在白名單，包含 `api.example.com.evil.com` 這類字尾相同的主機。
   - URL 帶帳密（`user:pass@host`、`api.example.com@evil.com`）。
