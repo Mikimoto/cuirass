@@ -1,6 +1,6 @@
 ---
 id: output-number-verify
-tests: [TestNumberVerifier, TestVerifierTimeout, TestVerifierAskCtxCancel, TestVerifierRemoteMask, TestVerifierFailClosed, TestVerifierPrompt, TestNumberVerifierFullWidth, TestNumbers, TestRunTurn, TestTurnVerifierHangTimesOut, TestTurnHideResultNotInReview, TestNumberUnits, TestNumberVerifierUnits, TestTurnUserUnitNumbers, TestPureWrappersMatchEntity, TestPublicNumberFuncsRejectBadUnits, TestTurnUserNumbersDeduped, TestNewNumberUnits]
+tests: [TestNumberVerifier, TestVerifierTimeout, TestVerifierAskCtxCancel, TestVerifierRemoteMask, TestVerifierFailClosed, TestVerifierPrompt, TestNumberVerifierFullWidth, TestNumbers, TestRunTurn, TestTurnVerifierHangTimesOut, TestTurnHideResultNotInReview, TestNumberUnits, TestNumberVerifierUnits, TestTurnUserUnitNumbers, TestPureWrappersMatchEntity, TestPublicNumberFuncsRejectBadUnits, TestTurnUserNumbersDeduped, TestNewNumberUnits, TestNumberBookDropsNonFinite]
 behaviors: [output-number-verify]
 ---
 # NumberVerifier 標出對不到工具資料的數字，核對失敗時保留標記
@@ -22,7 +22,7 @@ behaviors: [output-number-verify]
   - 自訂單位：數字後面沒有空白，或只隔同一行的空白（`\n`、`\r`、U+2028、U+2029 以外的空白），接著一整段 ASCII 英文字母，這段字母**整段等於**某個註冊的 `Name`，而且後面不是 ASCII 數字，才算帶這個單位。例：註冊 `K` 時，「1.5K」「1.5 K」是 1500；「1.5k」「12.5Kg」「15 March」「1.5」換行再接「K」都不算。內建單位先比。
   - 數字後面沒接合法的註冊單位時，抽取結果跟沒註冊單位時完全相同。
   - 自訂單位只用在回答這一側；工具資料裡的字串（例如 `"1.5 SOL"`）不套用。
-- 已知數字來自本輪使用者訊息，以及整段對話中成功工具結果的 `details`（遞迴收，含字串裡的數字）。失敗的工具結果不收。`NumberBook` 上限 5000 個，超過丟最舊的。
+- 已知數字來自本輪使用者訊息，以及整段對話中成功工具結果的 `details`（遞迴收，含字串裡的數字）。失敗的工具結果不收。`NumberBook` 上限 5000 個，超過丟最舊的。`NaN`、±Inf 不收（例如溢位的數字）。
 - 使用者訊息另外收「數字後面緊接 ASCII 英文字母，或隔同一行空白接 ASCII 英文字母」的數字本體（不換算，個位整數也收），例如「1.5K」的 1.5、「5 SOL」的 5。前面接英數的（`TWD600`、`Q3`）不收。每個 text part 分開收。使用者訊息的數字去重後才加進 `NumberBook`，重複的值不會把其他數字擠出上限。這條不管有沒有註冊單位都生效。去重只處理同一則訊息裡的重複值；多收的數字仍會佔 `NumberBook` 的名額，對話很長時可能把較早的已知數字擠掉，讓原本對得上的數字被標記。
 - 比對規則：依回答數字的小數位數四捨五入後相等，或相對誤差在 0.5% 以內，正負號不論。帶單位的另試原數與換算後的值（`億`、`萬`、`千元`），`%` 另試比率（除以 100）。
 - 帶倍數的單位（內建 `億`、`萬`、`千元` 與自訂單位）另試單位尺度比對：已知數字先除以倍數，跟回答的數字本體比，依本體原文的小數位數（「2.0」是 1 位，上限 10 位）四捨五入相等，或相對誤差在 0.5% 以內。例：「1.5 SOL」（`SOL`=1e9）對得上 1,523,000,000；「1.5億」對得上 152,300,000。本體是 0 時不試。

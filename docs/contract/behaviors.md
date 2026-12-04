@@ -14,6 +14,12 @@
 
 - `budget-restore-fail-closed`：還原的 `BudgetState` 有任何壞值，整個 session 額度直接用完，不從 0 重來
 
+## session 存檔（session-restore）
+
+- `session-save-signed`：`Agent.Save` 回 HMAC-SHA512 簽章的不透明存檔；一輪進行中、排隊中、`Dispose` 後、沒有 `SessionKey` 時回錯
+- `session-restore-fail-closed`：`Session` 非 nil 且有任何問題（含長度 0、簽章不符、未知版本、內容壞值），紀錄清空、額度用完、嘗試寫 `session_restore_failed`（寫入失敗不影響結果），`New` 不回錯；簽章正確的鎖死狀態保留紀錄
+- `session-config-required`：`SessionKey` 短於 32 bytes、有 `Session` 沒 `SessionKey`、`Session` 與 `Restore` 同時給、有 `SessionKey` 沒 `Audit` 時 `New` 回錯
+
 ## 一輪對話（turn-lifecycle）
 
 - `prompt-queues`：`Prompt` 排隊，同一個 agent 同時只跑一輪；排隊中被取消或 agent 停用時不跑
