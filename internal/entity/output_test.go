@@ -894,3 +894,17 @@ func TestNumberUnits(t *testing.T) {
 		}
 	})
 }
+
+// JSON 編不了 Inf:NumberBook 收了就讓 session 存檔一直失敗(溢位的數字,例如 301 位數字接「億」)
+func TestNumberBookDropsNonFinite(t *testing.T) {
+	b := NewNumberBook(10)
+	b.Add([]float64{1, math.Inf(1), math.NaN(), math.Inf(-1), 2})
+	if got := b.Values(); !slices.Equal(got, []float64{1, 2}) {
+		t.Fatalf("got %v", got)
+	}
+	c := NewNumberBook(2)
+	c.Add([]float64{1, math.Inf(1), 2, 3})
+	if got := c.Values(); !slices.Equal(got, []float64{2, 3}) {
+		t.Fatalf("上限:got %v", got)
+	}
+}

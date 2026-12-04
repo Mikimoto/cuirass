@@ -701,8 +701,13 @@ const DefaultNumberBookMax = 5000
 // NewNumberBook:max 是已知數字的上限(預設 5000,即 DefaultNumberBookMax);≤ 0 什麼都不留。
 func NewNumberBook(max int) *NumberBook { return &NumberBook{max: max} }
 
+// Add 略過 NaN 與 ±Inf(比照 MaskSet.Add):溢位的數字(base*mult)會變 +Inf,JSON 編不了,session 存檔會一直失敗。
 func (b *NumberBook) Add(ns []float64) {
-	b.nums = append(b.nums, ns...)
+	for _, n := range ns {
+		if !math.IsNaN(n) && !math.IsInf(n, 0) {
+			b.nums = append(b.nums, n)
+		}
+	}
 	if len(b.nums) > b.max {
 		b.nums = b.nums[len(b.nums)-max(b.max, 0):]
 	}

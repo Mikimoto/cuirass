@@ -3,6 +3,7 @@
 package root_test
 
 import (
+	"bytes"
 	"context"
 
 	. "github.com/Mikimoto/cuirass"
@@ -34,6 +35,8 @@ func TestOptionsConvertAllFields(t *testing.T) {
 		Restore:         &BudgetState{},
 		NumberUnits:     []NumberUnit{{Name: "K", Mult: 1e3}},
 		Consent:         func(context.Context, ConsentRequest) (bool, error) { return true, nil },
+		Session:         []byte{1},
+		SessionKey:      bytes.Repeat([]byte{1}, 32),
 	}
 	zero := func(name string, v reflect.Value) {
 		for i := range v.NumField() {
