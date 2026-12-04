@@ -1,6 +1,7 @@
 package usecase
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -89,6 +90,11 @@ type AgentOptions struct {
 	// Consent 是使用者同意的 hook:EffectsFSWrite 的工具每次呼叫、Policy.Confirm 回 true 的呼叫都要它回 (true, nil) 才執行。
 	// 需要同意時 Consent 與 Audit 都必填,否則 NewAgent 回錯。
 	Consent entity.ConsentFunc
+	// Session 是 Agent.Save 的存檔;nil = 不還原。非 nil 但壞掉(含長度 0)時不回錯:紀錄清空、額度用完、
+	// 嘗試寫 session_restore_failed(寫入失敗不影響結果,契約 session-restore)。與 Restore 互斥。
+	Session []byte
+	// SessionKey 是存檔的 HMAC-SHA512 金鑰,至少 entity.SessionKeyMin bytes;會被複製。給了就要給 Audit。
+	SessionKey []byte
 }
 
 // ProviderInfo 是目前 provider 的公開資訊;不交出 Stream。
@@ -214,6 +220,8 @@ type Agent struct {
 	closeFS  func() error // 關閉 ReadDirs、WriteDirs 釘住的資料夾;Dispose 時呼叫一次
 	disposed bool
 	done     chan struct{} // Dispose 時關閉:放掉排隊中的 Prompt
+
+	sessionKey []byte // Save 用;nil = 不能存檔
 }
 
 // NewAgent 檢查設定並組裝 agent;錯誤訊息是固定字串。
@@ -312,6 +320,19 @@ func NewAgent(
 		return nil, fmt.Errorf(`policy.auditFailure 只能是 "halt" 或 "warn"(或不填):%q`, p.AuditFailure)
 	}
 
+	// session 存檔的設定錯誤:回錯。存檔本身壞掉不回錯(下面 fail closed)
+	switch {
+	case o.SessionKey != nil && len(o.SessionKey) < entity.SessionKeyMin: // 空 slice 也擋([]byte(os.Getenv) 沒設)
+		return nil, errors.New("sessionKey 至少 32 bytes")
+	case o.Session != nil && len(o.SessionKey) == 0:
+		return nil, errors.New("有 session 時 sessionKey 必填")
+	case o.Session != nil && o.Restore != nil:
+		return nil, errors.New("session 與 restore 不能同時給")
+	case o.SessionKey != nil && o.Audit == nil:
+		// 用金鑰判定:第一次啟動(還沒有存檔)就擋,不讓人到第二次啟動才想拿掉存檔
+		return nil, errors.New("有 sessionKey 時 audit 必填(還原失敗要留紀錄)")
+	}
+
 	audit := o.Audit
 	if audit == nil {
 		audit = entity.NullAudit()
@@ -336,12 +357,31 @@ func NewAgent(
 		return nil, err
 	}
 	a.closeFS = func() error { return errors.Join(closeFS(), closeWrite()) }
+	a.sessionKey = bytes.Clone(o.SessionKey)
+	restore, maskSet, book := o.Restore, entity.NewMaskSet(), entity.NewNumberBook(entity.DefaultNumberBookMax)
+	failReason := ""
+	if o.Session != nil {
+		st, why := entity.DecodeSession(a.sessionKey, o.Session)
+		if why == "" {
+			a.history, restore, maskSet, book = st.Messages, &st.Budget, st.Mask, st.Book
+		} else {
+			// 鎖死:不經公開的 Restore,直接給用完的狀態(NewBudget 遇到 Exhausted 就鎖)
+			failReason, restore = why, &entity.BudgetState{Exhausted: true, Turn: map[string]entity.TurnState{}}
+		}
+	}
 	a.deps = TurnDeps{
 		AgentID: "main", System: o.System, LeakSources: leakSources, LeakAllow: slices.Clone(o.LeakAllow),
-		Tools: tools, Policy: policy, Budget: entity.NewBudget(limits, o.Restore), Audit: audit, Emit: &Emitter{},
+		Tools: tools, Policy: policy, Budget: entity.NewBudget(limits, restore), Audit: audit, Emit: &Emitter{},
 		HTTP: newClient(policy.Hosts, audit), FS: fsRead, Write: fsWrite, Consent: o.Consent,
-		MaskSet: entity.NewMaskSet(), Masking: masking, Rewrite: o.Rewrite, Verifiers: slices.Clone(o.Verifiers),
-		NumberBook: entity.NewNumberBook(entity.DefaultNumberBookMax), Units: slices.Clone(o.NumberUnits),
+		MaskSet: maskSet, Masking: masking, Rewrite: o.Rewrite, Verifiers: slices.Clone(o.Verifiers),
+		NumberBook: book, Units: slices.Clone(o.NumberUnits),
+	}
+	if failReason != "" {
+		// 稽核寫不進去(含 panic)也不改變結果:已經鎖死了
+		_ = try(func() error {
+			audit.Write(entity.AuditEvent{Kind: "session_restore_failed", Reason: failReason})
+			return nil
+		})
 	}
 	return a, nil
 }
@@ -517,6 +557,25 @@ func (a *Agent) Messages() []entity.Message {
 
 // ActiveTools 回開放給模型的工具名稱(複本)。
 func (a *Agent) ActiveTools() []string { return slices.Clone(a.deps.Policy.Tools) }
+
+// Save 回整個 session 的存檔(契約 session-restore)。沒有 SessionKey、Dispose 之後、一輪正在跑或排隊中都回錯。
+// 檢查與讀取都在 a.mu 裡:Prompt 入隊也拿 a.mu,佇列為空時沒有 turn goroutine 碰 MaskSet、NumberBook
+// (被放棄的驗證器只碰複本)。在 turn_end listener 裡呼叫一定回錯(那時佇列還沒清),要在 Prompt 返回後才存。
+func (a *Agent) Save() ([]byte, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	switch {
+	case a.disposed:
+		return nil, errDisposed
+	case len(a.sessionKey) == 0:
+		return nil, errors.New("沒有 sessionKey,不能存檔")
+	case len(a.queue) > 0:
+		return nil, errors.New("對話進行中,不能存檔")
+	}
+	return entity.EncodeSession(a.sessionKey, entity.SessionState{
+		Messages: a.history, Budget: a.deps.Budget.Snapshot(), Mask: a.deps.MaskSet, Book: a.deps.NumberBook,
+	})
+}
 
 // Budget 回額度的快照(可存檔,之後用 AgentOptions.Restore 還原)。
 func (a *Agent) Budget() entity.BudgetState { return a.deps.Budget.Snapshot() }

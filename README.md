@@ -23,7 +23,7 @@
 - 數字可以核對:加上 `NumberVerifier`,回答裡對不到工具資料的數字會標出來。
 - 出事查得到:設了稽核,工具呼叫、被規則或上限擋下、連線被擋、輸出被攔,都會寫一筆。
 
-還沒做的:沙箱(執行指令的工具與 `EffectsFS` 現在一律拒絕註冊;讀檔用 `EffectsFSRead`,寫檔用 `EffectsFSWrite`)與 session 存檔。細節看下方「七層對照」。想直接跑看看,跳到下方「最小範例」。
+還沒做的:沙箱(執行指令的工具與 `EffectsFS` 現在一律拒絕註冊;讀檔用 `EffectsFSRead`,寫檔用 `EffectsFSWrite`)。細節看下方「七層對照」。想直接跑看看,跳到下方「最小範例」。
 
 ## English
 
@@ -51,8 +51,9 @@ Security usually depends on each developer adding it by hand, and one missed or 
   - Units are case-sensitive and must not be followed by an ASCII letter or digit: with `K` registered, "1.5k" and "12.5Kg" are not units.
   - Invalid units make `New` return an error (`ExtractNumbers` and `FindUnverified` panic): `Name` must be 1 to 16 ASCII letters with no duplicates, and `Mult` must be finite and greater than 1.
 - Traceable: with an audit sink, tool calls, rule or limit blocks, blocked connections, and blocked output are each logged.
+- Sessions can be saved: `Agent.Save` returns an HMAC-SHA512-signed blob (history, budget, masking state); pass it back as `AgentOptions.Session` with the same `SessionKey`. A tampered, truncated, or wrongly keyed blob does not error: history is cleared, the budget is exhausted, and a `session_restore_failed` audit event is attempted (a failing audit sink does not change the outcome). A locked agent (exhausted budget, empty history) can also come from a valid locked blob, so while locked, save to a new location instead of overwriting the original blob.
 
-Not done yet: the sandbox (tools that run commands and `EffectsFS` are refused at registration; read files with `EffectsFSRead`, write files with `EffectsFSWrite`) and session persistence.
+Not done yet: the sandbox (tools that run commands and `EffectsFS` are refused at registration; read files with `EffectsFSRead`, write files with `EffectsFSWrite`).
 
 **Install**
 
@@ -564,6 +565,24 @@ agent, err := cuirass.New(cuirass.AgentOptions{ /* … */ Restore: &restored })
 
 還原的狀態不可信:任何壞值(負數、非整數、缺欄位、未知欄位、JSON 語法錯而留下零值)都讓**整個 session 的額度用完**,不會悄悄從 0 開始。
 
+## session 存檔與還原
+
+連對話紀錄、遮蔽集合一起存,重啟後接著用:
+
+```go
+key := loadKey() // 至少 32 bytes,自己保管;給了 SessionKey 就要給 Audit
+agent, _ := cuirass.New(cuirass.AgentOptions{ /* … */ Audit: audit, SessionKey: key})
+_ = agent.Prompt(ctx, "…")
+blob, err := agent.Save() // 在 Prompt 返回後才存;一輪進行中會回錯
+// …下次啟動…
+agent, err = cuirass.New(cuirass.AgentOptions{ /* … */ Audit: audit, SessionKey: key, Session: blob})
+```
+
+- 存檔用 HMAC-SHA512 簽章。改過的、截斷的、金鑰不對的存檔,`New` 不回錯,而是**紀錄清空、額度用完**,並嘗試寫一筆 `session_restore_failed` 稽核(稽核寫入失敗不影響結果)。不會只還原一部分,也不會從 0 開始。
+- agent 鎖死(額度用完、紀錄為空)時,先別用新的存檔蓋掉原本的,要另存(可能只是金鑰設錯)。稽核可能沒寫成,不要只靠它判斷;合法的鎖死存檔還原後也長這樣。
+- 存檔沒有加密,對話原文、要遮蔽的敏感數字、工具資料都是明文,存放位置的權限自己管。同一把金鑰簽的存檔可以互換,不同使用者要用不同金鑰。
+- `Session` 與 `Restore` 只能給一個。細節看契約 `docs/contract/session-restore.md`。
+
 ## 建立時的檢查
 
 `New` 遇到下面任一情況回 `error`,不會帶著壞設定跑:
@@ -577,6 +596,7 @@ agent, err := cuirass.New(cuirass.AgentOptions{ /* … */ Restore: &restored })
 - `Policy.AuditFailure` 不是 `""`、`"halt"`、`"warn"`(打錯字不會悄悄變成 warn)。
 - `LeakAllow` 有正規化後短於 20 字的句子(空字串或短句會讓外洩偵測失效)。
 - 沒有 provider、provider 是 nil 或名稱重複、`InitialProvider` 找不到、`System` 是 nil。
+- `SessionKey` 短於 32 bytes、有 `Session` 沒 `SessionKey`、`Session` 與 `Restore` 同時給、有 `SessionKey` 沒 `Audit`。存檔本身壞掉不算設定錯誤,不回錯(見上方「session 存檔與還原」)。
 
 ## 七層對照
 
@@ -586,7 +606,7 @@ agent, err := cuirass.New(cuirass.AgentOptions{ /* … */ Restore: &restored })
 | L2 授權 gate | 工具白名單、schema 驗證、開發者規則、每輪/每 session 次數上限;預設擋 | LLM06、LLM01、LLM10 |
 | L3 工具層 | 封閉 schema;工具結果(含錯誤文字)先遮機密,再包成不可信資料;大小上限;唯讀檔案(`tc.FS`)只能讀 `ReadDirs`;寫檔(`tc.Write`)只能寫 `WriteDirs` | LLM05、LLM01、LLM02、LLM10 |
 | L4 沙箱 | 未實作([#6](https://github.com/Mikimoto/cuirass/issues/6)):`Effects` 為 `fs`/`exec` 的工具註冊時直接拒絕;`tc.FS`、`tc.Write` 不是沙箱 | LLM06 |
-| L5 狀態層 | 專案 2(session 存檔)才有 | LLM04 |
+| L5 狀態層 | `Agent.Save` 存整個 session(HMAC-SHA512 簽章),`AgentOptions.Session` 還原;壞存檔 fail closed | LLM04 |
 | L6 稽核 | 工具呼叫、擋下、出口擋下、讀寫檔擋下、寫檔、同意與拒絕、逾時、輸出攔截寫 JSON Lines(0600);只記宣告過的參數 | 可究責 |
 | L7 執行範圍 | 可用工具、可連主機、讀檔只能讀 `ReadDirs`、寫檔只能寫 `WriteDirs`、上限都強制;寫檔與 `Confirm` 標記的呼叫要使用者同意 | LLM06 |
 

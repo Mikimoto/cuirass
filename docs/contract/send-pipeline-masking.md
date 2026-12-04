@@ -8,7 +8,7 @@ behaviors: [single-send-pipeline, remote-masking]
 ## 義務
 
 - 框架送給 provider 的每一個請求都先經過送出管線，包含主對話與驗證器的 `VerifyCtx.Ask`。管線沒有第二個入口。
-- 公開 API 沒有能看到或改走請求的管道。根套件匯出的欄位、參數與回傳值裡，型別是 func 或介面的，都要列在允許清單並寫理由。不得匯出 `LLMRequest`，不得有 `Stream` 方法，不得有 `net` 型別，不得有回傳訊息內容的函式（`Agent.Messages` 例外）。多一個少一個，`TestPublicAPINoDataTaps` 都失敗。
+- 公開 API 沒有能看到或改走請求的管道。根套件匯出的欄位、參數與回傳值裡，型別是 func 或介面的，都要列在允許清單並寫理由。不得匯出 `LLMRequest`，不得有 `Stream` 方法，不得有 `net` 型別，不得有回傳訊息內容的函式（`Agent.Messages`、`Agent.Save` 例外：開發者讀、存自己的 session）。多一個少一個，`TestPublicAPINoDataTaps` 都失敗。
 - 管線依序做：
   - 複製訊息，之後的改動不影響呼叫端。
   - 套用 `AgentOptions.Rewrite`（有設才做）。

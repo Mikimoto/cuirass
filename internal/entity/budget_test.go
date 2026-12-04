@@ -291,3 +291,28 @@ func TestBudgetConcurrent(t *testing.T) {
 		t.Fatalf("放行 %d 次,上限 50", total)
 	}
 }
+
+// 鎖死時不留壞掉的單輪計數:否則之後的 Snapshot 帶著負數,session 存檔的自我驗證會一直擋(Save 永遠失敗)
+func TestNewBudgetLockDropsBadTurns(t *testing.T) {
+	b := NewBudget(DefaultLimits(), &BudgetState{Turn: map[string]TurnState{
+		"main":  {Calls: 1, PerTool: map[string]int{"t": 1}},
+		"other": {Calls: -5, PerTool: map[string]int{}},
+		"tool":  {Calls: 0, PerTool: map[string]int{"t": -1}},
+	}})
+	st := b.Snapshot()
+	if !st.Exhausted {
+		t.Fatal("壞值要鎖死")
+	}
+	if _, ok := st.Turn["other"]; ok {
+		t.Fatalf("壞的單輪計數要丟掉:%+v", st.Turn)
+	}
+	if _, ok := st.Turn["tool"]; ok {
+		t.Fatalf("壞的 perTool 要丟掉:%+v", st.Turn)
+	}
+	if st.Turn["main"].Calls != 1 {
+		t.Fatalf("合法的單輪計數保留:%+v", st.Turn)
+	}
+	if _, err := EncodeSession(testKey, SessionState{Budget: st, Mask: NewMaskSet(), Book: NewNumberBook(1)}); err != nil {
+		t.Fatal(err)
+	}
+}

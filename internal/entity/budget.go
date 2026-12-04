@@ -131,13 +131,13 @@ func NewBudget(l Limits, restore *BudgetState) *Budget {
 	bad := restore.Exhausted || restore.Turn == nil || !validCount(restore.Session)
 	b.session = restore.Session
 	for agent, t := range restore.Turn {
-		if t.PerTool == nil {
+		ok := t.PerTool != nil && validCount(t.Calls)
+		for _, n := range t.PerTool {
+			ok = ok && validCount(n)
+		}
+		if !ok { // 壞的單輪計數不留:已經鎖死了,留著只會讓 Snapshot 帶負數(session 存檔存不了)
 			bad = true
 			continue
-		}
-		bad = bad || !validCount(t.Calls)
-		for _, n := range t.PerTool {
-			bad = bad || !validCount(n)
 		}
 		b.turn[agent] = &TurnState{Calls: t.Calls, PerTool: maps.Clone(t.PerTool)}
 	}

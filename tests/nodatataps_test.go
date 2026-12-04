@@ -60,14 +60,19 @@ var allowedMessageReaders = map[string]string{
 	"Agent.Messages": "開發者讀自己的對話紀錄(本機)",
 }
 
-// apiFacts:callback 位置、回傳訊息內容的函式與方法、違規(net 型別、LLMRequest、Stream 方法)。
-type apiFacts struct{ callbacks, readers, bad map[string]bool }
+// allowedOpaqueSavers:Agent 回傳 []byte 的方法(不透明存檔,內容含對話原文)。hasMessage 抓不到 []byte,所以另列。
+var allowedOpaqueSavers = map[string]string{
+	"Agent.Save": "開發者存自己的 session(本機),內容含對話原文",
+}
+
+// apiFacts:callback 位置、回傳訊息內容的函式與方法、Agent 回傳 []byte 的方法、違規(net 型別、LLMRequest、Stream 方法)。
+type apiFacts struct{ callbacks, readers, savers, bad map[string]bool }
 
 // collectAPI 遞迴走 pkg 的匯出 API(型別、函式、套件變數)。鍵:欄位「型別.欄位」、參數「函式.參數名」(沒名字用「#i」)、
 // 回傳值「函式.ret#i」、套件變數「變數名」;匿名 struct / 介面的成員接在所在位置後面;內嵌欄位(不論是否匯出)的欄位提升到外層。
 // 模組外的泛型型別(iter.Seq[...])照樣走型別參數。
 func collectAPI(pkg *types.Package) apiFacts {
-	f := apiFacts{map[string]bool{}, map[string]bool{}, map[string]bool{}}
+	f := apiFacts{map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}}
 	scope := pkg.Scope()
 	names := map[*types.TypeName]string{} // internal 型別在根套件的名字
 	for _, n := range scope.Names() {
@@ -186,6 +191,9 @@ func collectAPI(pkg *types.Package) apiFacts {
 			}
 			if sel.Obj().Exported() {
 				sig(where+"."+sel.Obj().Name(), sel.Type().(*types.Signature), true)
+				if where == "Agent" && returnsBytes(sel.Type().(*types.Signature)) {
+					f.savers[where+"."+sel.Obj().Name()] = true
+				}
 			}
 		}
 	}
@@ -280,6 +288,16 @@ func collectAPI(pkg *types.Package) apiFacts {
 	return f
 }
 
+// returnsBytes:回傳值有 []byte。
+func returnsBytes(s *types.Signature) bool {
+	for i := range s.Results().Len() {
+		if types.Identical(s.Results().At(i).Type(), types.NewSlice(types.Typ[types.Byte])) {
+			return true
+		}
+	}
+	return false
+}
+
 func TestPublicAPINoDataTaps(t *testing.T) {
 	got := collectAPI(rootAPI(t))
 	callbacks, readers := got.callbacks, got.readers
@@ -300,6 +318,7 @@ func TestPublicAPINoDataTaps(t *testing.T) {
 	}
 	diff("callback 清單", callbacks, allowedCallbacks)
 	diff("回傳訊息的方法", readers, allowedMessageReaders)
+	diff("回傳存檔的方法", got.savers, allowedOpaqueSavers)
 }
 
 // collectAPI 本身的 bite check:每種曾經漏掉的寫法都要抓得到(審查 fix round 1),乾淨的 API 什麼都不報。
@@ -311,7 +330,7 @@ type LLMRequest struct{}
 var _ = http.Client{}
 var _ iter.Seq[int]
 `
-	type want struct{ kind, key string } // kind:callback、reader、bad(bad 比對子字串)
+	type want struct{ kind, key string } // kind:callback、reader、saver、bad(bad 比對子字串)
 	cases := []struct {
 		name, src string
 		want      []want
@@ -330,6 +349,8 @@ var _ iter.Seq[int]
 		{"沒名字的參數各自一個鍵", `func U(func([]Message), func(string)) {}`, []want{{"callback", "U.#0"}, {"callback", "U.#1"}}},
 		{"介面的 Stream 方法", `type S interface{ Stream() }`, []want{{"bad", "S 有 Stream 方法"}}},
 		{"介面方法的 func 參數", `type I interface{ Tap(f func([]Message)) }`, []want{{"callback", "I.Tap.f"}}},
+		{"Agent 回傳 []byte", `type Agent struct{}; func (*Agent) Dump() []byte { return nil }`, []want{{"saver", "Agent.Dump"}}},
+		{"非 Agent 的 MarshalJSON 不算", `type BudgetState struct{}; func (BudgetState) MarshalJSON() ([]byte, error) { return nil, nil }`, nil},
 	}
 	fset, imp := newImporter()
 	for _, c := range cases {
@@ -348,6 +369,10 @@ var _ iter.Seq[int]
 				if !got.callbacks[w.key] {
 					t.Errorf("%s:沒抓到 callback %s(%v)", c.name, w.key, got.callbacks)
 				}
+			case "saver":
+				if !got.savers[w.key] {
+					t.Errorf("%s:沒抓到回傳存檔的 %s(%v)", c.name, w.key, got.savers)
+				}
 			case "reader":
 				if !got.readers[w.key] {
 					t.Errorf("%s:沒抓到回傳訊息的 %s(%v)", c.name, w.key, got.readers)
@@ -359,7 +384,7 @@ var _ iter.Seq[int]
 			}
 		}
 		// base 自己匯出 LLMRequest(名稱檢查要用),所以乾淨的情況剛好只報這一項
-		if c.want == nil && (len(got.callbacks)+len(got.readers) != 0 || !maps.Equal(got.bad, map[string]bool{"LLMRequest(在 LLMRequest)": true})) {
+		if c.want == nil && (len(got.callbacks)+len(got.readers)+len(got.savers) != 0 || !maps.Equal(got.bad, map[string]bool{"LLMRequest(在 LLMRequest)": true})) {
 			t.Errorf("%s:乾淨的 API 卻報了 %v %v %v", c.name, got.callbacks, got.readers, got.bad)
 		}
 	}

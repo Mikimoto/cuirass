@@ -1,6 +1,6 @@
 ---
 id: budget-restore-fail-closed
-tests: [TestAgentRestoreBudget, TestBudget, TestBudgetRestoreInvalidExhausts]
+tests: [TestAgentRestoreBudget, TestBudget, TestBudgetRestoreInvalidExhausts, TestNewBudgetLockDropsBadTurns]
 behaviors: [budget-restore-fail-closed]
 ---
 # 還原的額度有任何壞值，整個 session 額度用完
@@ -24,7 +24,9 @@ behaviors: [budget-restore-fail-closed]
 - 單輪計數壞掉也讓整個 session 用完，`ResetTurn` 清不掉，因為單輪計數每輪都會被清掉。
 - 合法值照用：`session` 為 `7` 還原後第一次工具呼叫使 `Session` 變 8；`-0`、`1e1`、`2.0` 這類值等於合法整數，照用。
 - `Restore` 會被深複製，之後改呼叫端的 `BudgetState` 不影響 agent。
+- 鎖死時，壞掉的單輪計數（`PerTool` 是 `nil`、計數是負數或太大）不保留，合法的保留；`Agent.Budget()` 不會帶著壞值。
 - `Exhausted` 為 `true` 時，序列化後 `"session"` 為 `null`，`Session` 欄位沒有意義，不要拿來算剩餘額度。
+- session 存檔裡的額度另見 `session-restore`：簽章正確且 `session` 為 `null` 的鎖死狀態是合法的；`Restore` 的規則不變。
 
 ## 原因
 
