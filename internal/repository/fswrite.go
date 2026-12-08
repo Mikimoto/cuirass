@@ -16,7 +16,7 @@ import (
 
 var errWriteFailed = errors.New("寫檔失敗")
 
-// NewFSWriter 建 ToolCtx.Write 用的 writer:每個 dir 在這裡 os.OpenRoot 釘住,closeAll 關閉(agent Dispose 時)。
+// NewFSWriter 建 ToolCtx.Write 用的 writer:每個 dir 在這裡開成 os.Root 釘住,closeAll 關閉(agent Dispose 時)。
 // dir 規則同 NewFSReader,錯誤訊息以 policy.writeDirs 開頭。
 // 寫入是原子的:同資料夾建 .cuirass-tmp- 暫存檔,寫完 Rename 蓋過目標;失敗刪暫存檔,目標不動。
 // 擋下回 "blocked path" 並寫 fs_block(Reason "write");ctx 帶的 WithValidity 回 ErrRevoked 時寫 fs_block(Reason "revoked")。
@@ -72,14 +72,14 @@ func NewFSWriter(dirs []string, audit entity.AuditSink) (write entity.FSWriter, 
 			}
 			return blocked(ctx)
 		}
-		// 先確認是資料夾再開:OpenRoot 遇到沒有寫入端的 FIFO 會卡住(同 openRoots)
+		// 先確認是資料夾再開;確認之後才被換成 FIFO 的,由 openDirRootIn 擋(回錯,不會卡住)
 		parent := filepath.Dir(rel)
 		if st, err := top.Stat(parent); err != nil {
 			return openFailed(err)
 		} else if !st.IsDir() {
 			return blocked(ctx)
 		}
-		root, err := top.OpenRoot(parent)
+		root, err := openDirRootIn(top, parent)
 		if err != nil {
 			return openFailed(err)
 		}
