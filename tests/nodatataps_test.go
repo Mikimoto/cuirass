@@ -43,6 +43,8 @@ var allowedCallbacks = map[string]string{
 	"PolicyOptions.PublicReason": "PublicReason:給模型看的阻擋原因",
 	"PolicyOptions.Confirm":      "Confirm:決定哪些工具呼叫要先問使用者,只回 bool",
 	"PolicyOptions.Rules":        "ToolRule:工具政策規則",
+	"ToolCtx.Host":               "HostFunc:框架給工具呼叫宣告過的主機呼叫,回傳值交還工具",
+	"HostCall.Run":               "主機呼叫:開發者在主機端執行,只收工具參數與呼叫參數",
 	"RuleCtx.TurnCount":          "ToolRule 的參數:框架給規則查本輪呼叫次數",
 	"ToolCtx.HTTP":               "ToolCtx.HTTP:框架建的 https + 白名單 client,唯一的對外連線出口",
 	"ToolCtx.Write":              "ToolCtx.Write:框架建的檔案 writer,只寫 Policy.WriteDirs、呼叫結束即撤銷;不送任何資料出去",

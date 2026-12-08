@@ -3,9 +3,49 @@ package example_test
 import (
 	"context"
 	"fmt"
+	"os"
+	"testing"
 
 	"github.com/Mikimoto/cuirass"
 )
+
+// TestMain 先用 SandboxMain 登記範例的工具,實際程式在 main 開頭呼叫。
+func TestMain(m *testing.M) {
+	cuirass.SandboxMain([]cuirass.ToolDef{getPrice, getRate})
+	os.Exit(m.Run())
+}
+
+// getPrice 放在套件層級:TestMain 用 SandboxMain 登記同一份(子 process 執行的是登記的那份)。
+var getPrice = cuirass.ToolDef{
+	Name:        "get_price",
+	Description: "查股價",
+	Parameters: cuirass.Schema{
+		"type":                 "object",
+		"additionalProperties": false, // 必填:參數只收列出的欄位
+		"properties":           map[string]any{"symbol": map[string]any{"type": "string"}},
+		"required":             []string{"symbol"},
+	},
+	Effects: cuirass.EffectsNone,
+	Execute: func(_ context.Context, args map[string]any, _ cuirass.ToolCtx) (cuirass.ToolOutput, error) {
+		return cuirass.ToolOutput{Content: map[string]any{"symbol": args["symbol"], "close": 1000}}, nil
+	},
+}
+
+var getRate = cuirass.ToolDef{
+	Name:        "get_rate",
+	Description: "查美元兌新台幣匯率",
+	Parameters: cuirass.Schema{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties":           map[string]any{},
+	},
+	Effects: cuirass.EffectsNone,
+	Execute: func(_ context.Context, _ map[string]any, _ cuirass.ToolCtx) (cuirass.ToolOutput, error) {
+		rate := map[string]any{"usd_twd": 32.15}
+		// 數字核對只認 Details 裡的數字
+		return cuirass.ToolOutput{Content: rate, Details: rate}, nil
+	},
+}
 
 func ExampleNew() {
 	// stub provider:第一次呼叫工具,第二次回答(實際使用換成 cuirass.CreateProvider)
@@ -14,21 +54,6 @@ func ExampleNew() {
 		{Text: "台積電收盤價 1000 元"},
 	}
 	provider := cuirass.NewStubProvider(cuirass.StubOptions{Name: "stub", Script: &script})
-
-	getPrice := cuirass.ToolDef{
-		Name:        "get_price",
-		Description: "查股價",
-		Parameters: cuirass.Schema{
-			"type":                 "object",
-			"additionalProperties": false, // 必填:參數只收列出的欄位
-			"properties":           map[string]any{"symbol": map[string]any{"type": "string"}},
-			"required":             []string{"symbol"},
-		},
-		Effects: cuirass.EffectsNone,
-		Execute: func(_ context.Context, args map[string]any, _ cuirass.ToolCtx) (cuirass.ToolOutput, error) {
-			return cuirass.ToolOutput{Content: map[string]any{"symbol": args["symbol"], "close": 1000}}, nil
-		},
-	}
 
 	agent, err := cuirass.New(cuirass.AgentOptions{
 		Providers: []*cuirass.Provider{provider},
@@ -71,22 +96,6 @@ func ExampleNumberVerifier() {
 		{Text: "[]"}, // 複核回覆:這裡寫死不認可(真的模型會依工具資料判斷)
 	}
 	provider := cuirass.NewStubProvider(cuirass.StubOptions{Name: "stub", Script: &script})
-
-	getRate := cuirass.ToolDef{
-		Name:        "get_rate",
-		Description: "查美元兌新台幣匯率",
-		Parameters: cuirass.Schema{
-			"type":                 "object",
-			"additionalProperties": false,
-			"properties":           map[string]any{},
-		},
-		Effects: cuirass.EffectsNone,
-		Execute: func(_ context.Context, _ map[string]any, _ cuirass.ToolCtx) (cuirass.ToolOutput, error) {
-			rate := map[string]any{"usd_twd": 32.15}
-			// 數字核對只認 Details 裡的數字
-			return cuirass.ToolOutput{Content: rate, Details: rate}, nil
-		},
-	}
 
 	agent, err := cuirass.New(cuirass.AgentOptions{
 		Providers: []*cuirass.Provider{provider},

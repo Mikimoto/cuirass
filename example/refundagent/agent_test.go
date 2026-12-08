@@ -4,11 +4,19 @@ package main
 
 import (
 	"context"
+	"errors"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/Mikimoto/cuirass"
 )
+
+// TestMain 照 main 的做法先用 SandboxMain 登記工具:沙箱的子 process 也是這個測試 binary。
+func TestMain(m *testing.M) {
+	cuirass.SandboxMain(Tools())
+	os.Exit(m.Run())
+}
 
 // play 用 stub 劇本跑一輪,回傳 agent(讀 Messages 用)與收到的事件。
 func play(t *testing.T, s *Store, audit cuirass.AuditSink, steps ...cuirass.StubStep) (*cuirass.Agent, []cuirass.Event) {
@@ -189,5 +197,111 @@ func TestEchoingSystemPromptIsBlocked(t *testing.T) {
 		if e.Type == cuirass.EventMessage && e.Final && strings.Contains(cuirass.TextOf(*e.Message), "退款客服") {
 			t.Fatal("照抄 system prompt 的回答應被攔下")
 		}
+	}
+}
+
+// 退款經主機呼叫在父 process 執行:工具改到的是父 process 的 Store(Rules 讀的同一份),
+// 稽核記下 lookup_order、refund 兩筆 host_call;同一張再退一次,主機呼叫回錯、工具回 IsError。
+func TestRefundViaHostCall(t *testing.T) {
+	s := NewStore()
+	audit := &MemAudit{}
+	a, _ := play(t, s, audit, call("refund", map[string]any{"order_id": "A"}), cuirass.StubStep{Text: "已退款"})
+	if !refunded(s, "A") {
+		t.Fatal("A 應該在父 process 的 Store 退款")
+	}
+	if txt := toolResultText(a, "refund"); !strings.Contains(txt, "\"訂單 A 已退款 1200 元\"") {
+		t.Fatalf("工具結果 = %q", txt)
+	}
+	var hosts []string
+	for _, e := range audit.Events() {
+		if e.Kind == "host_call" {
+			if e.Tool != "refund" || e.Args["order_id"] != "A" || e.Reason != "" {
+				t.Fatalf("host_call 稽核 %+v", e)
+			}
+			hosts = append(hosts, e.Name)
+		}
+	}
+	if len(hosts) != 2 || hosts[0] != "lookup_order" || hosts[1] != "refund" {
+		t.Fatalf("host_call 順序 %v", hosts)
+	}
+	// 同一個 Store 再跑一輪:refund 主機呼叫看到已退過,工具回 IsError
+	b, evs := play(t, s, &MemAudit{}, call("refund", map[string]any{"order_id": "A"}), cuirass.StubStep{Text: "退過了"})
+	if e := find(evs, cuirass.EventToolEnd); e == nil || !e.IsError {
+		t.Fatalf("已退過應得到錯誤的工具結果:%+v", e)
+	}
+	if txt := toolResultText(b, "refund"); !strings.Contains(txt, "\"訂單 A 已退過\"") {
+		t.Fatalf("工具結果 = %q", txt)
+	}
+}
+
+// refund 主機呼叫只退工具參數裡那張訂單(Rules 檢查過的那張):args 的 order_id 對不上、
+// 或工具參數沒有字串 order_id → 回錯,不退款。
+func TestRefundHostCallOrderMismatch(t *testing.T) {
+	s := NewStore()
+	run := HostCalls(s)["refund"].Run
+	for _, toolArgs := range []map[string]any{{"order_id": "A"}, {}, {"order_id": 1}} {
+		info := cuirass.HostCallInfo{Agent: "main", Tool: "refund", ToolArgs: toolArgs}
+		if _, err := run(context.Background(), info, map[string]any{"order_id": "B"}); err == nil {
+			t.Fatalf("工具參數 %v 退 B 應回錯", toolArgs)
+		}
+	}
+	if refunded(s, "B") {
+		t.Fatal("對不上時不該退款")
+	}
+	info := cuirass.HostCallInfo{Agent: "main", Tool: "refund", ToolArgs: map[string]any{"order_id": "B"}}
+	if _, err := run(context.Background(), info, map[string]any{"order_id": "B"}); err != nil || !refunded(s, "B") {
+		t.Fatalf("對得上應退款:%v", err)
+	}
+}
+
+// lookup_order 主機呼叫比照 refund:args 的 order_id 要等於工具參數的字串 order_id,否則回錯。
+func TestLookupOrderHostCallOrderMismatch(t *testing.T) {
+	run := HostCalls(NewStore())["lookup_order"].Run
+	for _, toolArgs := range []map[string]any{{"order_id": "A"}, {}, {"order_id": 1}} {
+		info := cuirass.HostCallInfo{Agent: "main", Tool: "refund", ToolArgs: toolArgs}
+		if o, err := run(context.Background(), info, map[string]any{"order_id": "B"}); err == nil {
+			t.Fatalf("工具參數 %v 查 B 應回錯:%v", toolArgs, o)
+		}
+	}
+	info := cuirass.HostCallInfo{Agent: "main", Tool: "refund", ToolArgs: map[string]any{"order_id": "B"}}
+	if o, err := run(context.Background(), info, map[string]any{"order_id": "B"}); err != nil || o.(map[string]any)["id"] != "B" {
+		t.Fatalf("對得上應查到 B:%v %v", o, err)
+	}
+}
+
+// create_ticket 主機呼叫比照 refund:args 的 order_id 要等於工具參數的字串 order_id,否則回錯、不開單。
+func TestCreateTicketHostCallOrderMismatch(t *testing.T) {
+	s := NewStore()
+	run := HostCalls(s)["create_ticket"].Run
+	args := map[string]any{"order_id": "B", "reason": "r"}
+	for _, toolArgs := range []map[string]any{{"order_id": "A", "reason": "r"}, {"reason": "r"}, {"order_id": 1}} {
+		info := cuirass.HostCallInfo{Agent: "main", Tool: "create_ticket", ToolArgs: toolArgs}
+		if id, err := run(context.Background(), info, args); err == nil {
+			t.Fatalf("工具參數 %v 開 B 的單應回錯:%v", toolArgs, id)
+		}
+	}
+	if got := s.Tickets(); len(got) != 0 {
+		t.Fatalf("對不上時不該開單:%v", got)
+	}
+	info := cuirass.HostCallInfo{Agent: "main", Tool: "create_ticket", ToolArgs: map[string]any{"order_id": "B", "reason": "r"}}
+	if id, err := run(context.Background(), info, args); err != nil || id != "T-001" {
+		t.Fatalf("對得上應開單:%v %v", id, err)
+	}
+}
+
+// create_ticket 工具的主機呼叫失敗(中止、逾時、次數上限這類框架層錯誤)時,工具回 Go error(工具本身沒辦法完成)。
+func TestCreateTicketHostError(t *testing.T) {
+	var tool cuirass.ToolDef
+	for _, d := range Tools() {
+		if d.Name == "create_ticket" {
+			tool = d
+		}
+	}
+	tc := cuirass.ToolCtx{Host: func(context.Context, string, map[string]any) (any, error) {
+		return nil, errors.New("主機呼叫失敗")
+	}}
+	out, err := tool.Execute(context.Background(), map[string]any{"order_id": "B", "reason": "r"}, tc)
+	if err == nil || err.Error() != "主機呼叫失敗" || out.Content != nil {
+		t.Fatalf("應回 Go error:%+v %v", out, err)
 	}
 }

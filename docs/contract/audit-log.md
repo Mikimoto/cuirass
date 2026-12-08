@@ -1,6 +1,6 @@
 ---
 id: audit-log
-tests: [TestExecuteToolCall, TestEgressBlockAuditedViaRoot, TestRunTurn, TestResolveProviderPrivacy, TestCreateProviderLocalOverrideErrors, TestFileAudit, TestAuditFilePerms, TestAuditFileSymlinkRefused, TestAuditFileFiltersArgs, TestAuditFileNonFiniteNumbers, TestAuditFileOptionalFields, TestAuditFileConcurrent, TestAuditFileFIFORefused, TestAuditFileFIFOWithReaderRefused, TestAuditFileWarnReentrant, TestAuditFileNoNofollowRefuses, TestFilterAuditArgs, TestAgent, TestAgentRegistrationChecks, TestAgentToolDefCopied, TestToolExecAbortBeforeExecute, TestToolExecAuditHaltEvent, TestFSReaderBlocksEscape, TestFSReadAuditDefaultHalt, TestFSReadViaRoot, TestBlockAuditPanicSink, TestPrivacyOverrideAuditPanicSink, TestFSWriterBlocksEscape, TestFSWriterValidity, TestFSWriterAuditsSuccess, TestConsentGrantedRuns, TestConsentDeniedReasons, TestConsentGrantedAuditFailHalts, TestFSWriteAuditHaltsByDefault]
+tests: [TestExecuteToolCall, TestEgressBlockAuditedViaRoot, TestRunTurn, TestResolveProviderPrivacy, TestCreateProviderLocalOverrideErrors, TestFileAudit, TestAuditFilePerms, TestAuditFileSymlinkRefused, TestAuditFileFiltersArgs, TestAuditFileNonFiniteNumbers, TestAuditFileOptionalFields, TestAuditFileWritesName, TestAuditFileConcurrent, TestAuditFileFIFORefused, TestAuditFileFIFOWithReaderRefused, TestAuditFileWarnReentrant, TestAuditFileNoNofollowRefuses, TestFilterAuditArgs, TestAgent, TestAgentRegistrationChecks, TestAgentToolDefCopied, TestToolExecAbortBeforeExecute, TestToolExecAuditHaltEvent, TestFSReaderBlocksEscape, TestFSReadAuditDefaultHalt, TestFSReadViaRoot, TestBlockAuditPanicSink, TestPrivacyOverrideAuditPanicSink, TestFSWriterBlocksEscape, TestFSWriterValidity, TestFSWriterAuditsSuccess, TestConsentGrantedRuns, TestConsentDeniedReasons, TestConsentGrantedAuditFailHalts, TestFSWriteAuditHaltsByDefault]
 behaviors: [audit-events, audit-declared-args-only, audit-file-safe]
 ---
 # 稽核記錄關鍵事件，只記工具宣告的參數，檔案稽核安全落地
@@ -19,6 +19,12 @@ behaviors: [audit-events, audit-declared-args-only, audit-file-safe]
   - 使用者同意：`consent_granted`（`Tool`、`Args`、`Agent`）；拒絕：`consent_denied`（加 `Reason`）。見 `tool-consent`。
   - `egress_block`、`fs_block`、`fs_write` 的 `Tool` 是發出請求的工具名稱，`Agent` 是執行這個工具的 agent，都由框架在發 `ToolCtx` 時填入，工具改不掉。
   - 一輪逾時：`timeout`（`Reason` 是毫秒數，如 `20ms`），寫在 `turn_end` 之前。
+  - 單次工具呼叫超過 `Limits.ToolTimeoutMs`：`tool_timeout`（`Tool`、`Agent`）。與 `timeout`、中止分開，見 `tool-sandbox`。
+  - 每次主機呼叫：`host_call`（`Tool`、`Agent`、`Name` 是主機呼叫名稱、`Args` 依工具的 `AuditArgs` 過濾、`Reason` 是 `""`/`error`/`aborted`），見 `host-call`。
+  - 沙箱的子 process 起不來：`sandbox_spawn_failed`（`Tool`、`Agent`）。
+  - 沙箱呼叫結束後暫存目錄刪不掉（把裡面的目錄改回 0700 再刪仍失敗）：`sandbox_cleanup_failed`（`Tool`、`Agent`），工具結果不變。
+  - 沙箱的子 process 沒送結果就異常結束（含被沙箱擋下後死掉、通訊中斷、訊息壞掉或超過上限）：`sandbox_crash`（`Tool`、`Agent`）。
+  - 沒有沙箱的平台在 `New` 時（有工具才寫）：`sandbox_unavailable`，表示工具不在沙箱裡跑。有 `fs`、`exec` 工具時，這筆在建 runner 時就寫，先於 `這個平台沒有沙箱，不支援 fs/exec 工具` 的拒絕，所以建不起來的 agent 也會留下這一筆（記下為何拒）。
   - 最終輸出被攔下：`output_block`。
   - 工具結果裡的機密被遮蔽：`redacted`（`Count` 是遮蔽個數，不記內容）。
   - `halt` 模式下稽核寫不進去、工具被擋：`audit_halt`。
@@ -26,6 +32,7 @@ behaviors: [audit-events, audit-declared-args-only, audit-file-safe]
 - `Audit` 為 nil 時用什麼都不記的 sink，永遠成功。
 - sink 的 `Write` 回 `false` 或 panic 都算寫入失敗，不會讓呼叫端 panic。`egress_block`、`fs_block` 寫入失敗時照樣回 `blocked host`、`blocked path`；`fs_write` 寫入失敗不影響已完成的寫入。
 - `Policy.AuditFailure` 只收 `""`、`"halt"`、`"warn"`，其他值讓 `New` 回錯（`policy.auditFailure 只能是 "halt" 或 "warn"(或不填)`）。
+- `AuditEvent.Name` 是新欄位，目前只有 `host_call` 用。
 - 工具呼叫寫 `tool` 稽核失敗時：`halt` 不執行工具，回給模型 `稽核寫入失敗`（工具不執行）；`warn` 照樣執行。`""` 時依工具的 `Effects`：`fs-read`、`fs-write`、`fs`、`exec` 當 `halt`，`none`、`network` 當 `warn`。
 - `consent_granted` 寫入失敗時，不管 `AuditFailure` 是什麼都不執行工具，寫 `audit_halt`。
 - 稽核寫入期間 context 被中止時，工具的 `Execute` 不會開始。
@@ -41,7 +48,7 @@ behaviors: [audit-events, audit-declared-args-only, audit-file-safe]
 檔案稽核（`NewFileAudit(dir, warn)`）
 
 - 建立時不碰檔案系統。每次 `Write` 在 `dir/audit.log` 尾端附加一行 JSON（JSON Lines），含 UTC 毫秒時間 `ts`（`2006-01-02T15:04:05.000Z`）與事件欄位，空值欄位不寫。
-- 寫入端再做一次清理：所有字串欄位（`kind`、`tool`、`host`、`reason`、`from`、`to`、`agent`）先機密遮蔽再壓單行；`args` 再套一次上述的過濾規則。JSON 寫不出來的數字（NaN、±Inf）寫成 `null`，事件不丟。不轉義 `<`、`>`、`&`。
+- 寫入端再做一次清理：所有字串欄位（`kind`、`tool`、`host`、`reason`、`from`、`to`、`agent`、`name`）先機密遮蔽再壓單行；`args` 再套一次上述的過濾規則。JSON 寫不出來的數字（NaN、±Inf）寫成 `null`，事件不丟。不轉義 `<`、`>`、`&`。
 - 目錄權限 `0700`、檔案 `0600`。目錄或檔案已存在而權限太寬時，每次寫入都收回。
 - 以 `O_NOFOLLOW` 開檔：`audit.log` 是 symlink 時拒寫，`Write` 回 `false`，不寫到連結目標，也不改動目標權限。`audit.log` 不是一般檔案（如 FIFO）時立刻拒寫，不阻塞。
 - 沒有 `O_NOFOLLOW` 的平台（非 unix，如 Windows）一律拒寫，`Write` 回 `false`。

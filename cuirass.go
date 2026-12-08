@@ -44,6 +44,9 @@ type (
 	HTTPResponse   = entity.HTTPResponse
 	FSReader       = entity.FSReader
 	FSWriter       = entity.FSWriter
+	HostCall       = entity.HostCall
+	HostCallInfo   = entity.HostCallInfo
+	HostFunc       = entity.HostFunc
 	ConsentRequest = entity.ConsentRequest
 	ConsentFunc    = entity.ConsentFunc
 	Message        = entity.Message
@@ -73,6 +76,8 @@ const (
 	EffectsNetwork = entity.EffectsNetwork
 	EffectsFSRead  = entity.EffectsFSRead
 	EffectsFSWrite = entity.EffectsFSWrite
+	EffectsFS      = entity.EffectsFS
+	EffectsExec    = entity.EffectsExec
 	Local          = entity.Local
 	Remote         = entity.Remote
 )
@@ -120,7 +125,7 @@ type AgentOptions struct {
 	Restore *BudgetState
 	// NumberUnits 是自訂單位,例如 NumberUnit{Name: "SOL", Mult: 1e9};NumberVerifier 與遮蔽共用。不合法 New 回 error。
 	NumberUnits []NumberUnit
-	// Consent 是使用者同意的 hook:EffectsFSWrite 的工具每次呼叫、Policy.Confirm 回 true 的呼叫都要它回 (true, nil) 才執行。
+	// Consent 是使用者同意的 hook:EffectsFSWrite、EffectsFS、EffectsExec 的工具每次呼叫、Policy.Confirm 回 true 的呼叫都要它回 (true, nil) 才執行。
 	// ctx 在框架不再等(逾時或中止)時取消;可能被併發呼叫。需要同意時 Consent 與 Audit 都必填,否則 New 回錯。
 	Consent ConsentFunc
 	// Session 是 Agent.Save 的存檔;nil = 不還原。壞掉(含長度 0、簽章不符)時 New 不回錯:紀錄清空、額度用完、
@@ -128,6 +133,12 @@ type AgentOptions struct {
 	Session []byte
 	// SessionKey 是存檔的 HMAC-SHA512 金鑰,至少 32 bytes,自己保管;給了就要給 Audit。
 	SessionKey []byte
+	// HostCalls 登記在父 process 執行、讓工具經 tc.Host 呼叫的函式;工具要在 ToolDef.HostCalls 宣告才能用。
+	// 名稱規則同工具名;Run 必填,而且必須能併發(不同工具呼叫、不同 agent、被中止還沒返回的 Run 都可能同時跑)。
+	HostCalls map[string]HostCall
+	// HTTPHeaders 以主機為鍵(不分大小寫,要在 Policy.Hosts 裡),是宣告了 ToolDef.HTTPAuth 的工具經 tc.HTTP 連到該主機時
+	// 由框架注入的 header(例如 API 金鑰),同名 header 以這裡為準。工具看不到值:回應與工具結果裡的值都換成 [REDACTED]。
+	HTTPHeaders map[string]map[string]string
 }
 
 // toInternal 逐欄轉成 internal 選項。nil 與零值 *Provider 轉成 nil 介面,由 NewAgent 照原本的訊息回錯。
@@ -145,18 +156,19 @@ func (o AgentOptions) toInternal() usecase.AgentOptions {
 		Providers: ps, InitialProvider: o.InitialProvider, System: o.System, Tools: o.Tools, Policy: o.Policy,
 		Audit: o.Audit, Masking: o.Masking, Rewrite: o.Rewrite, Verifiers: o.Verifiers, LeakSources: o.LeakSources,
 		LeakAllow: o.LeakAllow, TurnTimeout: o.TurnTimeout, Restore: o.Restore, NumberUnits: o.NumberUnits, Consent: o.Consent,
-		Session: o.Session, SessionKey: o.SessionKey,
+		Session: o.Session, SessionKey: o.SessionKey, HostCalls: o.HostCalls,
+		HTTPHeaders: o.HTTPHeaders,
 	}
 }
 
-// New 建立 agent;設定不合法回 error。
+// New 建立 agent;設定不合法回 error。Linux、macOS 上有工具時,工具要先用 SandboxMain 登記,每個工具呼叫都在沙箱裡跑。
 func New(o AgentOptions) (*Agent, error) {
-	return usecase.NewAgent(o.toInternal(), newHTTPClient, repository.NewFSReader, repository.NewFSWriter)
+	return usecase.NewAgent(o.toInternal(), newHTTPClient, repository.NewFSReader, repository.NewFSWriter, runnerFactory(o.Tools))
 }
 
-// newHTTPClient 是交給 usecase 的工具用 HTTP client 工廠:白名單 hosts,擋下的連線寫進使用者的 audit。
-func newHTTPClient(hosts []string, audit AuditSink) HTTPClient {
-	return repository.NewHTTPClient(repository.HTTPClientOptions{Hosts: hosts, Audit: audit})
+// newHTTPClient 是交給 usecase 的工具用 HTTP client 工廠:白名單 hosts,注入 headers,擋下的連線寫進使用者的 audit。
+func newHTTPClient(hosts []string, headers map[string]map[string]string, audit AuditSink) HTTPClient {
+	return repository.NewHTTPClient(repository.HTTPClientOptions{Hosts: hosts, Headers: headers, Audit: audit})
 }
 
 // CreateDeps 是 CreateProvider 的依賴。沒有 HTTP 欄位:provider 的連線一律由框架自己建(不讀 proxy 環境變數;local 只准撥 loopback)。

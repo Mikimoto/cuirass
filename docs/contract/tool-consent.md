@@ -1,19 +1,19 @@
 ---
 id: tool-consent
-tests: [TestConsentGrantedRuns, TestConsentDeniedReasons, TestConsentTimeout, TestConsentZeroTimeoutSkipsHook, TestConsentAbortWins, TestConfirmMarksCall, TestConsentGrantedAuditFailHalts, TestConsentNilDefensive, TestConsentBudgetNotRefunded, TestNewFSWriteNeedsConsent, TestNewConsentNeedsAudit, TestConfirmViaNew, TestFSWriteAuditHaltsByDefault, TestConsentHugeTimeout, TestConsentAbortBeforeAsk]
+tests: [TestConsentGrantedRuns, TestConsentDeniedReasons, TestConsentTimeout, TestConsentZeroTimeoutSkipsHook, TestConsentAbortWins, TestConfirmMarksCall, TestConsentGrantedAuditFailHalts, TestConsentNilDefensive, TestConsentBudgetNotRefunded, TestNewFSWriteNeedsConsent, TestNewConsentNeedsAudit, TestConfirmViaNew, TestFSWriteAuditHaltsByDefault, TestConsentHugeTimeout, TestConsentAbortBeforeAsk, TestFSExecConsentEveryCall, TestFSExecRejectedWithoutSandbox]
 behaviors: [tool-consent]
 ---
-# 寫檔與 `Policy.Confirm` 標記的工具呼叫，要先經 app 的 `Consent` 同意才執行
+# 寫檔、`fs`、`exec` 與 `Policy.Confirm` 標記的工具呼叫，要先經 app 的 `Consent` 同意才執行
 
 ## 義務
 
 誰要問
 
-- 宣告 `EffectsFSWrite` 的工具：每次呼叫都要問，開發者關不掉。
+- 宣告 `EffectsFSWrite`、`EffectsFS`、`EffectsExec` 的工具：每次呼叫都要問，開發者關不掉。
 - 其他工具：`Policy.Confirm(name, args)` 回 true 才問。`Confirm` 是 nil 不問。`Confirm` panic、或參數深複本失敗，當成要問。`Confirm` 拿參數的深複本，改了影響不到工具與 `Consent` 收到的參數。
-- 需要同意（有 `EffectsFSWrite` 工具或 `Confirm` 有設）時，`AgentOptions.Consent` 與 `AgentOptions.Audit` 都必填，否則 `New` 回錯（見 `agent-new-fails-closed`）。執行時仍防禦性檢查：要問而 `Consent` 是 nil，拒絕，原因 `未設定同意流程`。
+- 需要同意（有 `EffectsFSWrite`、`EffectsFS`、`EffectsExec` 工具或 `Confirm` 有設）時，`AgentOptions.Consent` 與 `AgentOptions.Audit` 都必填，否則 `New` 回錯（見 `agent-new-fails-closed`）。執行時仍防禦性檢查：要問而 `Consent` 是 nil，拒絕，原因 `未設定同意流程`。
 
-流程（在 gate 之後、`tool` 稽核之前）
+流程（在 gate 之後、`tool` 稽核之前；沙箱裡跑的工具，在父 process、開子 process 之前問）
 
 1. `Limits.ConsentTimeoutMs` 是 0：不呼叫 hook，直接拒絕，原因 `等候同意逾時`。
 2. 呼叫 `Consent(ctx, ConsentRequest{Agent, Tool, Effects, Args})`。`Args` 是完整參數的深複本，不經 `AuditArgs` 過濾。
@@ -34,11 +34,11 @@ behaviors: [tool-consent]
 8. `Args` 依 `AuditArgs` 過濾。
 9. 額度在 gate 已經預扣，拒絕不退還。
 10. 同一輪的工具呼叫依序執行，但被放棄的 hook 可能還在跑時又呼叫 `Consent`，所以 `Consent` 必須能併發呼叫。
-11. 一次同意只涵蓋這一次工具呼叫；`ToolCtx.Write` 在呼叫結束後撤銷（見 `tool-fs-write`）。等候同意的時間算進這一輪的 `TurnTimeoutMs`。
+11. 一次同意只涵蓋這一次工具呼叫；`ToolCtx.Write` 在呼叫結束後撤銷（見 `tool-fs-write`），沙箱裡跑時呼叫結束就殺掉整個子 process 群組（見 `tool-sandbox`）。等候同意的時間算進這一輪的 `TurnTimeoutMs`。
 
 ## 原因
 
-寫檔與其他高風險動作，不該只靠模型判斷。被提示注入的模型會照著攻擊者的話叫工具動手，所以框架在執行前停下來，把決定交給 app：TUI 問人、Web 等使用者按鈕，或自動規則。
+寫檔、在沙箱裡讀寫檔案與執行程式（`fs`、`exec`）與其他高風險動作，不該只靠模型判斷。被提示注入的模型會照著攻擊者的話叫工具動手，所以框架在執行前停下來，把決定交給 app：TUI 問人、Web 等使用者按鈕，或自動規則。
 
 寫檔一律要問、開發者關不掉：這個 repo 的防護都不能關。沒人在旁的 agent 由 app 在 `Consent` 裡寫自動規則，決定一樣經過 app、一樣留紀錄。
 

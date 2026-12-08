@@ -47,7 +47,10 @@ type TurnDeps struct {
 	Rewrite     ContentRewrite
 	Verifiers   []Verifier
 	NumberBook  *entity.NumberBook
-	Units       []entity.NumberUnit // AgentOptions.NumberUnits,遮蔽與驗證器共用
+	Units       []entity.NumberUnit        // AgentOptions.NumberUnits,遮蔽與驗證器共用
+	Runner      ToolRunner                 // nil = InProcessRunner()
+	HostCalls   map[string]entity.HostCall // nil = 沒有主機呼叫
+	Secrets     []string                   // AgentOptions.HTTPHeaders 的值;nil = 沒有要遮的金鑰
 }
 
 // TurnResult:Messages 是本輪新增的訊息(含使用者訊息);StopReason 是 turn_end 的 reason。
@@ -434,6 +437,7 @@ func (t *turn) loop() (string, error) {
 				r := ExecuteToolCall(t.ctx, c, ToolExecDeps{
 					AgentID: agent, Tools: d.Tools, Policy: d.Policy, Budget: d.Budget, Privacy: msg.Privacy,
 					Audit: d.Audit, Emit: d.Emit, HTTP: d.HTTP, FS: d.FS, Write: d.Write, Consent: d.Consent, MaskSet: d.MaskSet, Masking: d.Masking,
+					Runner: d.Runner, HostCalls: d.HostCalls, Secrets: d.Secrets,
 				})
 				// 已中止:結果不用;被放棄的 Execute 回來後也不會寫任何東西
 				if t.ctx.Err() != nil {
