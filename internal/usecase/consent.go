@@ -14,9 +14,9 @@ const (
 	consentMissing = "未設定同意流程"
 )
 
-// needsConsent:fs-write 工具一律要問;其他工具看 Policy.Confirm(拿深複本,panic 或複製失敗當成要問)。
+// needsConsent:fs-write、fs、exec 工具每次都要問;其他工具看 Policy.Confirm(拿深複本,panic 或複製失敗當成要問)。
 func needsConsent(deps ToolExecDeps, def entity.ToolDef, args map[string]any) bool {
-	if def.Effects == entity.EffectsFSWrite {
+	if def.Effects == entity.EffectsFSWrite || def.Effects == entity.EffectsFS || def.Effects == entity.EffectsExec {
 		return true
 	}
 	confirm := deps.Policy.Confirm

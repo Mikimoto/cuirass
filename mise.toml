@@ -26,3 +26,14 @@ run = "go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./..."
 [tasks.release]
 description = "發版:mise run release <vX.Y.Z> [--yes];預設只印出要做的事"
 run = "scripts/release.sh"
+
+[tasks."test:linux"]
+description = "在 OrbStack 的 Linux 容器跑測試,接著以 root 跑沙箱測試(需要 docker;任一段失敗就失敗)"
+run = [
+  "docker run --rm --init --security-opt seccomp=unconfined --user \"$(id -u):$(id -g)\" -e HOME=/tmp -e GOCACHE=/tmp/gocache -e GOPATH=/tmp/gopath -e GOFLAGS=-buildvcs=false -v \"$PWD\":/src -w /src golang:1.27.4 sh -c 'go test -tags test -race -count=1 ./... && go test -tags test -count=1 -coverpkg=./... -coverprofile=/tmp/coverage.out ./... && scripts/coverage-floor.sh /tmp/coverage.out'",
+  "mise run test:linux-root",
+]
+
+[tasks."test:linux-root"]
+description = "以 root 加 CAP_SYS_PTRACE 在 OrbStack 容器跑沙箱測試(驗第一段丟掉 capability;原始碼唯讀掛載)"
+run = "docker run --rm --init --security-opt seccomp=unconfined --user 0 --cap-add SYS_PTRACE -e HOME=/tmp -e GOCACHE=/tmp/gocache -e GOPATH=/tmp/gopath -e GOFLAGS=-buildvcs=false -v \"$PWD\":/src:ro -w /src golang:1.27.4 sh -c 'go test -tags test -race -count=1 ./internal/repository/sandbox'"

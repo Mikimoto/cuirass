@@ -5,6 +5,7 @@ package entity
 import (
 	"encoding/json"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -213,6 +214,122 @@ func TestJSONSecret(t *testing.T) {
 	} {
 		if got := Redact(c[0]); got != c[1] {
 			t.Errorf("Redact(%s)\n got %s\nwant %s", c[0], got, c[1])
+		}
+	}
+}
+
+// 長的先比對、短的也遮、空字串略過;沒有金鑰時原樣。
+func TestSecretReplacer(t *testing.T) {
+	r := SecretReplacer([]string{"", "ab", "ab-long-secret"})
+	if got := r.Replace("x ab-long-secret y ab z"); got != "x [REDACTED] y [REDACTED] z" {
+		t.Fatal(got)
+	}
+	if got := SecretReplacer(nil).Replace("ab"); got != "ab" {
+		t.Fatal(got)
+	}
+}
+
+// 兩個金鑰部分重疊時,重疊的比對合併成一段,不會留下後一個金鑰的尾巴;相鄰的比對也併成一段。
+func TestSecretReplacerOverlap(t *testing.T) {
+	r := SecretReplacer([]string{"abcdefgh", "fghijklmn"})
+	for in, want := range map[string]string{
+		"abcdefghijklmn":      "[REDACTED]",
+		"x abcdefghijklmn":    "x [REDACTED]",
+		"abcdefghfghijklmn y": "[REDACTED] y",
+		"abcdefgh fghijklmn":  "[REDACTED] [REDACTED]",
+	} {
+		if got := r.Replace(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+	if got := SecretReplacer([]string{"aa"}).Replace("baaab"); got != "b[REDACTED]b" {
+		t.Error(got)
+	}
+}
+
+// 值是 "<scheme> <token>"(例如 "Bearer sk-…")時,空白後的 token 也遮:對方只回顯 token 本身時才遮得到。
+// token 少於 8 bytes 不另外登記(太短的片段會誤遮一般文字);完整的值不論長短都照遮。
+func TestSecretReplacerBareToken(t *testing.T) {
+	r := SecretReplacer([]string{"Bearer sk-abc123456789", "Token 12345678", "Basic 1234567", "xy"})
+	for in, want := range map[string]string{
+		"invalid key sk-abc123456789":       "invalid key [REDACTED]",
+		"h: Bearer sk-abc123456789":         "h: [REDACTED]",
+		"t=12345678":                        "t=[REDACTED]",
+		"short 1234567 kept; Basic 1234567": "short 1234567 kept; [REDACTED]",
+		"xy":                                "[REDACTED]",
+	} {
+		if got := r.Replace(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+}
+
+// 金鑰與規則都依原文判斷:金鑰是鍵名的一段(pass 在 password 裡、KEY 在 API_KEY 裡)時,先換金鑰會切壞鍵名、
+// 依鍵名的規則就漏掉值。整段都是金鑰的匹配交給金鑰遮蔽(slack token 不留尾巴),不算命中;沒有金鑰時跟 RedactCount 相同。
+func TestRedactWith(t *testing.T) {
+	for _, c := range []struct {
+		key, in, want string
+		n             int
+	}{
+		{"pass", `{"password":"hunter2-xyz"}`, `{"[REDACTED]word":"[REDACTED:json-secret]"}`, 1},
+		{"KEY", `API_KEY=hunter2-xyz-abc`, `API_[REDACTED]=[REDACTED:env]`, 1},
+		{"xyz-abc", `API_KEY=hunter2-xyz-abc rest`, `API_KEY=[REDACTED:env] rest`, 1},
+		{"Bear", `Authorization: Bearer abcdefghijklmnop`, `Authorization: [REDACTED:auth-header]`, 1},
+		{"xoxb-1234567890abc.tailpart", `bad status: xoxb-1234567890abc.tailpart`, `bad status: [REDACTED]`, 0},
+		{"absent-key", `API_KEY=hunter2-xyz-abc`, `API_KEY=[REDACTED:env]`, 1},
+		{"pass", `pass pass`, `[REDACTED] [REDACTED]`, 0},
+		// 金鑰含規則的停止字元:規則在原文上停在金鑰中間,金鑰後面的值靠「金鑰先換掉」那次遮到
+		{"Bearer tok12345678", `X_TOKEN=Bearer tok12345678-extra`, `X_TOKEN=[REDACTED:env][REDACTED]`, 1},
+		{`ab\"cd`, `{"token":"ab\"cd-SECRETTAIL"}`, `{"token":"[REDACTED:json-secret][REDACTED]"}`, 1},
+		{"ab:cd", `postgres://admin:xx-ab:cdTAIL@db.host`, `postgres://[REDACTED][REDACTED:email]`, 1},
+	} {
+		got, n := RedactWith(c.in, SecretReplacer([]string{c.key}))
+		if got != c.want || n != c.n {
+			t.Errorf("%q/%q: got %q n=%d, want %q n=%d", c.key, c.in, got, n, c.want, c.n)
+		}
+	}
+	for _, in := range []string{`{"password":"hunter2-xyz"}`, "token sk-ant-api03-AAAAAAAAAAAAAAAAAAAA", "plain"} {
+		got, n := RedactWith(in, SecretReplacer(nil))
+		want, wn := RedactCount(in, nil)
+		if got != want || n != wn {
+			t.Errorf("%q: got %q %d, want %q %d", in, got, n, want, wn)
+		}
+	}
+}
+
+// 金鑰先換掉後規則才遮到的內容也要算命中,才會寫稽核;原文上已命中時不重複算。
+func TestRedactWithKeyFirstCount(t *testing.T) {
+	for _, c := range []struct {
+		key, in, want string
+		n             int
+	}{
+		// 帳號含 @:原文上連線字串規則對不上,帳號換掉後密碼才遮得到
+		{"svc@acct", `redis://svc@acct:hunter2xyz@cache:6379`, `redis://[REDACTED]cache:6379`, 1},
+		{"svc@acct", `a redis://svc@acct:pw1@c b redis://svc@acct:pw2@d`, `a redis://[REDACTED]c b redis://[REDACTED]d`, 2},
+		{"Bearer tok12345678", `X_TOKEN=Bearer tok12345678-extra`, `X_TOKEN=[REDACTED:env][REDACTED]`, 1},
+		{"pass", `pass pass`, `[REDACTED] [REDACTED]`, 0},
+	} {
+		got, n := RedactWith(c.in, SecretReplacer([]string{c.key}))
+		if got != c.want || n != c.n {
+			t.Errorf("%q/%q: got %q n=%d, want %q n=%d", c.key, c.in, got, n, c.want, c.n)
+		}
+	}
+}
+
+// Go %q 跳脫的形式:完整值與 token 各自依原值判斷(token 先依原值切出、去頭尾空白、量長度),再各加跳脫形式。
+// 空白後接 tab 的 token、跳脫後才滿 8 bytes 的短 token 都依原值處理。
+func TestSecretReplacerGoQuoted(t *testing.T) {
+	q := func(s string) string { s = strconv.Quote(s); return s[1 : len(s)-1] }
+	r := SecretReplacerWithForm([]string{"Bearer \tse\"cret12345", "Bearer ab\"defg"}, GoQuoted)
+	for in, want := range map[string]string{
+		"x " + q("se\"cret12345"):          "x [REDACTED]",
+		"x se\"cret12345":                  "x [REDACTED]",
+		"x " + q("Bearer \tse\"cret12345"): "x [REDACTED]",
+		"x " + q("ab\"defg"):               "x " + q("ab\"defg"), // 原 token 7 bytes,不另外比對
+		"x ab\"defg":                       "x ab\"defg",
+	} {
+		if got := r.Replace(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
 		}
 	}
 }

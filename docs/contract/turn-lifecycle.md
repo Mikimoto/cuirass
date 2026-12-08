@@ -32,7 +32,8 @@ behaviors: [prompt-queues, abort-current-turn, set-provider-between-turns, syste
   - 逾時發生在驗證器階段時（卡住的驗證器不拖住這輪），這輪不留下回答。
   - 逾時落在最後幾個不與 `ctx` 賽跑的檢查步驟（驗證器之後的連結拿掉與外洩再檢查）時，這輪照常以 `done` 結束，不寫 `timeout` 稽核。
 - 中止（`Abort`、`ctx` 取消、`Dispose`）或逾時後，還沒回來的工具 `Execute`、驗證器與它呼叫的 `Ask` 成為被放棄的 goroutine：
-  - 它們繼續跑到自己返回為止，框架不強制結束。
+  - 驗證器、它呼叫的 `Ask`、主機呼叫的 `Run`（見 `host-call`），以及沒有沙箱的平台上的工具 `Execute`，繼續跑到自己返回為止，框架不強制結束。
+  - Linux、macOS 上工具 `Execute` 跑在沙箱的子 process 裡，中止或逾時時框架馬上 `SIGKILL` 整個 process 群組與子 process 本身（見 `tool-sandbox` 的 `sandbox-lifetime`），工具可能做到一半就被殺。
   - 它們的結果一律丟掉，寫不進對話紀錄、遮蔽集合（`MaskSet`）與數字帳本，也不觸發後面的步驟（例如 `Masking.Collect`）。
   - `Prompt` 返回之後，被放棄的 `Ask` 不再扣額度，並回傳錯誤。還沒返回時已扣的那一次算在那一輪。
 - `AuditSink.Write`、`Masking.Snapshot`、`ContentRewrite` 與 provider 的 `Stream` 可能在 `Prompt` 返回之後（甚至下一輪進行中）被放棄的 goroutine 呼叫，所以要能併發使用。

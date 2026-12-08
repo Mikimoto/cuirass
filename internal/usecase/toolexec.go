@@ -1,10 +1,12 @@
 package usecase
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -53,11 +55,16 @@ type ToolExecDeps struct {
 	Audit   entity.AuditSink
 	Emit    *Emitter
 	HTTP    entity.HTTPClient
-	FS      entity.FSReader // 只發給宣告 EffectsFSRead、EffectsFSWrite 的工具
-	Write   entity.FSWriter // 只發給宣告 EffectsFSWrite 的工具,呼叫結束即撤銷
+	FS      entity.FSReader // 只發給宣告 EffectsFSRead、EffectsFSWrite、EffectsFS 的工具
+	Write   entity.FSWriter // 只發給宣告 EffectsFSWrite、EffectsFS 的工具,呼叫結束即撤銷
 	Consent entity.ConsentFunc
 	MaskSet *entity.MaskSet
 	Masking Masking
+	Runner  ToolRunner // nil = InProcessRunner()
+	// HostCalls 是登記的主機呼叫;nil = 沒有主機呼叫(tc.Host 一律回「主機呼叫未宣告」)。
+	HostCalls map[string]entity.HostCall
+	// Secrets 是 AgentOptions.HTTPHeaders 的值:工具結果與 details 裡出現的都換成 [REDACTED](與機密遮蔽一起依原文判斷)。nil = 沒有要遮的金鑰。
+	Secrets []string
 }
 
 // errContent 是錯誤結果的內容;用 struct 保持 { ok: false, error } 的鍵順序(map 會排序)。
@@ -74,29 +81,89 @@ func truncateBytes(s string, n int) string {
 	return strings.TrimRight(strings.ToValidUTF8(s[:max(0, n)], "\uFFFD"), "\uFFFD") + truncated
 }
 
-// redactDetails:JSON 來回並 redact;無法序列化(含 panic)或 redact 後解析失敗 → nil。
-func redactDetails(details any) (out any) {
+// redactDetails:JSON 來回,金鑰與規則一起遮(entity.RedactWith)。文字上替換可能切壞 JSON
+// (金鑰 1234 碰上 1234.5),解析失敗就改走 redactValue 逐值遮蔽;無法序列化(含 panic)或兩條路都失敗 → nil。
+func redactDetails(details any, secrets entity.SecretRedactor) (out any) {
 	if try(func() error {
 		j, err := entity.Stringify(details)
 		if err != nil {
 			return err
 		}
-		return json.Unmarshal([]byte(entity.Redact(string(j))), &out)
+		if json.Unmarshal([]byte(textOnly(entity.RedactWith(string(j), secrets))), &out) == nil {
+			return nil
+		}
+		dec := json.NewDecoder(bytes.NewReader(j))
+		dec.UseNumber()
+		var v any
+		if err := dec.Decode(&v); err != nil {
+			return err
+		}
+		// 逐值中和含金鑰的數字與 true/false/null(這些不在字串裡,換成文字會切壞 JSON);字串與鍵名留到整段遮蔽時
+		// 跟規則一起處理,鍵名才不會先被金鑰切壞(金鑰 "pass" 碰上 "password")。金鑰含 JSON 結構字元(引號、逗號)
+		// 時整段遮蔽仍可能把 JSON 弄壞 → 回 nil(fail closed)。
+		j, err = entity.Stringify(redactValue(v, secrets))
+		if err != nil {
+			return err
+		}
+		out = nil
+		return json.Unmarshal([]byte(textOnly(entity.RedactWith(string(j), secrets))), &out)
 	}) != nil {
 		return nil
 	}
 	return out
 }
 
-// runTool 用 args 的深複本執行工具;回 error 或 panic → failed,msg 是錯誤訊息。
-// Execute 在另一個 goroutine 跑,與 ctx 賽跑:ctx 先結束就回 abortedText,不等 Execute。
-// 那個 goroutine 等 Execute 自己回來才結束,結果直接丟掉:後面的遮蔽、Collect 都不會為它跑,寫不進共用狀態。
-// fs 只給宣告 EffectsFSRead、EffectsFSWrite 的工具;其他工具拿 deniedFS(不是 nil:nil 會 panic)。
-// write 只給 EffectsFSWrite 的工具,而且 Execute 一返回(含 panic)、或 runTool 因 ctx 結束先放棄 Execute,就撤銷:
-// 同意只涵蓋這一次呼叫,工具把 tc.Write 留到之後再用也寫不進去。
-func runTool(ctx context.Context, agent string, def entity.ToolDef, args map[string]any, http entity.HTTPClient, fs entity.FSReader, write entity.FSWriter) (out entity.ToolOutput, msg string, failed bool) {
+// redactValue 逐值處理解析後的 JSON:數字、true/false/null 的文字含金鑰值就整個換成 "[REDACTED]",其他數字轉回 float64
+// (跟一般 Unmarshal 一致);字串與物件鍵原樣,由之後的 RedactWith 處理。
+func redactValue(v any, secrets entity.SecretRedactor) any {
+	switch x := v.(type) {
+	case nil, bool:
+		if lit, _ := json.Marshal(x); secrets.Replace(string(lit)) != string(lit) {
+			return "[REDACTED]"
+		}
+		return x
+	case json.Number:
+		if secrets.Replace(x.String()) != x.String() {
+			return "[REDACTED]"
+		}
+		f, _ := x.Float64() // 來自 Stringify,一定是有限數字
+		return f
+	case map[string]any:
+		m := make(map[string]any, len(x))
+		for k, e := range x {
+			m[k] = redactValue(e, secrets)
+		}
+		return m
+	case []any:
+		for i, e := range x {
+			x[i] = redactValue(e, secrets)
+		}
+		return x
+	}
+	return v
+}
+
+// jsonEscaped 是金鑰 JSON 跳脫後的形式(去掉外層引號):工具結果與 details 是在 JSON 上遮,
+// 值含 " \ 或控制字元時 JSON 裡是跳脫過的,只比對原文會漏。
+func jsonEscaped(v string) string {
+	j, _ := entity.Stringify(v) // 字串一定序列化得了
+	return string(j[1 : len(j)-1])
+}
+
+// toolTimeout 是工具逾時(Limits.ToolTimeoutMs)時給模型的錯誤。
+const toolTimeout = "工具執行逾時"
+
+// runTool 用 args 的深複本,交給 deps.Runner(nil = InProcessRunner)執行工具。
+// 交給 runner 的 ctx 包一層 Limits.ToolTimeoutMs 的逾時(0 = 不准執行)。runner 返回後只看 ctx 判斷:
+// 外層 ctx(這輪)已結束 → abortedText;只有逾時那層到期 → toolTimeout,timedOut 為 true。
+// 工具剛好在到期時成功返回也一樣當逾時,判斷才不會看誰先到。
+// fs 只給宣告 EffectsFSRead、EffectsFSWrite、EffectsFS 的工具;其他工具(含 EffectsExec)拿 deniedFS(不是 nil:nil 會 panic)。
+// write 只給 EffectsFSWrite、EffectsFS 的工具,而且 Execute 一返回(含 panic)、或 runTool 因中止、逾時先放棄 runner,就撤銷:
+// 同意只涵蓋這一次呼叫,工具把 tc.Write 留到之後再用也寫不進去。撤銷就是 ToolRun.Done。
+func runTool(ctx context.Context, deps ToolExecDeps, def entity.ToolDef, args map[string]any) (res RunResult, timedOut bool) {
+	agent, http, fs, write := deps.AgentID, deps.HTTP, deps.FS, deps.Write
 	// abortedAtEnd:撤銷當下 turn 已中止。撤銷前先記下,之後的寫入才分得出「中止」與「事後偷用」。
-	// 撤銷只做一次:Execute 一返回(含 panic)就撤銷,runTool 先因中止返回時也撤銷,先到的決定原因
+	// 撤銷只做一次:Execute 一返回(含 panic)就撤銷,runTool 先因中止、逾時返回時也撤銷,先到的決定原因
 	var revoked, abortedAtEnd atomic.Bool
 	revoke := sync.OnceFunc(func() {
 		abortedAtEnd.Store(ctx.Err() != nil)
@@ -105,73 +172,72 @@ func runTool(ctx context.Context, agent string, def entity.ToolDef, args map[str
 	defer revoke()
 	defer func() {
 		if r := recover(); r != nil {
-			out, msg, failed = entity.ToolOutput{}, fmt.Sprint(r), true
+			res, timedOut = RunResult{Failed: true, Msg: fmt.Sprint(r)}, false
 		}
 	}()
 	execArgs, err := entity.CloneJSON(args)
 	if err != nil {
-		return entity.ToolOutput{}, err.Error(), true
-	}
-	type res struct {
-		out    entity.ToolOutput
-		msg    string
-		failed bool
+		return RunResult{Failed: true, Msg: err.Error()}, false
 	}
 	// 規則、稽核寫入這些同步步驟期間可能已中止:這時不開始執行,有副作用的工具才不會在中止後動手
 	if ctx.Err() != nil {
-		return entity.ToolOutput{}, abortedText, true
+		return RunResult{Failed: true, Msg: abortedText}, false
 	}
-	if def.Effects != entity.EffectsFSRead && def.Effects != entity.EffectsFSWrite {
+	tctx, cancel := context.WithTimeout(ctx, msDuration(deps.Policy.Limits.ToolTimeoutMs))
+	defer cancel()
+	// ToolTimeoutMs 是 0:不准執行。不能只看 tctx:外層 deadline 已過但計時器還沒觸發時,WithTimeout 回的是還活著的 ctx
+	if deps.Policy.Limits.ToolTimeoutMs == 0 || tctx.Err() != nil {
+		// 外層在上面的檢查之後、WithTimeout 前後剛好結束:tctx 也結束了,但這是中止,不是逾時
+		if ctx.Err() != nil {
+			return RunResult{Failed: true, Msg: abortedText}, false
+		}
+		return RunResult{Failed: true, Msg: toolTimeout}, true
+	}
+	if def.Effects != entity.EffectsFSRead && def.Effects != entity.EffectsFSWrite && def.Effects != entity.EffectsFS {
 		fs = deniedFS
 	}
-	if def.Effects != entity.EffectsFSWrite {
+	if def.Effects != entity.EffectsFSWrite && def.Effects != entity.EffectsFS {
 		write = deniedWrite
 	}
-	// 擋下時的稽核要記是哪個 agent 的哪個工具:名稱由這裡綁進 ctx,工具傳進來的 ctx 帶什麼都會被蓋掉
+	// 擋下時的稽核要記是哪個 agent 的哪個工具:名稱由這裡綁進 ctx,工具傳進來的 ctx 帶什麼都會被蓋掉。
+	// 要注入金鑰的主機也一樣,只看註冊時的 def.HTTPAuth(nil 也蓋掉工具自己塞的)
 	toolHTTP, toolFS, toolWrite := http, fs, write
 	http = func(c context.Context, url string, o entity.HTTPOptions) (entity.HTTPResponse, error) {
-		return toolHTTP(entity.WithCaller(c, agent, def.Name), url, o)
+		return toolHTTP(entity.WithHTTPAuth(entity.WithCaller(c, agent, def.Name), def.HTTPAuth), url, o)
 	}
 	fs = func(c context.Context, path string) (string, error) {
 		return toolFS(entity.WithCaller(c, agent, def.Name), path)
 	}
-	// 有效期看撤銷旗標與這次呼叫的 turn ctx,不只看工具傳進來的 ctx(工具可以傳 context.Background())。
+	// 有效期看撤銷旗標、這次呼叫的 turn ctx 與工具逾時,不只看工具傳進來的 ctx(工具可以傳 context.Background())。
 	// 正常返回後才撤銷 → ErrRevoked(turn 結束後 ctx 也會被取消,不能讓取消錯誤蓋掉這個可疑訊號);
-	// 因中止而撤銷 → 回取消錯誤,一般的中止不記成 revoked
+	// 因中止而撤銷 → 回取消錯誤,一般的中止不記成 revoked。逾時後撤銷前的空檔也寫不進去
 	valid := func() error {
 		if revoked.Load() && !abortedAtEnd.Load() {
 			return entity.ErrRevoked
 		}
-		return ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return tctx.Err()
 	}
 	write = func(c context.Context, path, content string) error {
 		return toolWrite(entity.WithValidity(entity.WithCaller(c, agent, def.Name), valid), path, content)
 	}
-	ch := make(chan res, 1) // 有緩衝:turn 不收了,goroutine 照樣送得出去、結束
-	go func() {
-		var r res
-		defer func() {
-			p := recover()
-			revoke() // 先撤銷再讀 panic 值:它的 String() 也可能偷用 tc.Write
-			if p != nil {
-				r = res{msg: fmt.Sprint(p), failed: true}
-			}
-			ch <- r
-		}()
-		o, err := def.Execute(ctx, execArgs, entity.ToolCtx{HTTP: http, FS: fs, Write: write})
-		revoke() // 先撤銷再讀 err.Error():工具回的 error 也可能偷用 tc.Write
-		if err != nil {
-			r = res{msg: err.Error(), failed: true}
-			return
-		}
-		r = res{out: o}
-	}()
-	select {
-	case r := <-ch:
-		return r.out, r.msg, r.failed
-	case <-ctx.Done():
-		return entity.ToolOutput{}, abortedText, true
+	runner := deps.Runner
+	if runner == nil {
+		runner = InProcessRunner()
 	}
+	res = runner.Run(tctx, ToolRun{Agent: agent, Def: def, Args: execArgs, Ctx: entity.ToolCtx{
+		HTTP: http, FS: fs, Write: write, Host: hostFunc(tctx, deps, def, args),
+		ReadDirs: slices.Clone(deps.Policy.ReadDirs), WriteDirs: slices.Clone(deps.Policy.WriteDirs),
+	}, Done: revoke})
+	switch {
+	case ctx.Err() != nil:
+		return RunResult{Failed: true, Msg: abortedText}, false
+	case tctx.Err() != nil:
+		return RunResult{Failed: true, Msg: toolTimeout}, true
+	}
+	return res, false
 }
 
 // ExecuteToolCall 執行一個工具呼叫,永遠回一則 toolResult(不 panic)。
@@ -276,26 +342,26 @@ func ExecuteToolCall(ctx context.Context, call entity.Part, deps ToolExecDeps) (
 
 	// ④ 執行;工具拿另一份深複本,改了也不影響歷史訊息、稽核與事件
 	deps.Emit.Emit(Event{Type: "tool_start", Agent: agent, ID: id, Name: name, Args: args})
-	out, msg, failed := runTool(ctx, agent, def, args, deps.HTTP, deps.FS, deps.Write)
-	content, isError, rawDetails := out.Content, out.IsError, out.Details
-	if failed {
-		content, isError, rawDetails = errContent{Error: msg}, true, nil
+	out, timedOut := runTool(ctx, deps, def, args)
+	if timedOut {
+		write(entity.AuditEvent{Kind: "tool_timeout", Tool: name, Agent: agent})
+	}
+	j, isError, rawDetails := out.Content, out.IsError, out.Details // runner 已序列化 Content、JSON 正規化 Details
+	if out.Failed {
+		j, _ = entity.Stringify(errContent{Error: out.Msg})
+		isError, rawDetails = true, nil
 	}
 
-	// ⑤ 序列化 → 機密遮蔽 → 截斷 → 不可信包裝
-	var j []byte
-	if try(func() (err error) { j, err = entity.Stringify(content); return err }) != nil {
-		j, _ = entity.Stringify(errContent{Error: "工具結果無法序列化"})
-		isError = true
-	}
-	red, n := entity.RedactCount(string(j), nil)
+	// ⑤ 金鑰值與機密遮蔽(都依原文判斷) → 截斷 → 不可信包裝。金鑰值不算進遮蔽計數
+	secrets := entity.SecretReplacerWithForm(deps.Secrets, jsonEscaped)
+	red, n := entity.RedactWith(string(j), secrets)
 	if n > 0 {
 		write(entity.AuditEvent{Kind: "redacted", Tool: name, Count: &n, Agent: agent})
 	}
 	text := entity.WrapUntrusted(name, truncateBytes(red, deps.Policy.Limits.ToolResultBytes))
 	var details any
 	if !isError {
-		details = redactDetails(rawDetails)
+		details = redactDetails(rawDetails, secrets)
 	}
 
 	// ⑥ local 輪:收集要遮的數字;失敗忽略(送出時 Snapshot 再補)。
@@ -315,3 +381,6 @@ func ExecuteToolCall(ctx context.Context, call entity.Part, deps ToolExecDeps) (
 	deps.Emit.Emit(Event{Type: "tool_end", Agent: agent, ID: id, Name: name, Args: args, IsError: isError, Details: details})
 	return ToolExecResult{Message: result(text, isError), Details: details}
 }
+
+// textOnly 丟掉遮蔽計數,只留字串。
+func textOnly(s string, _ int) string { return s }

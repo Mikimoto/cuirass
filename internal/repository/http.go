@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -25,6 +26,9 @@ type HTTPClientOptions struct {
 	Audit        entity.AuditSink
 	MaxBodyBytes int
 	TimeoutMs    int
+	// Headers 以主機為鍵(不分大小寫),是 ctx 裡 HTTPAuthFrom 含該主機時要注入的 header。
+	// 每個值在回應交出前都換成 [REDACTED]。
+	Headers map[string]map[string]string
 }
 
 // CloneClient 複製呼叫端的 client(nil = 零值 client;不改原本那個),一律不跟隨轉址。
@@ -105,6 +109,22 @@ func NewHTTPClient(o HTTPClientOptions) entity.HTTPClient {
 	for _, h := range o.Hosts {
 		hosts[strings.ToLower(h)] = true
 	}
+	// 主機鍵照 hostOK 正規化(小寫);複製一份,之後改呼叫端的 map 改不到
+	authHeaders := map[string]map[string]string{}
+	var secrets []string
+	for h, hs := range o.Headers {
+		h = strings.ToLower(h)
+		if authHeaders[h] == nil {
+			authHeaders[h] = map[string]string{}
+		}
+		for k, v := range hs {
+			authHeaders[h][k] = v
+			secrets = append(secrets, v)
+		}
+	}
+	// Go 的 HTTP 解析錯誤(狀態行、header 行、Content-Length 等)用 %q 引用伺服器送來的位元組:
+	// 金鑰含引號、反斜線、tab 時以跳脫後的形式出現,也一起比對(回應 header、body 一樣套用)
+	redact := entity.SecretReplacerWithForm(secrets, entity.GoQuoted)
 
 	return func(ctx context.Context, rawURL string, opts entity.HTTPOptions) (entity.HTTPResponse, error) {
 		ctx, cancel := context.WithTimeout(ctx, timeout) // 涵蓋讀 body
@@ -131,28 +151,63 @@ func NewHTTPClient(o HTTPClientOptions) entity.HTTPClient {
 		for k, v := range opts.Headers {
 			req.Header.Set(k, v)
 		}
+		// 遮蔽比對的是完整的明文 body:工具不能要壓縮(遮的是壓縮後的 bytes,工具自己解壓就看到原文)
+		// 或切段(每段都不是完整金鑰)。明確要 identity:transport 就不自己加 gzip、不解壓
+		req.Header.Del("Range")
+		req.Header.Del("If-Range")
+		req.Header.Set("Accept-Encoding", "identity")
+		// 金鑰最後才設:同名 header(Set 正規化名稱,不分大小寫)以設定值為準
+		if slices.ContainsFunc(entity.HTTPAuthFrom(ctx), func(a string) bool { return strings.ToLower(a) == host }) {
+			for k, v := range authHeaders[host] {
+				req.Header.Set(k, v)
+			}
+		}
 		res, err := c.Do(req)
 		if err != nil {
-			return entity.HTTPResponse{}, httpErr(ctx, err)
+			return entity.HTTPResponse{}, httpErr(ctx, err, redact)
 		}
 		defer res.Body.Close()
 		if res.StatusCode >= 300 && res.StatusCode < 400 {
 			return entity.HTTPResponse{}, fmt.Errorf("不跟隨轉址(%d)", res.StatusCode)
 		}
+		// 伺服器沒照要求硬回壓縮或部分內容:遮不了,不交出 body
+		if !identityOnly(res.Header.Values("Content-Encoding")) {
+			return entity.HTTPResponse{}, errors.New("不接受壓縮的回應")
+		}
+		if res.StatusCode == http.StatusPartialContent {
+			return entity.HTTPResponse{}, errors.New("不接受部分內容的回應(206)")
+		}
 		headers := map[string]string{}
 		for k, v := range res.Header {
-			headers[strings.ToLower(k)] = strings.Join(v, ", ")
+			if redact.ContainsFold(k) {
+				continue // 名稱含金鑰(對方回顯在名稱裡):整個丟掉,改名可能撞到別的 header
+			}
+			headers[strings.ToLower(k)] = redact.Replace(strings.Join(v, ", "))
 		}
 		// 不信 Content-Length:多讀 1 byte 判斷是否超過
 		b, err := io.ReadAll(io.LimitReader(res.Body, int64(maxBytes)+1))
 		if err != nil {
-			return entity.HTTPResponse{}, httpErr(ctx, err)
+			return entity.HTTPResponse{}, httpErr(ctx, err, redact)
 		}
 		if len(b) > maxBytes {
 			return entity.HTTPResponse{}, fmt.Errorf("回應超過 %d bytes", maxBytes)
 		}
-		return entity.HTTPResponse{Status: res.StatusCode, Headers: headers, Body: string(b)}, nil
+		// 伺服器可能回顯收到的 header:金鑰值在交給工具(或子 process)之前遮掉
+		return entity.HTTPResponse{Status: res.StatusCode, Headers: headers, Body: redact.Replace(string(b))}, nil
 	}
+}
+
+// identityOnly:Content-Encoding 的每一行、逗號分隔的每個值(去空白、不分大小寫)都是 identity(或沒有)。
+// 只看第一行會被多行繞過:identity + gzip,或 gzip + gzip 壓兩層。
+func identityOnly(lines []string) bool {
+	for _, l := range lines {
+		for v := range strings.SplitSeq(l, ",") {
+			if !strings.EqualFold(strings.TrimSpace(v), "identity") {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // hostOK 回傳要記進稽核的 hostname(對應 WHATWG URL.hostname:小寫、IPv6 帶中括號)與是否放行。
@@ -173,8 +228,9 @@ func hostOK(u *url.URL, hosts map[string]bool) (string, bool) {
 }
 
 // httpErr:逾時或取消回 ctx 的錯誤(errors.Is 可判斷);其他錯誤丟掉 *url.Error 外層(會帶完整 URL,
-// 查詢字串可能有 key),內層訊息先遮蔽。
-func httpErr(ctx context.Context, err error) error {
+// 查詢字串可能有 key),內層訊息用 entity.RedactWith 一起遮設定的金鑰
+// (對方可能在錯誤裡回顯 header)與一般規則。
+func httpErr(ctx context.Context, err error, redact entity.SecretRedactor) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -182,5 +238,6 @@ func httpErr(ctx context.Context, err error) error {
 	if errors.As(err, &ue) {
 		err = ue.Err
 	}
-	return errors.New(entity.Redact(err.Error()))
+	msg, _ := entity.RedactWith(err.Error(), redact)
+	return errors.New(msg)
 }

@@ -1,6 +1,6 @@
 ---
 id: tool-result-untrusted
-tests: [TestExecuteToolCall, TestToolExecPanicIsBlock, TestToolExecIsErrorSkipsCollect, TestToolExecContentMarshalPanic, TestToolExecRedactBeforeTruncate, TestTruncateBytes, TestRedact, TestRedactCount, TestJSONSecret, TestUntrusted]
+tests: [TestRedactWithKeyFirstCount, TestRedactDetailsFallbackKeepsKeyRules, TestRedactDetailsFallbackLiteralKey, TestExecuteToolCall, TestToolExecPanicIsBlock, TestToolExecIsErrorSkipsCollect, TestToolExecContentMarshalPanic, TestToolExecRedactBeforeTruncate, TestTruncateBytes, TestRedact, TestRedactCount, TestJSONSecret, TestUntrusted]
 behaviors: [tool-result-redact, tool-result-untrusted, tool-result-size-limit]
 ---
 # 工具結果先遮機密、再截斷、最後包成不可信資料區塊才進模型
@@ -14,8 +14,8 @@ behaviors: [tool-result-redact, tool-result-untrusted, tool-result-size-limit]
 - 遮蔽：
   - 預設規則遮私鑰、`NAME=值` 的環境變數秘密、JSON 鍵名以 key / token / secret / password / passwd / pwd 結尾的字串值、`Authorization` 類標頭、連線字串帳密、JWT、Slack、Anthropic、OpenAI、GitHub、AWS、Gemini 的 token 與 email。
   - 錯誤也走同一條管線：工具回 error、丟例外或 panic，訊息文字照樣遮蔽，格式是 `{"ok":false,"error":<訊息>}`。
-  - 有遮蔽時寫一筆稽核 `redacted`，`Count` 是命中筆數；沒命中不寫。
-  - 成功結果的 `ToolExecResult.Details` 也經過同一組遮蔽；`IsError` 時是 nil。
+  - 有遮蔽時寫一筆稽核 `redacted`，`Count` 是命中筆數；沒命中不寫。金鑰先換成 `[REDACTED]` 之後規則才遮到的內容也算遮蔽（例如帳號含 `@`、又剛好是金鑰的連線字串，密碼要等帳號換掉後才對得上規則）：原文上的規則沒命中、只有這種遮蔽時，`Count` 是多遮掉的段數，照樣寫稽核。
+  - 成功結果的 `ToolExecResult.Details` 也經過同一組遮蔽；`IsError` 時是 nil。遮蔽後仍是合法 JSON：金鑰值切到數字或 `true`/`false`/`null` 時，命中的值換成字串 `[REDACTED]`，其他欄位保留。依鍵名的規則（例如 `"password":"…"`）照樣生效；遮蔽後仍解析不了就整份丟掉（nil）。
 - 截斷：
   - 上限單位是 UTF-8 位元組，作用在遮蔽之後的字串，不含外層的包裝標記。
   - 超過就切到上限，切到半個字元時丟掉殘字，結尾的 U+FFFD 一併去掉，再加上 `\n…(已截斷)`。

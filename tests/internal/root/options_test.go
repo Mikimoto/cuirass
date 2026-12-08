@@ -37,6 +37,8 @@ func TestOptionsConvertAllFields(t *testing.T) {
 		Consent:         func(context.Context, ConsentRequest) (bool, error) { return true, nil },
 		Session:         []byte{1},
 		SessionKey:      bytes.Repeat([]byte{1}, 32),
+		HostCalls:       map[string]HostCall{"h": {}},
+		HTTPHeaders:     map[string]map[string]string{"h": {"k": "v"}},
 	}
 	zero := func(name string, v reflect.Value) {
 		for i := range v.NumField() {

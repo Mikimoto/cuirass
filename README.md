@@ -16,14 +16,15 @@
 **給你的使用者**
 
 - agent 只做你允許的事:只能呼叫開放的工具,參數不合格式就不執行,呼叫次數有上限。
-- 連網有白名單:工具用 framework 給的 `tc.HTTP` 連線,只連得到白名單上的 https 主機,不跟轉址。工具自己用 `net/http` 目前擋不到,要等沙箱。
-- 讀檔有白名單:宣告 `EffectsFSRead` 的工具用 `tc.FS` 讀檔,只讀得到 `Policy.ReadDirs` 裡的一般檔案。工具自己用 `os` 讀檔擋不到,這不是沙箱。
-- 寫檔要使用者同意:宣告 `EffectsFSWrite` 的工具用 `tc.Write` 寫檔,只寫得到 `Policy.WriteDirs` 裡的檔案,而且每次呼叫前都先問你的 `Consent`。其他工具也可以用 `Policy.Confirm` 標成要問。
+- 工具關在沙箱裡:Linux、macOS 上,每一次工具呼叫都在被作業系統鎖住的子 process 裡跑。工具宣告不實、偷用 `net/http`、`os`、`os/exec`,也碰不到網路與範圍外的檔案。其他平台沒有沙箱,見「遷移到沙箱」。
+- 連網有白名單:工具用 framework 給的 `tc.HTTP` 連線(由父 process 代辦),只連得到白名單上的 https 主機,不跟轉址。API 金鑰由父 process 注入,工具看不到值。
+- 讀檔有白名單:宣告 `EffectsFSRead` 的工具用 `tc.FS` 讀檔,只讀得到 `Policy.ReadDirs` 裡的一般檔案。
+- 寫檔要使用者同意:宣告 `EffectsFSWrite` 的工具用 `tc.Write` 寫檔,只寫得到 `Policy.WriteDirs` 裡的檔案,而且每次呼叫前都先問你的 `Consent`。`EffectsFS`(直接讀寫檔案)、`EffectsExec`(執行程式)的工具也每次都問。其他工具也可以用 `Policy.Confirm` 標成要問。
 - 機密先遮再送:工具結果先遮掉機密才給模型看;回答照抄系統提示詞時,最後那則訊息整則攔下;送去雲端模型前,可以先遮掉敏感數字。
 - 數字可以核對:加上 `NumberVerifier`,回答裡對不到工具資料的數字會標出來。
 - 出事查得到:設了稽核,工具呼叫、被規則或上限擋下、連線被擋、輸出被攔,都會寫一筆。
 
-還沒做的:沙箱(執行指令的工具與 `EffectsFS` 現在一律拒絕註冊;讀檔用 `EffectsFSRead`,寫檔用 `EffectsFSWrite`)。細節看下方「七層對照」。想直接跑看看,跳到下方「最小範例」。
+還沒做的:Linux、macOS 以外的平台沒有沙箱(那裡 `EffectsFS`、`EffectsExec` 一律拒絕註冊,其他工具跟框架在同一個 process 跑);沙箱沒有記憶體與 process 數上限。從舊版升級要改程式,看下方「遷移到沙箱」。細節看「七層對照」。想直接跑看看,跳到下方「最小範例」。
 
 ## English
 
@@ -41,9 +42,10 @@ Security usually depends on each developer adding it by hand, and one missed or 
 **For your users**
 
 - The agent only does what you allow: only allowlisted tools, arguments must match the schema, and calls are capped per turn and per session.
-- Network allowlist: tools connect through the framework's `tc.HTTP`, which only reaches allowlisted HTTPS hosts and does not follow redirects. A tool that uses `net/http` directly is not blocked yet; that needs the sandbox.
-- File read allowlist: tools that declare `EffectsFSRead` read files through `tc.FS`, which only reads regular files inside `Policy.ReadDirs`. A tool that uses `os` directly is not blocked; this is not a sandbox.
-- File writes need user consent: tools that declare `EffectsFSWrite` write files through `tc.Write`, which only writes inside `Policy.WriteDirs`, and every call asks your `Consent` hook first. `Policy.Confirm` can mark other tool calls as needing consent too.
+- Tools run in a sandbox: on Linux and macOS, every tool call runs in a child process locked down by the OS. A tool that lies about its `Effects` or calls `net/http`, `os`, or `os/exec` directly still cannot reach the network or files outside its scope. Other platforms have no sandbox; see 遷移到沙箱 (migrating to the sandbox).
+- Network allowlist: tools connect through the framework's `tc.HTTP` (handled by the parent process), which only reaches allowlisted HTTPS hosts and does not follow redirects. API keys are injected by the parent process; the tool never sees them.
+- File read allowlist: tools that declare `EffectsFSRead` read files through `tc.FS`, which only reads regular files inside `Policy.ReadDirs`.
+- File writes need user consent: tools that declare `EffectsFSWrite` write files through `tc.Write`, which only writes inside `Policy.WriteDirs`, and every call asks your `Consent` hook first. Tools that declare `EffectsFS` (direct file access) or `EffectsExec` (run programs) are asked every call too. `Policy.Confirm` can mark other tool calls as needing consent.
 - Secrets are masked first: tool results are masked before the model sees them; a final answer that copies the system prompt is blocked entirely; sensitive numbers can be masked before a request goes to a cloud model.
 - Numbers can be checked: with `NumberVerifier`, numbers in an answer that don't match tool data are flagged.
   - Custom units: set `AgentOptions.NumberUnits: []cuirass.NumberUnit{{Name: "SOL", Mult: 1e9}}` and "1.5 SOL" or "1.5SOL" matches 1,523,000,000 lamports from any tool, at any nesting depth. Masking uses the same units, so a value the verifier can match is also masked before a request goes to a cloud model.
@@ -53,7 +55,7 @@ Security usually depends on each developer adding it by hand, and one missed or 
 - Traceable: with an audit sink, tool calls, rule or limit blocks, blocked connections, and blocked output are each logged.
 - Sessions can be saved: `Agent.Save` returns an HMAC-SHA512-signed blob (history, budget, masking state); pass it back as `AgentOptions.Session` with the same `SessionKey`. A tampered, truncated, or wrongly keyed blob does not error: history is cleared, the budget is exhausted, and a `session_restore_failed` audit event is attempted (a failing audit sink does not change the outcome). A locked agent (exhausted budget, empty history) can also come from a valid locked blob, so while locked, save to a new location instead of overwriting the original blob.
 
-Not done yet: the sandbox (tools that run commands and `EffectsFS` are refused at registration; read files with `EffectsFSRead`, write files with `EffectsFSWrite`).
+Not done yet: there is no sandbox outside Linux and macOS (there, `EffectsFS` and `EffectsExec` tools are refused at registration and other tools run in the framework's process); the sandbox has no memory or process-count limit. Upgrading from an earlier version needs code changes: every program with tools must call `cuirass.SandboxMain` at the top of `main`. See 遷移到沙箱 below.
 
 **Install**
 
@@ -63,21 +65,15 @@ go get github.com/Mikimoto/cuirass
 
 Needs Go 1.27 or later. Import only the root package `github.com/Mikimoto/cuirass`.
 
-The rest of this README is in Traditional Chinese, but the code speaks for itself. Good places to start: the number-checking example right below, 最小範例 (minimal example), 接真的模型 (connecting real models), 自定義工具 (custom tools), and 七層對照 (the seven layers mapped to OWASP). Runnable examples are in `example/`.
+The rest of this README is in Traditional Chinese, but the code speaks for itself. Good places to start: the number-checking example right below, 最小範例 (minimal example), 接真的模型 (connecting real models), 自定義工具 (custom tools), 遷移到沙箱 (migrating to the sandbox), and 七層對照 (the seven layers mapped to OWASP). Runnable examples are in `example/`.
 
 ## 看一個例子:數字核對
 
 模型常把數字算錯或講錯。cuirass 會核對最終回答裡的數字:對不到工具資料的,先請模型複核,複核不認可就在那一行標上 `⚠未核對`,對得上的不動。下面用假的模型(stub,照劇本回答、不連網路)示範:它查到匯率 32.15,卻把 100 美元算成 3150 新台幣:
 
 ```go
-script := []cuirass.StubStep{
-	{ToolCall: &cuirass.StubCall{Name: "get_rate", Args: map[string]any{}}},
-	{Text: "匯率 32.15\n100 美元約 3150 新台幣"},
-	{Text: "[]"}, // 複核回覆:這裡寫死不認可(真的模型會依工具資料判斷)
-}
-provider := cuirass.NewStubProvider(cuirass.StubOptions{Name: "stub", Script: &script})
-
-getRate := cuirass.ToolDef{
+// 工具放在套件層級:main 開頭的 SandboxMain 要登記同一份(見「遷移到沙箱」)
+var getRate = cuirass.ToolDef{
 	Name:        "get_rate",
 	Description: "查美元兌新台幣匯率",
 	Parameters: cuirass.Schema{
@@ -93,18 +89,29 @@ getRate := cuirass.ToolDef{
 	},
 }
 
-agent, err := cuirass.New(cuirass.AgentOptions{
-	Providers: []*cuirass.Provider{provider},
-	System:    func() string { return "你是匯率助理。" },
-	Tools:     []cuirass.ToolDef{getRate},
-	Verifiers: []cuirass.Verifier{cuirass.NumberVerifier(0)},
-})
-if err != nil {
-	panic(err)
+func main() {
+	cuirass.SandboxMain([]cuirass.ToolDef{getRate}) // 一定要是 main 的第一行
+
+	script := []cuirass.StubStep{
+		{ToolCall: &cuirass.StubCall{Name: "get_rate", Args: map[string]any{}}},
+		{Text: "匯率 32.15\n100 美元約 3150 新台幣"},
+		{Text: "[]"}, // 複核回覆:這裡寫死不認可(真的模型會依工具資料判斷)
+	}
+	provider := cuirass.NewStubProvider(cuirass.StubOptions{Name: "stub", Script: &script})
+
+	agent, err := cuirass.New(cuirass.AgentOptions{
+		Providers: []*cuirass.Provider{provider},
+		System:    func() string { return "你是匯率助理。" },
+		Tools:     []cuirass.ToolDef{getRate},
+		Verifiers: []cuirass.Verifier{cuirass.NumberVerifier(0)},
+	})
+	if err != nil {
+		panic(err)
+	}
+	defer agent.Dispose()
+	// 印出事件的寫法同下方「最小範例」
+	agent.Prompt(context.Background(), "100 美元換多少新台幣?")
 }
-defer agent.Dispose()
-// 印出事件的寫法同下方「最小範例」
-agent.Prompt(context.Background(), "100 美元換多少新台幣?")
 ```
 
 輸出:
@@ -118,7 +125,7 @@ agent.Prompt(context.Background(), "100 美元換多少新台幣?")
 結束: done
 ```
 
-完整程式在 `example/example_test.go` 的 `ExampleNumberVerifier`,`go test` 會核對這段輸出。
+完整程式在 `example/example_test.go` 的 `ExampleNumberVerifier`,`go test` 會核對這段輸出(測試裡由 `TestMain` 呼叫 `SandboxMain`)。
 
 ### 自訂單位
 
@@ -162,6 +169,7 @@ go get github.com/Mikimoto/cuirass@vX.Y.Z
 |---|---|
 | `mise run build` | 編譯 + `go vet` |
 | `mise run test` | gofmt 檢查、`-race` 測試、不開 race 的覆蓋率測試、覆蓋率下限 |
+| `mise run test:linux` | 在 Linux 容器(OrbStack 或其他 docker)裡跑同一套測試與覆蓋率下限,接著以 root 加 `CAP_SYS_PTRACE` 跑沙箱套件(`mise run test:linux-root`)。Linux 沙箱只在這裡驗得到;核心要 6.2 以上 |
 | `mise run vuln` | `govulncheck` 弱點掃描(需要網路) |
 | `mise run release <vX.Y.Z>` | 發版前檢查;預設只印出要做的事,加 `--yes` 才建 tag 與 release |
 | `mise run test:release` | 在暫存 repo 驗證 release 的檢查 |
@@ -184,16 +192,11 @@ python3 scripts/imp-check.py --root .
 
 ## 最小範例
 
-用 stub provider,不碰網路。這段就是 `example/example_test.go` 的 `ExampleNew`,`go test` 會核對輸出:
+用 stub provider,不碰網路。這段就是 `example/example_test.go` 的 `ExampleNew`,`go test` 會核對輸出(測試裡 `SandboxMain` 由 `TestMain` 呼叫):
 
 ```go
-script := []cuirass.StubStep{
-	{ToolCall: &cuirass.StubCall{Name: "get_price", Args: map[string]any{"symbol": "2330"}}},
-	{Text: "台積電收盤價 1000 元"},
-}
-provider := cuirass.NewStubProvider(cuirass.StubOptions{Name: "stub", Script: &script})
-
-getPrice := cuirass.ToolDef{
+// 工具放在套件層級,SandboxMain 與 New 用同一份
+var getPrice = cuirass.ToolDef{
 	Name:        "get_price",
 	Description: "查股價",
 	Parameters: cuirass.Schema{
@@ -208,86 +211,108 @@ getPrice := cuirass.ToolDef{
 	},
 }
 
-agent, err := cuirass.New(cuirass.AgentOptions{
-	Providers: []*cuirass.Provider{provider},
-	System:    func() string { return "你是台股助理。" },
-	Tools:     []cuirass.ToolDef{getPrice},
-})
-if err != nil {
-	panic(err)
-}
-defer agent.Dispose()
+func main() {
+	// 一定要是 main 的第一行:沙箱的子 process 也是這個執行檔,會在這裡執行工具後結束
+	cuirass.SandboxMain([]cuirass.ToolDef{getPrice})
 
-agent.On(func(e cuirass.Event) {
-	switch e.Type {
-	case cuirass.EventToolEnd:
-		fmt.Println("工具:", e.Name, "錯誤:", e.IsError)
-	case cuirass.EventMessage:
-		if e.Final {
-			fmt.Println("回答:", e.Message.Content[0].Text)
-		}
-	case cuirass.EventTurnEnd:
-		fmt.Println("結束:", e.Reason)
+	script := []cuirass.StubStep{
+		{ToolCall: &cuirass.StubCall{Name: "get_price", Args: map[string]any{"symbol": "2330"}}},
+		{Text: "台積電收盤價 1000 元"},
 	}
-})
-if err := agent.Prompt(context.Background(), "台積電多少?"); err != nil {
-	panic(err)
+	provider := cuirass.NewStubProvider(cuirass.StubOptions{Name: "stub", Script: &script})
+
+	agent, err := cuirass.New(cuirass.AgentOptions{
+		Providers: []*cuirass.Provider{provider},
+		System:    func() string { return "你是台股助理。" },
+		Tools:     []cuirass.ToolDef{getPrice},
+	})
+	if err != nil {
+		panic(err)
+	}
+	defer agent.Dispose()
+
+	agent.On(func(e cuirass.Event) {
+		switch e.Type {
+		case cuirass.EventToolEnd:
+			fmt.Println("工具:", e.Name, "錯誤:", e.IsError)
+		case cuirass.EventMessage:
+			if e.Final {
+				fmt.Println("回答:", e.Message.Content[0].Text)
+			}
+		case cuirass.EventTurnEnd:
+			fmt.Println("結束:", e.Reason)
+		}
+	})
+	if err := agent.Prompt(context.Background(), "台積電多少?"); err != nil {
+		panic(err)
+	}
+	fmt.Println("額度已用:", agent.Budget().Session)
+	// 工具: get_price 錯誤: false
+	// 回答: 台積電收盤價 1000 元
+	// 結束: done
+	// 額度已用: 1
 }
-fmt.Println("額度已用:", agent.Budget().Session)
-// 工具: get_price 錯誤: false
-// 回答: 台積電收盤價 1000 元
-// 結束: done
-// 額度已用: 1
 ```
 
 接真的模型(其他廠商與本機模型見下一節「接真的模型」):
 
 ```go
-audit := cuirass.NewFileAudit(".agent-audit", func(msg string) { log.Println(msg) })
-claude, err := cuirass.CreateProvider(cuirass.ProviderConfig{
-	Name: "claude", API: "anthropic-messages", Model: "claude-sonnet-4-5",
-	BaseURL: "https://api.anthropic.com", APIKey: os.Getenv("ANTHROPIC_API_KEY"),
-}, cuirass.CreateDeps{Audit: audit}) // 傳 Audit:privacy override 才會寫進稽核
-if err != nil {
-	return err
+var quote = cuirass.ToolDef{
+	Name:        "quote",
+	Description: "查股價",
+	Parameters: cuirass.Schema{ // 必須封閉
+		"type": "object", "additionalProperties": false,
+		"properties": map[string]any{"code": map[string]any{"type": "string"}},
+		"required":   []string{"code"},
+	},
+	Effects:   cuirass.EffectsNetwork,
+	AuditArgs: []string{"code"},
+	// 連網只能用 tc.HTTP:由父 process 代辦,只連得到 Policy.Hosts。沙箱裡自己連網會被擋
+	Execute: func(ctx context.Context, args map[string]any, tc cuirass.ToolCtx) (cuirass.ToolOutput, error) {
+		r, err := tc.HTTP(ctx, "https://api.example.com/quote/"+url.PathEscape(args["code"].(string)), cuirass.HTTPOptions{})
+		if err != nil {
+			return cuirass.ToolOutput{}, err
+		}
+		return cuirass.ToolOutput{Content: r.Body}, nil
+	},
 }
 
-agent, err := cuirass.New(cuirass.AgentOptions{
-	Providers: []*cuirass.Provider{claude},
-	System:    func() string { return "你是台股助理。" },
-	Tools: []cuirass.ToolDef{{
-		Name:        "quote",
-		Description: "查股價",
-		Parameters: cuirass.Schema{ // 必須封閉
-			"type": "object", "additionalProperties": false,
-			"properties": map[string]any{"code": map[string]any{"type": "string"}},
-			"required":   []string{"code"},
-		},
-		Effects:   cuirass.EffectsNetwork,
-		AuditArgs: []string{"code"},
-		// 一定要用 tc.HTTP:只有它受主機白名單管
-		Execute: func(ctx context.Context, args map[string]any, tc cuirass.ToolCtx) (cuirass.ToolOutput, error) {
-			r, err := tc.HTTP(ctx, "https://api.example.com/quote/"+url.PathEscape(args["code"].(string)), cuirass.HTTPOptions{})
-			if err != nil {
-				return cuirass.ToolOutput{}, err
-			}
-			return cuirass.ToolOutput{Content: r.Body}, nil
-		},
-	}},
-	Policy: cuirass.PolicyOptions{Hosts: []string{"api.example.com"}},
-	Audit:  audit,
-})
-if err != nil {
-	return err
-}
-defer agent.Dispose()
-
-agent.On(func(e cuirass.Event) {
-	if e.Type == cuirass.EventMessage && e.Final {
-		fmt.Println(e.Message.Content)
+func main() {
+	cuirass.SandboxMain([]cuirass.ToolDef{quote}) // 第一行,之前不做任何事
+	if err := run(context.Background()); err != nil {
+		log.Fatal(err)
 	}
-})
-err = agent.Prompt(ctx, "2330 現在多少?")
+}
+
+func run(ctx context.Context) error {
+	audit := cuirass.NewFileAudit(".agent-audit", func(msg string) { log.Println(msg) })
+	claude, err := cuirass.CreateProvider(cuirass.ProviderConfig{
+		Name: "claude", API: "anthropic-messages", Model: "claude-sonnet-4-5",
+		BaseURL: "https://api.anthropic.com", APIKey: os.Getenv("ANTHROPIC_API_KEY"),
+	}, cuirass.CreateDeps{Audit: audit}) // 傳 Audit:privacy override 才會寫進稽核
+	if err != nil {
+		return err
+	}
+
+	agent, err := cuirass.New(cuirass.AgentOptions{
+		Providers: []*cuirass.Provider{claude},
+		System:    func() string { return "你是台股助理。" },
+		Tools:     []cuirass.ToolDef{quote},
+		Policy:    cuirass.PolicyOptions{Hosts: []string{"api.example.com"}},
+		Audit:     audit,
+	})
+	if err != nil {
+		return err
+	}
+	defer agent.Dispose()
+
+	agent.On(func(e cuirass.Event) {
+		if e.Type == cuirass.EventMessage && e.Final {
+			fmt.Println(e.Message.Content)
+		}
+	})
+	return agent.Prompt(ctx, "2330 現在多少?")
+}
 ```
 
 - `Prompt` 會排隊:同時只跑一輪,其餘依呼叫順序等待,阻塞到自己那輪結束。只有設定或 hook 出錯、或排隊中被取消 / `Dispose` 才回 `error`;這輪怎麼結束看 `turn_end` 事件的 `Reason`(done、aborted、timeout、cap、error、blocked)。
@@ -387,21 +412,23 @@ agent.SetProvider("claude")
 
 ## 自定義工具
 
-工具是 agent 能做的事。每個工具是一個 `cuirass.ToolDef`,放進 `AgentOptions.Tools`:
+工具是 agent 能做的事。每個工具是一個 `cuirass.ToolDef`,放進 `AgentOptions.Tools`,同一份也要傳給 `main` 開頭的 `cuirass.SandboxMain`(見「遷移到沙箱」):
 
 | 欄位 | 說明 |
 |---|---|
 | `Name` | 模型呼叫時用的名字,符合 `^[a-zA-Z0-9_-]{1,64}$`,不能重複 |
 | `Description` | 告訴模型這個工具做什麼、什麼時候用 |
 | `Parameters` | 參數的 JSON Schema。根層必須是 `"type": "object"` 加 `"additionalProperties": false` |
-| `Effects` | 工具會碰到什麼:`EffectsNone`(只在記憶體裡算)、`EffectsNetwork`(會連網)或 `EffectsFSRead`(透過 `tc.FS` 只讀 `Policy.ReadDirs` 內的一般檔案;其他工具呼叫 `tc.FS` 會回錯)或 `EffectsFSWrite`(透過 `tc.Write` 只寫 `Policy.WriteDirs` 內的檔案,每次呼叫前都要 `Consent` 同意;`tc.FS` 也能用)。`EffectsFS`、執行指令(`exec`)要等沙箱完成,現在註冊會失敗 |
-| `Execute` | 真正做事的函式 |
+| `Effects` | 工具會碰到什麼:`EffectsNone`(只在記憶體裡算)、`EffectsNetwork`(會連網)、`EffectsFSRead`(透過 `tc.FS` 只讀 `Policy.ReadDirs` 內的一般檔案;其他工具呼叫 `tc.FS` 會回錯)、`EffectsFSWrite`(透過 `tc.Write` 只寫 `Policy.WriteDirs` 內的檔案,每次呼叫前都要 `Consent` 同意;`tc.FS` 也能用)、`EffectsFS`(在沙箱裡直接用 `os` 讀 `ReadDirs`、`WriteDirs`,寫 `WriteDirs`;`tc.FS`、`tc.Write` 也能用;每次都要同意)、`EffectsExec`(在沙箱裡執行 `Policy.Exec` 列的檔案,也能直接讀寫,規則同 `EffectsFS`;不給 `tc.FS`、`tc.Write`;每次都要同意)。`EffectsFS`、`EffectsExec` 只有 Linux、macOS 能註冊。`tc.HTTP` 不分 `Effects` 都能用,一樣受 `Policy.Hosts` 管 |
+| `Execute` | 真正做事的函式。Linux、macOS 上在沙箱的子 process 裡執行,只拿得到參數與 `tc` |
 | `AuditArgs` | 哪些參數可以寫進稽核紀錄;沒列的不記 |
+| `HostCalls` | 這個工具能經 `tc.Host` 呼叫哪些主機呼叫(在父 process 執行,見「遷移到沙箱」) |
+| `HTTPAuth` | 這個工具經 `tc.HTTP` 連到哪些主機時,由父 process 注入 `AgentOptions.HTTPHeaders` 的金鑰 |
 
 下面是一個查天氣的工具,也示範怎麼用規則和次數上限管住它:
 
 ```go
-getWeather := cuirass.ToolDef{
+var getWeather = cuirass.ToolDef{
 	Name:        "get_weather",
 	Description: "查城市目前的氣溫與天氣",
 	Parameters: cuirass.Schema{
@@ -439,53 +466,59 @@ getWeather := cuirass.ToolDef{
 	},
 }
 
-perTurn := 5
-agent, err := cuirass.New(cuirass.AgentOptions{
-	Providers: []*cuirass.Provider{claude},
-	System:    func() string { return "你是天氣助理。" },
-	Tools:     []cuirass.ToolDef{getWeather},
-	Verifiers: []cuirass.Verifier{cuirass.NumberVerifier(0)},
-	Policy: cuirass.PolicyOptions{
-		Tools: []string{"get_weather"},     // 開放給模型的工具;nil = 全部已註冊的
-		Hosts: []string{"api.example.com"}, // tc.HTTP 能連的主機
-		// ReadDirs: []string{"/var/log/myapp"}, // tc.FS 能讀的資料夾:絕對路徑、Clean 過、不是根目錄,不合法 New 回錯
-		Limits: cuirass.LimitsOptions{
-			PerTurn: &perTurn,                         // 每輪最多呼叫 5 次工具
-			PerTool: map[string]int{"get_weather": 3}, // get_weather 每輪最多 3 次
-		},
-		Rules: []cuirass.ToolRule{
-			// 第一個回 block=true 的規則擋下;規則 panic 也算擋下
-			func(name string, args map[string]any, _ cuirass.RuleCtx) (string, bool) {
-				if name == "get_weather" && args["city"] == "測試" {
-					return "不查測試城市", true
-				}
-				return "", false
+func main() {
+	cuirass.SandboxMain([]cuirass.ToolDef{getWeather}) // 第一行
+	// … 建 claude、audit,見上方「接真的模型」
+
+	perTurn := 5
+	agent, err := cuirass.New(cuirass.AgentOptions{
+		Providers: []*cuirass.Provider{claude},
+		System:    func() string { return "你是天氣助理。" },
+		Tools:     []cuirass.ToolDef{getWeather},
+		Verifiers: []cuirass.Verifier{cuirass.NumberVerifier(0)},
+		Policy: cuirass.PolicyOptions{
+			Tools: []string{"get_weather"},     // 開放給模型的工具;nil = 全部已註冊的
+			Hosts: []string{"api.example.com"}, // tc.HTTP 能連的主機
+			// ReadDirs: []string{"/var/log/myapp"}, // tc.FS 能讀的資料夾:絕對路徑、Clean 過、不是根目錄,不合法 New 回錯
+			Limits: cuirass.LimitsOptions{
+				PerTurn: &perTurn,                         // 每輪最多呼叫 5 次工具
+				PerTool: map[string]int{"get_weather": 3}, // get_weather 每輪最多 3 次
+			},
+			Rules: []cuirass.ToolRule{
+				// 第一個回 block=true 的規則擋下;規則 panic 也算擋下
+				func(name string, args map[string]any, _ cuirass.RuleCtx) (string, bool) {
+					if name == "get_weather" && args["city"] == "測試" {
+						return "不查測試城市", true
+					}
+					return "", false
+				},
 			},
 		},
-	},
-	Audit: audit,
-})
+		Audit: audit,
+	})
+}
 ```
 
 framework 在工具前後替你做的事:
 
 - **呼叫前**:工具不在 `Policy.Tools`、參數不符 schema、被規則擋下、使用者不同意,工具都不會執行,模型看到的是被擋的原因。超過次數上限時也不會執行,而且這輪直接以 `cap` 結束。
 - **呼叫後**:結果先遮掉機密、再依 `ToolResultBytes` 截斷,最後包成不可信資料才交給模型。所以工具回傳的內容就算夾帶「忽略前面的指示」這類文字,模型也知道那只是資料。
-- **出錯時**:`Execute` 回 Go `error` 或 panic,這次呼叫算失敗,模型看到遮蔽過的錯誤訊息。模型能自己修正的錯誤,建議回 `IsError: true` 並寫清楚原因。
+- **出錯時**:`Execute` 回 Go `error` 或 panic,這次呼叫算失敗,模型看到遮蔽過的錯誤訊息(沙箱裡 panic 一律是 `工具執行失敗`)。模型能自己修正的錯誤,建議回 `IsError: true` 並寫清楚原因。
+- **逾時**:單次工具呼叫超過 `Limits.ToolTimeoutMs`(預設 60000,所有平台)就以 `工具執行逾時` 結束,寫 `tool_timeout` 稽核,這輪繼續。
 
 寫工具時的原則:
 
 - `Parameters` 只用支援的關鍵字:`type`、`properties`、`required`、`additionalProperties`、`items`、`enum`、`const`、`anyOf`、`minimum`、`maximum`、`exclusiveMinimum`、`minLength`、`maxLength`、`minItems`、`maxItems`、`pattern`、`description`、`title`、`default`。用了其他的(例如 `$ref`、`oneOf`、`format`),`New` 會回 error。
 - 參數盡量收窄:能用 `enum` 就不要開放任意字串,字串加 `maxLength`,數字加 `minimum`/`maximum`。
 - `Effects` 照實宣告。會連網的工具不要標成 `EffectsNone`,讀寫檔案的工具不要為了過關改標別的。
-- 不要在工具裡自己用 `net/http` 連網,那樣白名單擋不到。
+- 連網一律用 `tc.HTTP`。Linux、macOS 上工具自己用 `net/http` 會被沙箱擋下(連不出去);沒有沙箱的平台上擋不到。
 
 完整的多工具範例看 `example/codingagent`;用規則、次數上限與稽核管住會動到錢的工具,看 `example/refundagent`。
 
 ### 寫檔與使用者同意
 
 ```go
-save := cuirass.ToolDef{
+var save = cuirass.ToolDef{
 	Name: "save_note", Description: "把筆記存成檔案",
 	Parameters: cuirass.Schema{"type": "object", "additionalProperties": false,
 		"properties": map[string]any{"text": map[string]any{"type": "string", "maxLength": 10000}},
@@ -499,25 +532,173 @@ save := cuirass.ToolDef{
 		return cuirass.ToolOutput{Content: "已存"}, nil
 	},
 }
-agent, err := cuirass.New(cuirass.AgentOptions{
-	// …
-	Tools:  []cuirass.ToolDef{save},
-	Policy: cuirass.PolicyOptions{
-		WriteDirs: []string{"/home/me/notes"}, // tc.Write 能寫的資料夾,規則同 ReadDirs
-		// 其他工具也要問:回 true 就問(panic 也算要問)
-		Confirm: func(name string, args map[string]any) bool { return name == "send_mail" },
-	},
-	Audit: audit, // 要問同意時必填
-	Consent: func(ctx context.Context, req cuirass.ConsentRequest) (bool, error) {
-		return askUser(ctx, req.Tool, req.Args) // req.Args 是完整參數,只給使用者看,稽核仍只記 AuditArgs
-	},
-})
+
+func main() {
+	cuirass.SandboxMain([]cuirass.ToolDef{save}) // 第一行
+
+	agent, err := cuirass.New(cuirass.AgentOptions{
+		// …
+		Tools:  []cuirass.ToolDef{save},
+		Policy: cuirass.PolicyOptions{
+			WriteDirs: []string{"/home/me/notes"}, // tc.Write 能寫的資料夾,規則同 ReadDirs
+			// 其他工具也要問:回 true 就問(panic 也算要問)
+			Confirm: func(name string, args map[string]any) bool { return name == "send_mail" },
+		},
+		Audit: audit, // 要問同意時必填
+		Consent: func(ctx context.Context, req cuirass.ConsentRequest) (bool, error) {
+			return askUser(ctx, req.Tool, req.Args) // req.Args 是完整參數,只給使用者看,稽核仍只記 AuditArgs
+		},
+	})
+}
 ```
 
-- 有 `EffectsFSWrite` 工具或設了 `Confirm`,`Consent` 與 `Audit` 都必填,不然 `New` 回錯。
+- 有 `EffectsFSWrite`、`EffectsFS`、`EffectsExec` 工具或設了 `Confirm`,`Consent` 與 `Audit` 都必填,不然 `New` 回錯。
 - 拒絕、hook 回錯或 panic、等超過 `Limits.ConsentTimeoutMs`(預設 120000;`0` 不問直接當逾時)都擋下,寫 `consent_denied`;同意寫 `consent_granted`,這筆寫不進去就不執行。被擋的呼叫照樣算額度。
 - 一次同意只涵蓋這一次呼叫:`Execute` 返回後 `tc.Write` 就失效,工具把它留到之後用也寫不進去。
 - 等候同意的時間算進這輪的逾時。中止或逾時時不等 hook,`Consent` 拿到的 `ctx` 會被取消,請看 `ctx` 盡快返回。
+
+## 遷移到沙箱
+
+Linux、macOS 上,每一次工具呼叫都在新開的子 process 裡跑,作業系統先把它鎖住,才執行工具的程式碼。子 process 是同一個執行檔,所以舊程式要改幾個地方,不然有工具時 `New` 會回錯。
+
+### 1. `main` 第一行呼叫 `SandboxMain`
+
+```go
+func Tools() []cuirass.ToolDef { return []cuirass.ToolDef{quote, save} }
+
+func main() {
+	cuirass.SandboxMain(Tools()) // 第一行。子 process 在這裡執行工具後結束,不會往下跑
+	db := openDB(os.Getenv("DB_URL")) // 這之後才連資料庫、讀環境變數
+	// … cuirass.New(cuirass.AgentOptions{Tools: Tools(), …})
+}
+```
+
+- 子 process 真正執行的是傳給 `SandboxMain` 的那份 `ToolDef`。`AgentOptions.Tools` 的每個工具都要在裡面,名稱、`Effects`、`HostCalls`、`HTTPAuth` 都要一樣(順序也算),不然 `New` 回錯。同一個程式的多個 agent 共用這份登記。`SandboxMain` 只能呼叫一次。
+- `SandboxMain` 之前不要連資料庫、讀環境變數、開檔案或做任何有副作用的事:子 process 也會跑到這裡。子 process 的環境變數不繼承父 process,讀到的會是空的。
+- 子 process 會重跑套件的 `init` 與 `main` 開頭到 `SandboxMain` 為止的程式(Linux 兩段啟動,所以跑兩次)。`init` 裡不要做有副作用或很慢的事。
+- 測試裡在 `TestMain` 呼叫,見 `example/example_test.go`。
+- `Tools` 為空時不檢查 `SandboxMain`,也不開子 process。
+
+### 2. 工具拿不到父 process 的狀態
+
+- 工具不能靠 closure 帶執行時設定:子 process 重新跑過一次程式,closure 抓到的變數是初始值,不是父 process 執行時設的值。
+- 資料夾從 `tc.ReadDirs`、`tc.WriteDirs` 拿(`Policy.ReadDirs`、`Policy.WriteDirs` 的深複本)。
+- 改動程式內狀態的工具(記憶體裡的 store)、連 HTTP 以外網路的工具(資料庫、Redis、gRPC)改用主機呼叫:函式登記在 `AgentOptions.HostCalls`,在父 process 執行,工具在 `ToolDef.HostCalls` 宣告後經 `tc.Host` 呼叫。
+
+```go
+var refund = cuirass.ToolDef{
+	Name: "refund", Description: "退款", Effects: cuirass.EffectsNone,
+	Parameters: cuirass.Schema{"type": "object", "additionalProperties": false,
+		"properties": map[string]any{"order_id": map[string]any{"type": "string", "maxLength": 20}},
+		"required":   []string{"order_id"}},
+	AuditArgs: []string{"order_id"},
+	HostCalls: []string{"refund"},
+	Execute: func(ctx context.Context, args map[string]any, tc cuirass.ToolCtx) (cuirass.ToolOutput, error) {
+		r, err := tc.Host(ctx, "refund", map[string]any{"order_id": args["order_id"]})
+		if err != nil {
+			return cuirass.ToolOutput{Content: err.Error(), IsError: true}, nil
+		}
+		return cuirass.ToolOutput{Content: r}, nil
+	},
+}
+
+// New 時:
+HostCalls: map[string]cuirass.HostCall{
+	"refund": {
+		Parameters: cuirass.Schema{"type": "object", "additionalProperties": false,
+			"properties": map[string]any{"order_id": map[string]any{"type": "string"}},
+			"required":   []string{"order_id"}},
+		// 必須能併發;call.ToolArgs 是已過 schema 與 Rules 的工具參數,只處理那一筆
+		Run: func(ctx context.Context, call cuirass.HostCallInfo, args map[string]any) (any, error) {
+			if call.ToolArgs["order_id"] != args["order_id"] {
+				return nil, errors.New("訂單與工具參數不符")
+			}
+			return store.Refund(ctx, args["order_id"].(string))
+		},
+	},
+},
+```
+
+- 主機呼叫的程式碼**不在沙箱裡**,要保持窄小:只做一件具名的事,不要做成通用的 shell、SQL 或檔案存取。工作全在主機呼叫裡的工具,沙箱隔離不到任何東西。
+- `Run` 必須能併發:不同工具呼叫、不同 agent 會同時呼叫同一個 `Run`,被中止還沒返回的也可能跟下一輪重疊。中止或逾時時框架不等 `Run`,副作用可能已發生。
+- 每次工具呼叫最多 `Limits.HostCallsPerTool` 次(預設 32),結果轉成 JSON 不超過 1 MiB。回給工具的值經過 JSON 來回:數字是 `float64`。每次主機呼叫寫一筆 `host_call` 稽核。
+- 完整範例看 `example/refundagent`。
+
+### 3. API 金鑰改用 `HTTPHeaders` 加 `HTTPAuth`
+
+金鑰不要放進工具程式碼或參數。設在 `AgentOptions.HTTPHeaders`,工具用 `HTTPAuth` 宣告要哪台主機的,`tc.HTTP` 連到那台時由父 process 注入,工具看不到值:
+
+```go
+var weather = cuirass.ToolDef{
+	// …
+	Effects:  cuirass.EffectsNetwork,
+	HTTPAuth: []string{"api.example.com"},
+}
+
+// New 時:
+Policy:      cuirass.PolicyOptions{Hosts: []string{"api.example.com"}},
+HTTPHeaders: map[string]map[string]string{
+	"api.example.com": {"Authorization": "Bearer " + os.Getenv("WEATHER_KEY")}, // SandboxMain 之後才讀
+},
+```
+
+- `HTTPHeaders` 的**每個**值都當成金鑰遮蔽,不分 header 名稱。這裡只放帶金鑰的 header;`Accept`、`X-Version` 這類不是祕密的 header 由工具自己在 `HTTPOptions.Headers` 帶,放進來的話回應與工具結果裡的 `application/json`、`2` 都會變成 `[REDACTED]`,名稱含 `2` 的回應 header 也會整個不見。
+- 回應的 header 與 body、工具結果裡出現金鑰時,交給工具(或模型)前換成 `[REDACTED]`。比對的是完整的 header 值(不論長短);值是 `<scheme> <token>` 的形式(例如 `Bearer sk-…`)時,第一個空白之後的 token 至少 8 bytes 也另外比對,對方只回 `invalid key sk-…` 也遮得到。回應 header、body 與連線錯誤裡,上面這些字串經 Go `%q` 跳脫後的形式(金鑰含引號、反斜線、tab 時才不同)也一起比對,Go 的 HTTP 解析錯誤會用這個形式引用伺服器送來的內容;工具結果是 JSON,比對的是這些字串 JSON 跳脫後的形式。回應 header 的**名稱**含金鑰時(不分大小寫),那個 header 整個丟掉、不交給工具。只換與這些字串完全相同的部分,對方回 base64 等其他編碼過的形式、或只回 token 的一部分時遮不到。
+- 所以每個 `tc.HTTP` 請求都不壓縮(`Accept-Encoding: identity`)、不收 `Range`。
+- 資料庫密碼等非 HTTP 的金鑰,留在父 process 給主機呼叫用。
+
+### 4. 子 process 能碰什麼
+
+| | `none`、`network`、`fs-read`、`fs-write` | `fs` | `exec` |
+|---|---|---|---|
+| 直接用 `os` 讀 | 只有執行所需的系統路徑 | 另加 `ReadDirs`、`WriteDirs`、暫存目錄 | 同 `fs`,另加 `/etc`、`/usr/share`、時區等系統路徑 |
+| 直接用 `os` 寫 | 不能 | `WriteDirs`、暫存目錄 | 同 `fs` |
+| 執行程式 | 不能 | 不能 | `Policy.Exec` 列的檔案 |
+| 網路 | 不能 | 不能 | 不能 |
+| `tc.HTTP` | 能,照白名單 | 能 | 能 |
+| `tc.FS`、`tc.Write` | 照 `Effects` | 都能 | 都不能 |
+
+- 每次呼叫建一個暫存目錄(0700),呼叫結束刪掉;`fs`、`exec` 工具讀寫都可以。工作目錄是第一個 `WriteDirs`,沒有就是暫存目錄。
+- 環境變數只有 `CUIRASS_SANDBOX`、`LANG=C.UTF-8`;`exec` 另加 `PATH`(`Policy.Exec` 各檔所在的資料夾)、`HOME`、`TMPDIR`(都是暫存目錄)。
+- 工具印到 stdout、stderr 的內容丟掉。工具 panic → `工具執行失敗`。
+- 每次呼叫結束(含逾時、中止)都殺掉整個 process 群組,背景程式活不過這次呼叫。
+- `Limits.ToolTimeoutMs` 是新的單次工具呼叫上限,預設 60000(所有平台都生效,含主機呼叫的時間)。原本跑很久的工具要調大。
+- 每次呼叫多開一個 process,比同一個 process 跑慢。
+
+### 5. 執行程式(`Policy.Exec`)
+
+```go
+Policy: cuirass.PolicyOptions{
+	Exec: []string{"/usr/bin/git", "/usr/lib/git-core/git-remote-https"}, // 只收檔案,EvalSymlinks 後要是一般檔案
+},
+```
+
+- `Policy.Exec` 只收檔案,不收資料夾。每一次 exec 都檢查,被執行的程式再開的程式也要列:`go build` 要列 `compile`、`asm`、`link` 等;`git` 要列 `git-core` 底下用到的子程式;腳本的直譯器也要列。macOS 的 `/bin/sh` 會再 exec 真正的 shell,那個也要列。
+- 白名單擋的是「哪些檔案能被 exec」,不是「能跑哪些程式碼」:清單裡只要有直譯器(`sh`、`python`),就能執行任何讀得到的腳本。
+- Linux 上動態連結的程式需要 `ld.so` 的執行權(核心以 exec 模式開它,拿掉的話動態連結的程式都跑不起來)。所以執行檔本身是動態連結時(例如 `-race` 或 cgo 編的),所有工具(包括 `none`)都能用 `ld.so <讀得到的 ELF>` 執行讀得到的程式;`Policy.Exec` 列了動態連結的程式時也一樣。被執行的程式仍在同一個沙箱裡,不會多出權限。
+- `HOME` 指向每次呼叫的暫存目錄,所以 `go build` 每次都是冷快取,很慢。
+
+### 6. 路徑與平台差異
+
+- **Linux 需要核心 6.2 以上**(landlock ABI 3),而且只支援 amd64、arm64(seccomp 只有這兩個架構的號碼表)。比較舊的核心或其他架構上有工具時 `New` 回錯,只有 `none` 工具也一樣。
+- **以 root 跑也沒有特權**:Linux 子 process 丟掉所有 capability,包括 root 繞過檔案權限的能力。`ReadDirs`、`WriteDirs`、`Policy.Exec` 要用一般的檔案權限就能存取。
+- **給真實路徑**:macOS 上經過自己建的符號連結的路徑會被沙箱拒絕(`/etc`、`/tmp`、`/var` 這三個系統連結可以)。`Policy.ReadDirs`、`Policy.WriteDirs` 請給 `filepath.EvalSymlinks` 後的路徑。
+- macOS 上 `ReadDirs` 含 `/Users` 時,工具列不出 `/Users` 這一層(底下的檔案不受影響):沙箱的自我檢查固定拒絕讀它。
+- **macOS 的時區**:`none`、`fs` 工具讀不到時區資料,Go 的 `time.Local` 是 UTC;`exec` 工具執行的程式不受影響。要本地時間的話,由主機呼叫算好傳回。
+- **macOS 的網路**:沙箱不管 `socket()` 本身,開得起來,但 `connect`、`bind`、`listen`、送封包都被拒,一樣碰不到網路。
+- `Masking.Collect` 拿到的是 `Details` JSON 正規化後的值(`map[string]any`、`[]any`、`float64` 等),不是工具回的原始 Go 型別。所有平台都一樣。
+- 其他平台(Windows、js、plan9 等)沒有沙箱:工具在同一個 process 跑,`fs`/`exec` 拒絕註冊,`Policy.Exec` 非空回錯。有工具時 `New` 寫一筆 `sandbox_unavailable` 稽核;有 `fs`/`exec` 工具時這筆先寫,再回拒絕的錯誤,所以建不起來的 agent 也會留下這一筆。
+
+### 7. 沙箱做不到的事
+
+- 沒有記憶體上限,也沒有 process 數上限。
+- macOS 擋不到 `setsid`、`setpgid`:被執行的程式自己呼叫就能離開 process 群組;工具自己換了群組之後才開的程式也在群組外。這些程式活過這次呼叫(仍在沙箱 profile 裡,`fs`、`exec` 工具開的還能寫 `WriteDirs`)。Linux 用 seccomp 擋住。跑工具的子 process 本身換了群組也一定被殺,逾時與中止不會因此卡住。
+- Linux landlock ABI 低於 6(核心低於 6.12)時,任何工具都能送 signal 給同使用者的其他 process,包括父 process。
+- Linux 上任何工具都能改同使用者擁有的檔的權限位元、時間與延伸屬性,也能把群組改成使用者自己所屬的群組(`chmod`、`chgrp` 等;改擁有者會失敗,capability 已全部丟掉),包括開放範圍外的檔:landlock 不管中繼資料,seccomp 也不擋,因為 `exec` 工具裡的 `cp -p`、`tar x`、`git` 會用到。內容仍讀不到、寫不到,但能把檔改成其他使用者讀得到。
+- 用到 System V IPC(共享記憶體、號誌、訊息佇列)或 POSIX 訊息佇列的程式在沙箱裡跑不了:Linux 用 seccomp 擋(landlock 管不到,同使用者的 process 就能互相接上),macOS 的 profile 也不放行。
+- seccomp 的 x86_64(amd64)分支只有號碼表的單元測試,沒有整合測試;Linux 整合測試只在 arm64 上跑過。
+- `WriteDirs` 含暫存目錄的上層(`os.TempDir()`,Linux 通常是 `/tmp`)時,能寫那裡的其他程式可以把這次呼叫的暫存目錄換成符號連結,讓工具拿到別的目錄。別把暫存目錄的上層放進 `WriteDirs`。
+- 工作全在主機呼叫裡的工具,沙箱隔離不到任何東西(見第 2 點)。
 
 ## 併發與時序契約(寫 hook 前必讀)
 
@@ -527,13 +708,14 @@ agent, err := cuirass.New(cuirass.AgentOptions{
 - `Masking.Snapshot`
 - `AgentOptions.Consent`:中止或逾時後不等它返回,被放棄的那次還在跑時,下一次同意可能已經在問
 - `AgentOptions.Rewrite`(`ContentRewrite`)
+- `HostCall.Run`:不同工具呼叫、不同 agent 會同時呼叫同一個 `Run`,被中止還沒返回的 `Run` 也可能跟下一輪重疊
 - `Masking.HideResult`(保守起見):它也交給複核 `Ask` 的送出管線;目前複核請求不含工具結果,實際不會在那裡被呼叫
 
 `NewFileAudit` 已上鎖。自己寫的實作要自己上鎖,或不碰共用狀態。
 
 **中止或逾時之後,還有被放棄的 goroutine 在跑**。`Abort()`、`Prompt` 的 `ctx` 取消、`Dispose()` 或本輪逾時時,`Prompt` 馬上返回,不等不理會 `ctx` 的工作。這時:
 
-- 工具的 `Execute`、驗證器(`Verifiers`)與它呼叫的 `Ask`,如果還沒回來,就成了被放棄的 goroutine,會一直跑到它們自己返回。
+- 工具的 `Execute`、驗證器(`Verifiers`)與它呼叫的 `Ask`,如果還沒回來,就成了被放棄的 goroutine,會一直跑到它們自己返回。Linux、macOS 上 `Execute` 跑在沙箱的子 process 裡,中止時整個 process 群組與子 process 本身馬上被殺掉(macOS 上離開群組的程式除外:被執行的程式自己呼叫 `setsid`,或工具換了群組之後才開的程式);還沒返回的主機呼叫 `Run` 在父 process,框架不等它,它會跑到自己返回。
 - 它們在 `Prompt` 返回**之後**(甚至下一輪進行中)仍可能呼叫上面那些 hook:例如 `Ask` 會呼叫 `Masking.Snapshot` 與 `Rewrite`,被放棄的驗證器可能觸發稽核寫入。
 - 它們的結果一律丟掉,寫不進對話紀錄、遮蔽集合與數字帳本。`Prompt` 返回之後,被放棄的 `Ask` 也不會再扣額度(還沒返回時扣到的那次算在這一輪)。
 - 所以工具與驗證器要尊重 `ctx`:取消後盡快返回,不要在取消後還做有副作用的事。
@@ -587,12 +769,18 @@ agent, err = cuirass.New(cuirass.AgentOptions{ /* … */ Audit: audit, SessionKe
 
 `New` 遇到下面任一情況回 `error`,不會帶著壞設定跑:
 
-- 工具名不符 `^[a-zA-Z0-9_-]{1,64}$`、名稱重複、`effects` 是 `fs`/`exec`(要等 L4 沙箱 [#6](https://github.com/Mikimoto/cuirass/issues/6))或無法辨識。
+- 工具名不符 `^[a-zA-Z0-9_-]{1,64}$`、名稱重複、`effects` 無法辨識,或在 Linux、macOS 以外的平台是 `fs`/`exec`(那些平台沒有沙箱)。
 - 工具 schema 不是根層 `type: object` 且 `additionalProperties: false`,或用了不支援的關鍵字(fail closed)。
 - `Policy.Tools` 含未註冊的工具。`nil` = 全部已註冊工具;空切片 = 一個都不開。
 - `Policy.Limits` 有負數或超過 2^53-1。沒填(`nil`)用預設值;`0` 是有效值。
 - `Policy.ReadDirs`、`Policy.WriteDirs` 有不是絕對路徑、沒 Clean 過、是根目錄或打不開的資料夾。
-- 有 `EffectsFSWrite` 工具或 `Policy.Confirm`,但沒設 `Consent` 或 `Audit`;`Limits.ConsentTimeoutMs` 是負數。
+- 有 `EffectsFSWrite`、`EffectsFS`、`EffectsExec` 工具或 `Policy.Confirm`,但沒設 `Consent` 或 `Audit`;`Limits.ConsentTimeoutMs` 是負數。
+- `ToolDef.HostCalls` 有沒登記的主機呼叫;`HostCall` 名稱不合法、`Parameters` 不是封閉 schema、`Run` 是 nil。
+- `HTTPHeaders` 的主機不在 `Policy.Hosts`、主機或 header 名稱重複、header 名稱不合法、值含 CR/LF/NUL;`ToolDef.HTTPAuth` 的主機沒設定 header。
+- Linux、macOS 上有工具時:沒在 `main` 開頭呼叫 `SandboxMain`、`SandboxMain` 呼叫兩次或名稱重複、工具沒用 `SandboxMain` 登記、同名工具的 `Effects`、`HostCalls`、`HTTPAuth` 與登記的不一致。
+- `Policy.Exec` 有不是絕對路徑、沒 Clean 過、`EvalSymlinks` 後不是存在的一般檔案的項目(訊息以 `policy.exec:` 開頭);沒有沙箱的平台上 `Policy.Exec` 非空。
+- 這台機器不能用沙箱:Linux 的 landlock ABI 低於 3(核心低於 6.2)、Linux 架構不是 amd64 或 arm64,macOS 的 `/usr/bin/sandbox-exec` 不存在或無法執行(含已在 App Sandbox 裡)。不會退回不隔離的跑法。
+- `Tools` 為空時,上面三項沙箱相關的檢查都不做。
 - `Policy.AuditFailure` 不是 `""`、`"halt"`、`"warn"`(打錯字不會悄悄變成 warn)。
 - `LeakAllow` 有正規化後短於 20 字的句子(空字串或短句會讓外洩偵測失效)。
 - 沒有 provider、provider 是 nil 或名稱重複、`InitialProvider` 找不到、`System` 是 nil。
@@ -605,22 +793,22 @@ agent, err = cuirass.New(cuirass.AgentOptions{ /* … */ Audit: audit, SessionKe
 | L1 Agent Core | 只認註冊的工具,沒有內建危險工具;系統提示詞每輪重設,前面加固定安全前言 | LLM06 |
 | L2 授權 gate | 工具白名單、schema 驗證、開發者規則、每輪/每 session 次數上限;預設擋 | LLM06、LLM01、LLM10 |
 | L3 工具層 | 封閉 schema;工具結果(含錯誤文字)先遮機密,再包成不可信資料;大小上限;唯讀檔案(`tc.FS`)只能讀 `ReadDirs`;寫檔(`tc.Write`)只能寫 `WriteDirs` | LLM05、LLM01、LLM02、LLM10 |
-| L4 沙箱 | 未實作([#6](https://github.com/Mikimoto/cuirass/issues/6)):`Effects` 為 `fs`/`exec` 的工具註冊時直接拒絕;`tc.FS`、`tc.Write` 不是沙箱 | LLM06 |
+| L4 沙箱 | Linux(landlock + seccomp,核心 6.2 以上)、macOS(`sandbox-exec`)上,每次工具呼叫都在鎖住的子 process 裡跑,不分 `Effects`:一律斷網,只讀得到執行所需的系統路徑;`fs`/`exec` 另外能讀寫宣告的資料夾,只有 `exec` 能執行 `Policy.Exec` 的檔案;呼叫結束殺掉整個 process 群組。`tc.HTTP`、`tc.FS`、`tc.Write`、`tc.Host` 由父 process 依宣告代辦。機器不能用沙箱時 `New` 回錯,不退回。其他平台沒有沙箱:`fs`/`exec` 拒絕註冊,寫 `sandbox_unavailable`。限制見「遷移到沙箱」 | LLM06 |
 | L5 狀態層 | `Agent.Save` 存整個 session(HMAC-SHA512 簽章),`AgentOptions.Session` 還原;壞存檔 fail closed | LLM04 |
-| L6 稽核 | 工具呼叫、擋下、出口擋下、讀寫檔擋下、寫檔、同意與拒絕、逾時、輸出攔截寫 JSON Lines(0600);只記宣告過的參數 | 可究責 |
-| L7 執行範圍 | 可用工具、可連主機、讀檔只能讀 `ReadDirs`、寫檔只能寫 `WriteDirs`、上限都強制;寫檔與 `Confirm` 標記的呼叫要使用者同意 | LLM06 |
+| L6 稽核 | 工具呼叫、擋下、出口擋下、讀寫檔擋下、寫檔、同意與拒絕、逾時、工具逾時、主機呼叫、沙箱子 process 起不來或異常結束、沒有沙箱的平台、輸出攔截寫 JSON Lines(0600);只記宣告過的參數 | 可究責 |
+| L7 執行範圍 | 可用工具、可連主機、讀檔只能讀 `ReadDirs`、寫檔只能寫 `WriteDirs`、可執行的檔案、主機呼叫、上限都強制;寫檔、`fs`/`exec` 與 `Confirm` 標記的呼叫要使用者同意 | LLM06 |
 
 另外:有設 `Masking` 時,送到 remote provider 前,`local` 輪的敏感數字會依 `Masking` 遮掉(沒設就不遮);回答含系統提示詞會整則攔下。
 
 ## 注意
 
-- **出口白名單的範圍**:`Policy.Hosts` 只管 `ToolCtx.HTTP`;provider 的請求只送到它設定的 `BaseURL`。工具自己用 `net/http` 等**擋不到**,要等 L4 沙箱([#6](https://github.com/Mikimoto/cuirass/issues/6))才真正強制。工具請一律用 `tc.HTTP`。framework 自己的程式碼由 `TestNetworkSites` 鎖住:只有 `internal/repository/http.go`、`internal/repository/sse.go` 與 `internal/repository/providers/**` 可以連線。
-- **唯讀檔案(`tc.FS`)不是沙箱**:`Policy.ReadDirs` 只管 `tc.FS`;工具自己用 `os.Open` 等**擋不到**。`tc.FS` 的行為:
+- **出口白名單的範圍**:`Policy.Hosts` 只管 `ToolCtx.HTTP`;provider 的請求只送到它設定的 `BaseURL`。`tc.HTTP` 不分 `Effects`,所有工具都能用,一律由父 process 代辦、照白名單。Linux、macOS 上工具自己用 `net/http` 等會被沙箱擋下(Linux 連 socket 都開不了;macOS 開得了 socket,但 `connect`、`bind`、送封包都被拒);其他平台**擋不到**。工具請一律用 `tc.HTTP`,HTTP 以外的網路(資料庫等)改用主機呼叫。framework 自己的程式碼由 `TestNetworkSites` 鎖住:只有 `internal/repository/http.go`、`internal/repository/sse.go` 與 `internal/repository/providers/**` 可以連線。
+- **唯讀檔案(`tc.FS`)**:`Policy.ReadDirs` 管 `tc.FS`(在父 process 讀)。Linux、macOS 上,只有 `fs`/`exec` 工具能在沙箱裡直接用 `os` 讀 `ReadDirs`;其他工具直接讀會被擋。沒有沙箱的平台上,工具自己用 `os.Open` 等**擋不到**。`tc.FS` 的行為:
   - 請求路徑不解 symlink,照字面比對:路徑大小寫不同(Windows 除外,那裡比對不分大小寫)、macOS `/var` 與 `/private/var` 對不上、相對路徑,一律擋(`blocked path`,寫 `fs_block` 稽核)。請用跟 `ReadDirs` 一致的路徑。
   - 資料夾裡指向絕對路徑的 symlink(例如 `current -> /var/log/app/x.log`)會被擋,就算目標在資料夾裡也一樣。只讀一般檔案,FIFO、裝置檔、資料夾都擋。類型在開檔之後才檢查,開裝置檔本身可能有副作用,也可能卡住,`ReadDirs` 裡不要放裝置檔。js、plan9 上有 `ReadDirs` 時 `New` 回錯(那裡的 `os.Root` 釘不住資料夾)。
   - 上限 2 MiB、內容必須是 UTF-8。但工具結果預設只留 200,000 bytes(`ToolResultBytes`),大檔直接回傳會被截掉大半;請在工具裡自己取尾端或先過濾。
   - `AuditFailure` 不填時,`fs-read` 工具跟 `fs`/`exec` 一樣稽核寫不進去就不執行(halt)。
-- **寫檔(`tc.Write`)也不是沙箱**:`Policy.WriteDirs` 只管 `tc.Write`;工具自己用 `os` 寫檔**擋不到**。`tc.Write` 的行為:
+- **寫檔(`tc.Write`)**:`Policy.WriteDirs` 管 `tc.Write`(在父 process 寫)。Linux、macOS 上,只有 `fs`/`exec` 工具能在沙箱裡直接用 `os` 寫 `WriteDirs`;其他工具直接寫會被擋。沒有沙箱的平台上,工具自己用 `os` 寫檔**擋不到**。`tc.Write` 的行為:
   - 路徑比對、symlink、平台限制都跟 `tc.FS` 一樣;擋下回 `blocked path`,寫 `fs_block` 稽核(Reason `write`)。成功寫 `fs_write`。稽核不記路徑。
   - 整檔寫入、原子替換:同資料夾先寫 `.cuirass-tmp-` 暫存檔再改名蓋過目標,失敗時目標不動。上層資料夾要已存在,開始寫時就釘住。覆寫會換成新的 inode:擁有者變成這個行程,hard link 不跟著更新。行程在寫到一半被砍掉時,可能留下 `.cuirass-tmp-` 暫存檔。
   - 新檔權限 0644(受 umask 影響);覆寫保留原檔權限。目標檔唯讀、或這個行程開不了來寫,就不蓋(`目標檔唯讀`)。只寫一般檔案,上限 2 MiB、內容必須是 UTF-8。

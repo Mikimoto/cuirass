@@ -129,14 +129,14 @@ func TestNewSessionConfig(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			o := base()
 			f(&o)
-			if _, err := NewAgent(o, newClient, newFS, newWrite); err == nil {
+			if _, err := NewAgent(o, newClient, newFS, newWrite, InProcessRunnerFactory); err == nil {
 				t.Fatal("要回錯")
 			}
 		})
 	}
 	o := base()
 	o.SessionKey, o.Audit = sessKey, &sessAudit{}
-	if _, err := NewAgent(o, newClient, newFS, newWrite); err != nil {
+	if _, err := NewAgent(o, newClient, newFS, newWrite, InProcessRunnerFactory); err != nil {
 		t.Fatal(err)
 	}
 }

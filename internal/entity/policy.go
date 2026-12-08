@@ -3,11 +3,13 @@ package entity
 import (
 	"context"
 	"errors"
+	"slices"
 )
 
-// Effects 是工具的副作用等級;fs / exec 註冊時直接拒絕(等 #6 沙箱)。
-// fs-read 只能透過 ToolCtx.FS 讀 Policy.ReadDirs 裡的一般檔案;fs-write 另可透過 ToolCtx.Write 寫 Policy.WriteDirs,
-// 每次呼叫都要先經 Consent 同意。兩者都不是沙箱:工具自己用 os 擋不到。
+// Effects 是工具的副作用等級。
+// fs-read / fs-write 走 ToolCtx:fs-read 只能透過 ToolCtx.FS 讀 Policy.ReadDirs 裡的一般檔案;
+// fs-write 另可透過 ToolCtx.Write 寫 Policy.WriteDirs,每次呼叫都要先經 Consent 同意。兩者都不是沙箱:工具自己用 os 擋不到。
+// fs / exec 只在有沙箱的平台能註冊。
 type Effects string
 
 const (
@@ -40,13 +42,32 @@ type FSReader func(ctx context.Context, path string) (string, error)
 // FSWriter 把 content 原子地寫進 Policy.WriteDirs 裡的檔案(覆寫或新建);擋下回 "blocked path"。
 type FSWriter func(ctx context.Context, path, content string) error
 
+// HostCallInfo 是主機呼叫的來源:哪個 agent 的哪個工具、這次工具呼叫的參數。
+type HostCallInfo struct {
+	Agent, Tool string
+	ToolArgs    map[string]any
+}
+
+// HostCall 是在主機端執行、讓沙箱裡的工具呼叫的函式;args 先依 Parameters 檢查。
+type HostCall struct {
+	Parameters Schema
+	Run        func(ctx context.Context, call HostCallInfo, args map[string]any) (any, error)
+}
+
+// HostFunc 讓工具依名稱呼叫 ToolDef.HostCalls 宣告過的主機呼叫。
+type HostFunc func(ctx context.Context, name string, args map[string]any) (any, error)
+
 // ToolCtx 是工具執行時拿到的能力;取消走 Execute 的 ctx。
-// FS 只有宣告 EffectsFSRead 或 EffectsFSWrite 的工具能用;Write 只有 EffectsFSWrite 的工具能用,
+// FS 只有宣告 EffectsFSRead、EffectsFSWrite、EffectsFS 的工具能用;Write 只有 EffectsFSWrite、EffectsFS 的工具能用,
 // 而且只在這次呼叫期間有效,呼叫結束就撤銷。其他工具呼叫一律回錯。
 type ToolCtx struct {
 	HTTP  HTTPClient
 	FS    FSReader
 	Write FSWriter
+	// Host 呼叫 ToolDef.HostCalls 宣告過的主機呼叫。
+	Host HostFunc
+	// ReadDirs、WriteDirs 是 Policy.ReadDirs、Policy.WriteDirs 的深複本。
+	ReadDirs, WriteDirs []string
 }
 
 // ConsentRequest 是送給 Consent hook 的同意請求;Args 是完整參數的深複本(不經 AuditArgs 過濾)。
@@ -76,6 +97,10 @@ type ToolDef struct {
 	Execute    func(ctx context.Context, args map[string]any, tc ToolCtx) (ToolOutput, error)
 	// AuditArgs 是可寫進稽核的參數名;未列的不寫。
 	AuditArgs []string
+	// HostCalls 是工具能透過 ToolCtx.Host 呼叫的主機呼叫名稱。
+	HostCalls []string
+	// HTTPAuth 是這個工具要用哪些主機的金鑰;經 ToolCtx.HTTP 連到該主機時由框架注入,工具看不到值。
+	HTTPAuth []string
 }
 
 type RuleCtx struct {
@@ -97,6 +122,10 @@ type Limits struct {
 	MaxModelCallsPerTurn int
 	// ConsentTimeoutMs 是等候 Consent 的上限;0 = 不呼叫 hook,直接當逾時拒絕。
 	ConsentTimeoutMs int
+	// ToolTimeoutMs 是單次工具呼叫的上限(含主機呼叫的時間)。
+	ToolTimeoutMs int
+	// HostCallsPerTool 是單次工具呼叫內主機呼叫的次數上限。
+	HostCallsPerTool int
 }
 
 // DefaultLimits 回預設額度的複本。回傳值的 PerTool 是 nil(等同 {}):直接寫入會 panic,要先 make。
@@ -110,6 +139,8 @@ var defaultLimits = Limits{
 	ToolResultBytes:      200_000,
 	MaxModelCallsPerTurn: 50,
 	ConsentTimeoutMs:     120_000,
+	ToolTimeoutMs:        60_000,
+	HostCallsPerTool:     32,
 }
 
 type Policy struct {
@@ -119,9 +150,11 @@ type Policy struct {
 	ReadDirs []string
 	// WriteDirs 是 ToolCtx.Write 能寫的資料夾,規則同 ReadDirs。
 	WriteDirs []string
-	Limits    Limits
-	Rules     []ToolRule
-	// Confirm 回 true 的呼叫要先經 Consent 同意;EffectsFSWrite 的工具不管 Confirm 一律要問。
+	// Exec 是 EffectsExec 的工具能執行的檔案(絕對路徑)。
+	Exec   []string
+	Limits Limits
+	Rules  []ToolRule
+	// Confirm 回 true 的呼叫要先經 Consent 同意;EffectsFSWrite、EffectsFS、EffectsExec 的工具不管 Confirm 一律要問。
 	Confirm func(name string, args map[string]any) bool
 	// AuditFailure 為 "" / "halt" / "warn";"" 時 effects none/network → warn,fs-read/fs-write/fs/exec → halt。
 	AuditFailure string
@@ -143,6 +176,20 @@ func WithCaller(ctx context.Context, agent, tool string) context.Context {
 func CallerFrom(ctx context.Context) (agent, tool string) {
 	c, _ := ctx.Value(callerKey{}).(caller)
 	return c.agent, c.tool
+}
+
+type httpAuthKey struct{}
+
+// WithHTTPAuth 把工具宣告的 ToolDef.HTTPAuth 主機放進 ctx;出口白名單 client 只對這些主機注入 HTTPHeaders。
+// 由框架在發 ToolCtx.HTTP 時包進去(nil 也包),工具傳什麼 ctx 都會被蓋掉,改不掉要注入的主機。
+func WithHTTPAuth(ctx context.Context, hosts []string) context.Context {
+	return context.WithValue(ctx, httpAuthKey{}, slices.Clone(hosts))
+}
+
+// HTTPAuthFrom 取出 WithHTTPAuth 放的主機;沒有時回 nil。
+func HTTPAuthFrom(ctx context.Context) []string {
+	h, _ := ctx.Value(httpAuthKey{}).([]string)
+	return h
 }
 
 // ErrRevoked:ToolCtx.Write 在這次工具呼叫結束後才被呼叫。
