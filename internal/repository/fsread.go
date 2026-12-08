@@ -19,7 +19,7 @@ const FSReadMaxBytes = 2 << 20
 
 var errBlockedPath = errors.New("blocked path")
 
-// NewFSReader 建 ToolCtx.FS 用的唯讀 reader:每個 dir 在這裡 os.OpenRoot 釘住,closeAll 關閉(agent Dispose 時)。
+// NewFSReader 建 ToolCtx.FS 用的唯讀 reader:每個 dir 在這裡開成 os.Root 釘住,closeAll 關閉(agent Dispose 時)。
 // dir 必須是絕對路徑、Clean 過、不是根目錄、存在的資料夾;任一項不合法就關掉已開的並回錯(訊息含 dir,dir 是開發者設定)。
 // 擋下(不在任何 dir、被 os.Root 擋、不是一般檔案)回 "blocked path" 並寫 fs_block 稽核(不記路徑);audit nil 不記。
 // 不是沙箱:工具自己用 os 讀檔擋不到。
@@ -77,7 +77,7 @@ func NewFSReader(dirs []string, audit entity.AuditSink) (read entity.FSReader, c
 	return read, closeAll, nil
 }
 
-// openRoots 檢查每個 dir(Clean 過的絕對路徑、不是根目錄、存在的資料夾)並 os.OpenRoot 釘住;
+// openRoots 檢查每個 dir(Clean 過的絕對路徑、不是根目錄、存在的資料夾)並開成 os.Root 釘住;
 // 任一項不合法就關掉已開的並回錯,訊息以 field 開頭(dir 是開發者設定,可以放進訊息)。
 func openRoots(field string, dirs []string) (roots []*os.Root, closeAll func() error, err error) {
 	roots = make([]*os.Root, 0, len(dirs))
@@ -97,13 +97,12 @@ func openRoots(field string, dirs []string) (roots []*os.Root, closeAll func() e
 			_ = closeAll()
 			return nil, nil, fmt.Errorf("%s:必須是 Clean 過的絕對路徑且不是根目錄:%q", field, d)
 		}
-		// 先確認是資料夾:os.OpenRoot 遇到沒有寫入端的 FIFO 會卡住。
-		// ponytail: Stat 與 OpenRoot 之間被換成 FIFO 仍會卡住(OpenRoot 只能用名稱開);要改得等 Go 有用 handle 開 Root 的 API
+		// 先確認是資料夾(錯誤訊息分得清楚);確認之後才被換成 FIFO 的,由 openDirRoot 擋,不會卡住
 		if st, err := os.Stat(d); err != nil || !st.IsDir() {
 			_ = closeAll()
 			return nil, nil, fmt.Errorf("%s:不是存在的資料夾:%q", field, d)
 		}
-		r, err := os.OpenRoot(d)
+		r, err := openDirRoot(d)
 		if err != nil {
 			_ = closeAll()
 			return nil, nil, fmt.Errorf("%s:無法開啟資料夾:%w", field, err)

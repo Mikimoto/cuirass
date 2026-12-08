@@ -297,6 +297,25 @@ func TestRedactWith(t *testing.T) {
 	}
 }
 
+// 金鑰先換掉後規則才遮到的內容也要算命中,才會寫稽核;原文上已命中時不重複算。
+func TestRedactWithKeyFirstCount(t *testing.T) {
+	for _, c := range []struct {
+		key, in, want string
+		n             int
+	}{
+		// 帳號含 @:原文上連線字串規則對不上,帳號換掉後密碼才遮得到
+		{"svc@acct", `redis://svc@acct:hunter2xyz@cache:6379`, `redis://[REDACTED]cache:6379`, 1},
+		{"svc@acct", `a redis://svc@acct:pw1@c b redis://svc@acct:pw2@d`, `a redis://[REDACTED]c b redis://[REDACTED]d`, 2},
+		{"Bearer tok12345678", `X_TOKEN=Bearer tok12345678-extra`, `X_TOKEN=[REDACTED:env][REDACTED]`, 1},
+		{"pass", `pass pass`, `[REDACTED] [REDACTED]`, 0},
+	} {
+		got, n := RedactWith(c.in, SecretReplacer([]string{c.key}))
+		if got != c.want || n != c.n {
+			t.Errorf("%q/%q: got %q n=%d, want %q n=%d", c.key, c.in, got, n, c.want, c.n)
+		}
+	}
+}
+
 // Go %q 跳脫的形式:完整值與 token 各自依原值判斷(token 先依原值切出、去頭尾空白、量長度),再各加跳脫形式。
 // 空白後接 tab 的 token、跳脫後才滿 8 bytes 的短 token 都依原值處理。
 func TestSecretReplacerGoQuoted(t *testing.T) {

@@ -1,6 +1,6 @@
 ---
 id: tool-fs-read
-tests: [TestFSReaderReadsInsideDir, TestFSReaderBlocksEscape, TestFSReaderNestedDirs, TestFSReaderBlocksFIFO, TestFSReaderSizeLimit, TestFSReaderRejectsInvalidUTF8, TestFSReaderContextCanceled, TestFSReaderBadDirs, TestFSReaderErrorHidesPath, TestToolFSGatedByEffects, TestFSAfterDispose, TestFSReadViaRoot, TestFSReaderAfterClose, TestFSReaderDirSwapped, TestFSReaderBadDirFIFO]
+tests: [TestOpenDirRootHandleSurvivesSwap, TestOpenDirRootNoFdDir, TestOpenDirRootFIFOSwapped, TestFSReaderReadsInsideDir, TestFSReaderBlocksEscape, TestFSReaderNestedDirs, TestFSReaderBlocksFIFO, TestFSReaderSizeLimit, TestFSReaderRejectsInvalidUTF8, TestFSReaderContextCanceled, TestFSReaderBadDirs, TestFSReaderErrorHidesPath, TestToolFSGatedByEffects, TestFSAfterDispose, TestFSReadViaRoot, TestFSReaderAfterClose, TestFSReaderDirSwapped, TestFSReaderBadDirFIFO]
 behaviors: [fs-read-allowlist]
 ---
 # 宣告 `EffectsFSRead` 的工具透過 `ToolCtx.FS` 只能讀 `Policy.ReadDirs` 裡的一般檔案
@@ -9,8 +9,8 @@ behaviors: [fs-read-allowlist]
 
 設定
 
-- `PolicyOptions.ReadDirs` 是允許讀的資料夾。每一項必須是絕對路徑、`filepath.Clean(dir) == dir`、不是根目錄（`/` 或 Windows 的磁碟根）、而且是存在的資料夾，否則 `New` 回 error（訊息可含該資料夾，資料夾是開發者設定）。開啟前先確認是資料夾，填成 FIFO 等特殊檔時立刻回錯，不會卡住。確認與開啟之間若被換成 FIFO，`New` 仍可能卡住：`os.OpenRoot` 只能用名稱開，消除不了這段空檔。要做到需要 `ReadDirs` 上層資料夾的寫入權限；有這個權限的人在 `New` 之前就能把路徑換成別的資料夾，所以這段空檔多出來的風險只有啟動卡住。
-- `New` 時對每一項 `os.OpenRoot`，把資料夾釘住；之後資料夾被改名或掉包不影響。`Dispose` 時關閉。`ReadDirs` 本身是 symlink 時，`OpenRoot` 跟過去，視為開發者的選擇。js、plan9 的 `os.Root` 依名稱追蹤資料夾、釘不住，在這兩個平台有 `ReadDirs` 時 `New` 回 error。
+- `PolicyOptions.ReadDirs` 是允許讀的資料夾。每一項必須是絕對路徑、`filepath.Clean(dir) == dir`、不是根目錄（`/` 或 Windows 的磁碟根）、而且是存在的資料夾，否則 `New` 回 error（訊息可含該資料夾，資料夾是開發者設定）。開啟前先確認是資料夾，填成 FIFO 等特殊檔時立刻回錯，不會卡住。Unix 上開啟時帶 `O_DIRECTORY|O_NONBLOCK`，再從這個 handle 開 `os.Root`（Linux 用 `/proc/self/fd/N`、macOS 用 `/dev/fd/N`），並確認是同一個資料夾：確認與開啟之間被換成 FIFO 也立刻回錯，不會卡住（`os.OpenRoot` 本身不帶這兩個旗標，直接用名稱開會卡在 FIFO 上）。其他 Unix、或 fd 目錄不存在（Linux 沒掛 `/proc`）時退回照名稱開：同一個資料夾的檢查還在，只剩確認之後被換成 FIFO 會卡住的空檔。要做到需要 `ReadDirs` 上層資料夾的寫入權限，有這個權限的人在 `New` 之前就能把路徑換成別的資料夾。Windows 沒有開 FIFO 卡住的問題，照名稱開。
+- `New` 時把每一項開成 `os.Root`，把資料夾釘住；之後資料夾被改名或掉包不影響。`Dispose` 時關閉。`ReadDirs` 本身是 symlink 時，`OpenRoot` 跟過去，視為開發者的選擇。js、plan9 的 `os.Root` 依名稱追蹤資料夾、釘不住，在這兩個平台有 `ReadDirs` 時 `New` 回 error。
 - 有工具宣告 `EffectsFSRead` 不要求一定有 `ReadDirs`；沒有就是什麼都讀不到，一律擋。
 
 讀檔（`tc.FS(ctx, path)` 讀整個檔案回字串）

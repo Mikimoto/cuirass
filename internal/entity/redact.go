@@ -124,7 +124,8 @@ func RedactCount(text string, patterns []RedactPattern) (string, int) {
 //     金鑰後面的值也遮得到。
 //
 // 輸出以第一次的結果為底,再把「是金鑰」或「第二次被遮掉」的原文位元組,每段連續的換成一個 [REDACTED]。
-// 回傳的命中數只算第一次的規則。原文沒有任何金鑰時結果與 RedactCount(text, nil) 相同。
+// 回傳的命中數是第一次的規則命中數;第一次沒命中時改算第二次多遮掉的原文段數(金鑰本身不算)。
+// 原文沒有任何金鑰時結果與 RedactCount(text, nil) 相同。
 func RedactWith(text string, secrets SecretRedactor) (string, int) {
 	spans := secrets.spans(text)
 	if len(spans) == 0 {
@@ -160,6 +161,22 @@ func RedactWith(text string, secrets SecretRedactor) (string, int) {
 	}
 
 	out, org, n := redactOrigins(text, appendRange(nil, 0, len(text)), isKey, nil)
+	if n == 0 {
+		// 第一次沒命中:第二次多遮掉的原文(不是金鑰、第一次留著)每段連續的算一筆,才會寫稽核
+		keptA := make([]bool, len(text))
+		for _, o := range org {
+			if o >= 0 {
+				keptA[o] = true
+			}
+		}
+		for o, in := 0, false; o < len(text); o++ {
+			extra := !isKey[o] && !kept[o] && keptA[o]
+			if extra && !in {
+				n++
+			}
+			in = extra
+		}
+	}
 	hide := func(i int) bool { o := org[i]; return o >= 0 && (isKey[o] || !kept[o]) }
 	var b strings.Builder
 	for i := 0; i < len(out); {
