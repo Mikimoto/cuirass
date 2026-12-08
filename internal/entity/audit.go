@@ -18,6 +18,8 @@ type AuditEvent struct {
 	From  string `json:"from,omitempty"`
 	To    string `json:"to,omitempty"`
 	Agent string `json:"agent,omitempty"`
+	// Name 是主機呼叫的名稱。
+	Name string `json:"name,omitempty"`
 }
 
 // AuditSink:Write 回 false = 寫入失敗。

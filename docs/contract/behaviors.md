@@ -4,10 +4,10 @@
 
 ## 建立 agent（agent-new-fails-closed）
 
-- `new-rejects-bad-tool`：工具名不符 `^[a-zA-Z0-9_-]{1,64}$`、重複、`Effects` 是 fs/exec 或無法辨識時，`New` 回 error（`fs-read` 可以註冊）
+- `new-rejects-bad-tool`：工具名不符 `^[a-zA-Z0-9_-]{1,64}$`、重複、`Effects` 無法辨識、在沒有沙箱的平台宣告 fs/exec（`這個平台沒有沙箱，不支援 fs/exec 工具`）、宣告未登記的主機呼叫或沒設定 header 的 `HTTPAuth` 主機時，`New` 回 error；Linux、macOS 上 `Tools` 非空時，沒呼叫 `SandboxMain`、工具沒登記或宣告不一致、機器不能用沙箱也回 error（`fs-read`、`fs-write` 所有平台都可以註冊；consent／audit 必填的錯誤先於平台拒絕）
 - `new-rejects-bad-units`：`NumberUnits` 的單位名稱不是 1 到 16 個 ASCII 英文字母、重複，或倍數不是大於 1 的有限值時，`New` 回 error
 - `new-rejects-open-schema`：工具 schema 根層不是封閉的 object、用了不支援的關鍵字或值型別不對時，`New` 回 error
-- `new-rejects-bad-policy`：`Policy.Tools` 含未註冊工具、`Limits` 是負數或超過 2^53-1、`AuditFailure` 不是 `""`/`halt`/`warn`、`ReadDirs` 不是存在的非根目錄絕對路徑（或沒 Clean 過）時，`New` 回 error
+- `new-rejects-bad-policy`：`Policy.Tools` 含未註冊工具、`Limits` 是負數或超過 2^53-1、`AuditFailure` 不是 `""`/`halt`/`warn`、`ReadDirs` 不是存在的非根目錄絕對路徑（或沒 Clean 過）、`Policy.Exec` 不是 `EvalSymlinks` 後存在的一般檔案（`policy.exec:`）時，`New` 回 error
 - `new-rejects-bad-provider`：沒有 provider、provider 是 nil 或重名、`InitialProvider` 找不到、`System` 是 nil 時，`New` 回 error
 
 ## 額度還原（budget-restore-fail-closed）
@@ -31,7 +31,7 @@
 ## 送出管線與遮蔽（send-pipeline-masking）
 
 - `single-send-pipeline`：所有送進 provider 的請求（含 `VerifyCtx.Ask`）都經過同一條送出管線，公開 API 沒有看到或改走請求的管道
-- `remote-masking`：有設 `Masking` 時，送到 remote provider 前遮掉 local 訊息的敏感數字；遮蔽失敗就丟掉 local 訊息並寫 `mask_fallback`
+- `remote-masking`：`Details` 先 JSON 正規化再交給 `Masking.Collect`；有設 `Masking` 時，送到 remote provider 前遮掉 local 訊息的敏感數字；遮蔽失敗就丟掉 local 訊息並寫 `mask_fallback`
 
 ## 工具授權（tool-call-gate）
 
@@ -52,15 +52,35 @@
 
 ## 工具讀檔（tool-fs-read）
 
-- `fs-read-allowlist`：宣告 `EffectsFSRead` 的工具透過 `ToolCtx.FS` 只能讀 `Policy.ReadDirs` 裡的一般檔案（`os.Root` 釘住），上限 2 MiB、必須是 UTF-8；擋下回 `blocked path` 並寫 `fs_block`；其他工具呼叫 `tc.FS` 回錯
+- `fs-read-allowlist`：宣告 `EffectsFSRead` 的工具透過 `ToolCtx.FS` 只能讀 `Policy.ReadDirs` 裡的一般檔案（`os.Root` 釘住），上限 2 MiB、必須是 UTF-8；擋下回 `blocked path` 並寫 `fs_block`；`EffectsFS` 也拿得到；其他工具呼叫 `tc.FS` 回錯
 
 ## 工具寫檔（tool-fs-write）
 
-- `fs-write-allowlist`：宣告 `EffectsFSWrite` 的工具透過 `ToolCtx.Write` 只能原子地寫 `Policy.WriteDirs` 裡的一般檔案（`os.Root` 釘住），上限 2 MiB、必須是 UTF-8、唯讀目標不蓋；擋下回 `blocked path` 並寫 `fs_block`（`Reason:"write"`）；`Write` 在這次呼叫結束後撤銷
+- `fs-write-allowlist`：宣告 `EffectsFSWrite` 的工具透過 `ToolCtx.Write` 只能原子地寫 `Policy.WriteDirs` 裡的一般檔案（`os.Root` 釘住），上限 2 MiB、必須是 UTF-8、唯讀目標不蓋；擋下回 `blocked path` 並寫 `fs_block`（`Reason:"write"`）；`EffectsFS` 也拿得到；`Write` 在這次呼叫結束後撤銷
+
+## 沙箱（tool-sandbox）
+
+- `sandbox-all-tools`：Linux、macOS 上每一個工具呼叫（不分 `Effects`）都在被作業系統鎖住的子 process 裡執行，執行的是 `SandboxMain` 登記的那份；runner 只依編譯目標選、不對外公開；其他平台在同一個 process 跑並寫 `sandbox_unavailable`
+- `sandbox-machine-required`：Linux、macOS 上有工具時，沒呼叫 `SandboxMain`、工具沒登記或宣告不一致、Linux 架構不是 amd64/arm64、landlock ABI 低於 3、`sandbox-exec` 不能用，`New` 回 error，不退回同一個 process；`Tools` 為空時不檢查
+- `sandbox-fs-exec`：子 process 一律碰不到網路（Linux 連 socket 都開不了；macOS 開得了 socket，但連線、bind、送封包都被拒）；只有 `fs`、`exec` 能直接讀 `ReadDirs`/`WriteDirs`、寫 `WriteDirs`，只有 `exec` 能執行 `Policy.Exec` 的檔案（Linux 動態連結 binary 下所有工具都能經 `ld.so` 執行讀得到的 ELF）；環境變數只給最小集合；啟動時自我檢查沒過就不執行工具
+- `sandbox-lifetime`：每次工具呼叫結束（含逾時、中止）都殺掉整個子 process 群組與子 process 本身，收到結果後最多等 200ms；Linux 擋 `setsid`、`setpgid`，macOS 擋不到（子 process 本身換了群組也一定被殺）
+- `sandbox-ipc-untrusted`：父子經專用 pipe 傳長度前綴 JSON，單則上限 8 MiB；stdout、stderr 不進結果；准不准由父 process 依宣告判斷；子 process 起不來寫 `sandbox_spawn_failed`，沒送結果就結束或訊息壞掉寫 `sandbox_crash`，工具結果為 `工具執行失敗`
+- `tool-timeout`：單次工具呼叫超過 `Limits.ToolTimeoutMs`（預設 60000，0 代表不執行）時結果為 `工具執行逾時` 並寫 `tool_timeout`，與一輪逾時、中止分開
+
+## 主機呼叫（host-call）
+
+- `host-call-declared`：`tc.Host` 只能呼叫工具在 `ToolDef.HostCalls` 宣告、`AgentOptions.HostCalls` 有登記、參數過 schema 的主機呼叫，在父 process 執行並拿到已驗過的工具參數；每次寫 `host_call` 稽核
+- `host-call-limits`：每次工具呼叫的主機呼叫次數上限 `Limits.HostCallsPerTool`（預設 32），結果 JSON 上限 1 MiB；同一次工具呼叫內依序執行，`Run` 必須能併發
+- `host-call-cancel`：工具逾時或中止時 `Run` 的 ctx 取消，框架不等 `Run`，結果丟棄，副作用可能已發生，稽核記 `aborted`
+
+## HTTP 金鑰注入（tool-http-auth）
+
+- `http-auth-inject`：`HTTPHeaders` 的 header 只在宣告了該主機 `HTTPAuth` 的工具經 `tc.HTTP` 連到那個主機時由父 process 注入，同名 header 以設定為準；主機不在 `Policy.Hosts` 或宣告的主機沒設定時 `New` 回 error
+- `http-auth-redact`：`HTTPHeaders` 的每個值都當金鑰加進機密遮蔽，`<scheme> <token>` 形式另外比對至少 8 bytes 的 token（依原值切出、量長度）；回應 header、body 與連線錯誤裡另外比對兩者經 Go `%q` 跳脫後的形式，工具結果裡另外比對兩者 JSON 跳脫後的形式；回應 header 與 body 裡的金鑰值在交給工具前換成 `[REDACTED]`，名稱含金鑰的回應 header 整個丟掉；工具結果與連線錯誤裡，金鑰與遮蔽規則都依原文判斷，金鑰是鍵名的一段時依鍵名的規則仍生效
 
 ## 使用者同意（tool-consent）
 
-- `tool-consent`：`EffectsFSWrite` 的工具每次呼叫、`Policy.Confirm` 回 true 的呼叫，要 `AgentOptions.Consent` 回 `(true, nil)` 才執行；hook 沒設、回錯、panic、逾時、拒絕都不執行，寫 `consent_denied`；同意寫 `consent_granted`，寫不進去一律 halt
+- `tool-consent`：`EffectsFSWrite`、`EffectsFS`、`EffectsExec` 的工具每次呼叫、`Policy.Confirm` 回 true 的呼叫，要 `AgentOptions.Consent` 回 `(true, nil)` 才執行；hook 沒設、回錯、panic、逾時、拒絕都不執行，寫 `consent_denied`；同意寫 `consent_granted`，寫不進去一律 halt
 
 ## local provider（local-provider-loopback-only）
 
@@ -89,6 +109,6 @@
 
 ## 稽核（audit-log）
 
-- `audit-events`：工具呼叫（`tool`）、擋下（`block`、`cap`）、出口擋下（`egress_block`）、讀檔擋下（`fs_block`）、逾時（`timeout`）、輸出攔截（`output_block`）、遮蔽（`redacted`）、稽核中止（`audit_halt`）各寫一筆
+- `audit-events`：工具呼叫（`tool`）、擋下（`block`、`cap`）、出口擋下（`egress_block`）、讀檔擋下（`fs_block`）、逾時（`timeout`）、工具逾時（`tool_timeout`）、主機呼叫（`host_call`，名稱在 `name`）、沙箱子 process 起不來（`sandbox_spawn_failed`）或異常結束（`sandbox_crash`）、暫存目錄刪不掉（`sandbox_cleanup_failed`）、沒有沙箱的平台（`sandbox_unavailable`）、輸出攔截（`output_block`）、遮蔽（`redacted`）、稽核中止（`audit_halt`）各寫一筆
 - `audit-declared-args-only`：稽核只記工具 `AuditArgs` 列出的原始型別參數，字串先遮再截
 - `audit-file-safe`：`NewFileAudit` 寫 JSON Lines，檔案 0600，symlink 與非一般檔案拒寫，寫入失敗會警告

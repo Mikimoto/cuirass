@@ -1,6 +1,6 @@
 ---
 id: send-pipeline-masking
-tests: [TestPrepareRequest, TestMask, TestPublicAPINoDataTaps, TestCollectAPICatchesBypasses, TestTurnLateWritesRaceClean, TestE2EGolden, TestPrepareRequestNoMaskingNoMask, TestMaskUnits, TestNewNumberUnits]
+tests: [TestPrepareRequest, TestMask, TestPublicAPINoDataTaps, TestCollectAPICatchesBypasses, TestTurnLateWritesRaceClean, TestE2EGolden, TestPrepareRequestNoMaskingNoMask, TestMaskUnits, TestNewNumberUnits, TestCollectGetsNormalizedDetails]
 behaviors: [single-send-pipeline, remote-masking]
 ---
 # 送進 provider 的請求只走一條送出管線，送 remote 前遮掉 local 輪的敏感數字
@@ -17,6 +17,7 @@ behaviors: [single-send-pipeline, remote-masking]
 - `Rewrite` 只拿到 content 的副本。它改不到 `role`、`privacy`、`ts`、`id`。它回 `error`、panic 或回 `nil` 切片時，該則用原內容。回非 `nil` 的空切片代表內容清空。
 - `Rewrite` 改動了 `privacy` 為 remote 的訊息時，該則降為 local，讓它被遮。遮蔽在 `Rewrite` 之後，`Rewrite` 塞回去的原數字仍被遮。
 - 只有 provider 的 `Privacy` 明確是 `local` 才不遮。`remote`、空值、打錯字都當 remote 遮。
+- 工具結果的 `Details` 先做 JSON 正規化（轉成 `map[string]any`、`[]any`、`float64`、`string`、`bool`、`nil`），再交給 `Masking.Collect`；所有平台都一樣，沙箱裡跑與同一個 process 跑的行為一致。`Collect` 拿到的不是工具回的原始 Go 型別。
 - 遮蔽時先呼叫 `Masking.Snapshot`，回傳的數字併進遮蔽集合，再遮：
   - 遮蔽集合裡的數字，在 local 訊息的 text、thinking、toolCall 參數（字串與數字）與 `ErrorMessage` 裡換成 `▇▇`。
   - `privacy` 為 remote 的訊息不遮。沒有隱私標記的訊息當 local，會被遮。

@@ -278,6 +278,16 @@ func TestAuditFileOptionalFields(t *testing.T) {
 	}
 }
 
+// name 欄位跟其他字串欄位一樣先遮蔽、壓單行再寫;位置在 agent 之後。
+func TestAuditFileWritesName(t *testing.T) {
+	dir := t.TempDir()
+	a := NewFileAudit(dir, nil)
+	a.Write(entity.AuditEvent{Kind: "host_call", Agent: "g", Name: "a\nb\x1b[31mc"})
+	if !regexp.MustCompile(`^\{"ts":"[^"]+","kind":"host_call","agent":"g","name":"a b \[31mc"\}$`).MatchString(logLines(t, dir)[0]) {
+		t.Fatal(logLines(t, dir)[0])
+	}
+}
+
 // 併發寫入不交錯、不漏(-race 下跑)。
 func TestAuditFileConcurrent(t *testing.T) {
 	dir := t.TempDir()

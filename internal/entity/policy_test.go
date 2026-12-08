@@ -25,6 +25,13 @@ func TestDefaultLimitsGolden(t *testing.T) {
 	}
 }
 
+// 沙箱相關額度的預設值:工具逾時 60 秒、每次工具呼叫最多 32 次主機呼叫。
+func TestDefaultLimitsSandbox(t *testing.T) {
+	if l := DefaultLimits(); l.ToolTimeoutMs != 60000 || l.HostCallsPerTool != 32 {
+		t.Fatalf("ToolTimeoutMs=%d HostCallsPerTool=%d", l.ToolTimeoutMs, l.HostCallsPerTool)
+	}
+}
+
 func TestValidityFrom(t *testing.T) {
 	ctx := context.Background()
 	if err := ValidityFrom(ctx); err != nil {
@@ -39,5 +46,18 @@ func TestValidityFrom(t *testing.T) {
 	}
 	if DefaultLimits().ConsentTimeoutMs != 120000 {
 		t.Fatalf("ConsentTimeoutMs 預設應為 120000,收到 %d", DefaultLimits().ConsentTimeoutMs)
+	}
+}
+
+// HTTPAuthFrom 拿到的是複本;沒放時 nil;內層的 WithHTTPAuth(含 nil)蓋掉外層。
+func TestWithHTTPAuth(t *testing.T) {
+	hosts := []string{"a.example"}
+	ctx := WithHTTPAuth(context.Background(), hosts)
+	hosts[0] = "改"
+	if got := HTTPAuthFrom(ctx); len(got) != 1 || got[0] != "a.example" {
+		t.Fatal(got)
+	}
+	if HTTPAuthFrom(context.Background()) != nil || HTTPAuthFrom(WithHTTPAuth(ctx, nil)) != nil {
+		t.Fatal("應為 nil")
 	}
 }

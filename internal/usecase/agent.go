@@ -9,6 +9,7 @@ import (
 	"math"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,6 +29,8 @@ type LimitsOptions struct {
 	ToolResultBytes      *int
 	MaxModelCallsPerTurn *int
 	ConsentTimeoutMs     *int
+	ToolTimeoutMs        *int
+	HostCallsPerTool     *int
 }
 
 // PolicyOptions 是 entity.Policy 的全選填版。
@@ -36,12 +39,14 @@ type LimitsOptions struct {
 //
 // ReadDirs 是 ToolCtx.FS 能讀的資料夾:絕對路徑、Clean 過、不是根目錄、存在的資料夾,否則建立時回錯。
 // WriteDirs 是 ToolCtx.Write 能寫的資料夾,規則同 ReadDirs。
-// Confirm 回 true 的呼叫要先經 AgentOptions.Consent 同意;EffectsFSWrite 的工具一律要問。
+// Exec 是 EffectsExec 的工具能執行的檔案;只經 NewAgent 的 newRunner 參數交給 runner。
+// Confirm 回 true 的呼叫要先經 AgentOptions.Consent 同意;EffectsFSWrite、EffectsFS、EffectsExec 的工具一律要問。
 type PolicyOptions struct {
 	Tools        []string
 	Hosts        []string
 	ReadDirs     []string
 	WriteDirs    []string
+	Exec         []string
 	Confirm      func(name string, args map[string]any) bool
 	Limits       LimitsOptions
 	Rules        []entity.ToolRule
@@ -87,7 +92,7 @@ type AgentOptions struct {
 	Restore *entity.BudgetState
 	// NumberUnits 是自訂單位,遮蔽與 NumberVerifier 共用;不合法 NewAgent 回錯。
 	NumberUnits []entity.NumberUnit
-	// Consent 是使用者同意的 hook:EffectsFSWrite 的工具每次呼叫、Policy.Confirm 回 true 的呼叫都要它回 (true, nil) 才執行。
+	// Consent 是使用者同意的 hook:EffectsFSWrite、EffectsFS、EffectsExec 的工具每次呼叫、Policy.Confirm 回 true 的呼叫都要它回 (true, nil) 才執行。
 	// 需要同意時 Consent 與 Audit 都必填,否則 NewAgent 回錯。
 	Consent entity.ConsentFunc
 	// Session 是 Agent.Save 的存檔;nil = 不還原。非 nil 但壞掉(含長度 0)時不回錯:紀錄清空、額度用完、
@@ -95,6 +100,12 @@ type AgentOptions struct {
 	Session []byte
 	// SessionKey 是存檔的 HMAC-SHA512 金鑰,至少 entity.SessionKeyMin bytes;會被複製。給了就要給 Audit。
 	SessionKey []byte
+	// HostCalls 登記在父 process 執行、讓工具經 tc.Host 呼叫的函式(契約 host-call)。
+	// 名稱要符合工具名的規則;Parameters 規則同工具 schema;Run 必填,而且必須能併發。
+	HostCalls map[string]entity.HostCall
+	// HTTPHeaders 以主機為鍵,是宣告了 ToolDef.HTTPAuth 的工具經 tc.HTTP 連到該主機時由父 process 注入的 header(契約 tool-http-auth)。
+	// 每個值都加進機密遮蔽:回應交給工具前、工具結果送進模型前都換成 [REDACTED]。
+	HTTPHeaders map[string]map[string]string
 }
 
 // ProviderInfo 是目前 provider 的公開資訊;不交出 Stream。
@@ -125,10 +136,9 @@ func checkTools(defs []entity.ToolDef) (map[string]entity.ToolDef, error) {
 		if _, dup := tools[t.Name]; dup {
 			return nil, fmt.Errorf("工具名重複:%s", t.Name)
 		}
-		if t.Effects == entity.EffectsFS || t.Effects == entity.EffectsExec {
-			return nil, errors.New("專案 1 不支援 fs/exec 工具")
-		}
-		if t.Effects != entity.EffectsNone && t.Effects != entity.EffectsNetwork && t.Effects != entity.EffectsFSRead && t.Effects != entity.EffectsFSWrite {
+		switch t.Effects {
+		case entity.EffectsNone, entity.EffectsNetwork, entity.EffectsFSRead, entity.EffectsFSWrite, entity.EffectsFS, entity.EffectsExec:
+		default:
 			return nil, fmt.Errorf("工具 %s 的 effects 無法辨識", t.Name)
 		}
 		if _, err := entity.CompileSchema(t.Parameters); err != nil {
@@ -139,10 +149,83 @@ func checkTools(defs []entity.ToolDef) (map[string]entity.ToolDef, error) {
 		if err != nil {
 			return nil, fmt.Errorf("工具 %s 的 schema 無法複製:%w", t.Name, err)
 		}
-		t.Parameters, t.AuditArgs = params, slices.Clone(t.AuditArgs)
+		t.Parameters, t.AuditArgs, t.HostCalls, t.HTTPAuth = params, slices.Clone(t.AuditArgs), slices.Clone(t.HostCalls), slices.Clone(t.HTTPAuth)
 		tools[t.Name] = t
 	}
 	return tools, nil
+}
+
+// checkPlatform:fs、exec 工具只能在沙箱裡跑;runner 不是沙箱(沒有沙箱的平台)就拒絕。
+func checkPlatform(defs []entity.ToolDef, sandboxed bool) error {
+	for _, t := range defs {
+		if !sandboxed && (t.Effects == entity.EffectsFS || t.Effects == entity.EffectsExec) {
+			return errors.New("這個平台沒有沙箱，不支援 fs/exec 工具")
+		}
+	}
+	return nil
+}
+
+// checkHTTPHeaders 檢查並深複製 AgentOptions.HTTPHeaders,主機鍵照 Policy.Hosts 的比對方式轉小寫;回複本與所有金鑰值。
+// 依主機排序處理,錯誤訊息與正規化後撞鍵的結果才固定。
+func checkHTTPHeaders(headers map[string]map[string]string, hosts []string, defs []entity.ToolDef) (map[string]map[string]string, []string, error) {
+	allowed := map[string]bool{}
+	for _, h := range hosts {
+		allowed[strings.ToLower(h)] = true
+	}
+	out := map[string]map[string]string{}
+	var secrets []string
+	for _, h := range slices.Sorted(maps.Keys(headers)) {
+		k := strings.ToLower(h)
+		if !allowed[k] {
+			return nil, nil, fmt.Errorf("httpHeaders 的主機不在 policy.hosts:%s", h)
+		}
+		// 正規化後撞名不默默合併:哪個值會送出不能看 map 順序
+		if out[k] != nil {
+			return nil, nil, fmt.Errorf("httpHeaders 的主機重複:%s", h)
+		}
+		out[k] = map[string]string{}
+		names := map[string]bool{}
+		for _, name := range slices.Sorted(maps.Keys(headers[h])) {
+			v := headers[h][name]
+			// 訊息不帶值:值是金鑰
+			if !headerToken(name) {
+				return nil, nil, fmt.Errorf("httpHeaders 的 header 名稱不合法:%s %q", h, name)
+			}
+			if names[strings.ToLower(name)] {
+				return nil, nil, fmt.Errorf("httpHeaders 的 header 重複:%s %s", h, name)
+			}
+			if strings.ContainsAny(v, "\r\n\x00") {
+				return nil, nil, fmt.Errorf("httpHeaders 的 header 值不合法:%s %s", h, name)
+			}
+			// net/http 送出前會修剪頭尾空白;存修剪後的值,對方回顯時才遮得到
+			v = strings.Trim(v, " \t")
+			names[strings.ToLower(name)] = true
+			out[k][name] = v
+			secrets = append(secrets, v)
+		}
+	}
+	for _, t := range defs {
+		for _, h := range t.HTTPAuth {
+			if _, ok := out[strings.ToLower(h)]; !ok {
+				return nil, nil, fmt.Errorf("工具 %s 的 httpAuth 主機沒有設定 header:%s", t.Name, h)
+			}
+		}
+	}
+	return out, secrets, nil
+}
+
+// headerToken:header 名稱是 RFC 9110 的 token(非空,只含英數與 !#$%&'*+-.^_`|~)。
+func headerToken(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := range len(name) {
+		c := name[i]
+		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0) {
+			return false
+		}
+	}
+	return true
 }
 
 // maxLimit 是 2^53-1(Number.isSafeInteger 的上限)。
@@ -184,6 +267,8 @@ func checkLimits(l LimitsOptions) (entity.Limits, error) {
 		{"toolResultBytes", l.ToolResultBytes, d.ToolResultBytes, &out.ToolResultBytes},
 		{"maxModelCallsPerTurn", l.MaxModelCallsPerTurn, d.MaxModelCallsPerTurn, &out.MaxModelCallsPerTurn},
 		{"consentTimeoutMs", l.ConsentTimeoutMs, d.ConsentTimeoutMs, &out.ConsentTimeoutMs},
+		{"toolTimeoutMs", l.ToolTimeoutMs, d.ToolTimeoutMs, &out.ToolTimeoutMs},
+		{"hostCallsPerTool", l.HostCallsPerTool, d.HostCallsPerTool, &out.HostCallsPerTool},
 	} {
 		if *f.dst, err = limit(f.name, f.v, f.d); err != nil {
 			return out, err
@@ -227,17 +312,23 @@ type Agent struct {
 // NewAgent 檢查設定並組裝 agent;錯誤訊息是固定字串。
 //
 // newClient 依白名單建工具用的 HTTP client(由根套件傳 repository.NewHTTPClient;usecase 不呼叫實作)。
+// headers 是正規化(主機鍵小寫)後的 HTTPHeaders 複本:ctx 的 HTTPAuthFrom 含該主機才注入,回應裡的值交出前換成 [REDACTED]。
 // 擋下的連線要寫進 audit(egress_block)。nil 回錯,絕不退化成沒有白名單。
 //
 // newFS 依 Policy.ReadDirs 建工具用的唯讀檔案 reader(由根套件傳 repository.NewFSReader),回 reader 與關閉函式;
 // ReadDirs 不合法時回錯,NewAgent 照樣回錯。擋下的讀檔要寫進 audit(fs_block)。nil 回錯。
 //
 // newWrite 依 Policy.WriteDirs 建工具用的檔案 writer(由根套件傳 repository.NewFSWriter),規則同 newFS。nil 回錯。
+//
+// newRunner 依 Policy.Exec 建執行工具的 runner(根套件依編譯目標選),拿到的 exec 是複本。nil 回錯。
+// 其他檢查都過、資料夾開好之後才呼叫;Tools 為空時不呼叫(不建 runner、不檢查 Policy.Exec)。
+// runner 的 Sandboxed() 是 false 時,有 fs、exec 工具就回錯。
 func NewAgent(
 	o AgentOptions,
-	newClient func(hosts []string, audit entity.AuditSink) entity.HTTPClient,
+	newClient func(hosts []string, headers map[string]map[string]string, audit entity.AuditSink) entity.HTTPClient,
 	newFS func(dirs []string, audit entity.AuditSink) (entity.FSReader, func() error, error),
 	newWrite func(dirs []string, audit entity.AuditSink) (entity.FSWriter, func() error, error),
+	newRunner func(exec []string, audit entity.AuditSink) (ToolRunner, error),
 ) (*Agent, error) {
 	if newClient == nil {
 		return nil, errors.New("缺少 HTTP client 工廠")
@@ -248,7 +339,14 @@ func NewAgent(
 	if newWrite == nil {
 		return nil, errors.New("缺少檔案 writer 工廠")
 	}
+	if newRunner == nil {
+		return nil, errors.New("缺少工具 runner 工廠")
+	}
 	tools, err := checkTools(o.Tools)
+	if err != nil {
+		return nil, err
+	}
+	hostCalls, err := checkHostCalls(o.HostCalls, o.Tools)
 	if err != nil {
 		return nil, err
 	}
@@ -272,19 +370,23 @@ func NewAgent(
 		}
 	}
 	policy := entity.Policy{
-		Tools: active, Hosts: slices.Clone(p.Hosts), ReadDirs: slices.Clone(p.ReadDirs), WriteDirs: slices.Clone(p.WriteDirs),
+		Tools: active, Hosts: slices.Clone(p.Hosts), ReadDirs: slices.Clone(p.ReadDirs), WriteDirs: slices.Clone(p.WriteDirs), Exec: slices.Clone(p.Exec),
 		Rules: slices.Clone(p.Rules), Limits: limits, AuditFailure: p.AuditFailure, PublicReason: p.PublicReason, Confirm: p.Confirm,
+	}
+	httpHeaders, secrets, err := checkHTTPHeaders(o.HTTPHeaders, policy.Hosts, o.Tools)
+	if err != nil {
+		return nil, err
 	}
 	// 需要同意卻沒人能問、或同意了卻記不下來:建立時就失敗,不留到執行時才每次拒絕
 	needConsent := p.Confirm != nil
 	for _, t := range tools {
-		needConsent = needConsent || t.Effects == entity.EffectsFSWrite
+		needConsent = needConsent || t.Effects == entity.EffectsFSWrite || t.Effects == entity.EffectsFS || t.Effects == entity.EffectsExec
 	}
 	if needConsent && o.Consent == nil {
-		return nil, errors.New("有 fs-write 工具或 policy.confirm 時,consent 必填")
+		return nil, errors.New("有 fs-write、fs、exec 工具或 policy.confirm 時,consent 必填")
 	}
 	if needConsent && o.Audit == nil {
-		return nil, errors.New("有 fs-write 工具或 policy.confirm 時,audit 必填(同意要留紀錄)")
+		return nil, errors.New("有 fs-write、fs、exec 工具或 policy.confirm 時,audit 必填(同意要留紀錄)")
 	}
 
 	if len(o.Providers) == 0 {
@@ -346,7 +448,7 @@ func NewAgent(
 	if o.Masking != nil {
 		masking = *o.Masking
 	}
-	// 最後才開:前面任何檢查失敗都不會留下開著的資料夾
+	// 檢查都過了才開:前面任何檢查失敗都不會留下開著的資料夾
 	fsRead, closeFS, err := newFS(policy.ReadDirs, audit)
 	if err != nil {
 		return nil, err
@@ -357,6 +459,24 @@ func NewAgent(
 		return nil, err
 	}
 	a.closeFS = func() error { return errors.Join(closeFS(), closeWrite()) }
+	// 其他檢查都過、資料夾也開好了才建 runner(沙箱 runner 會試跑 locker,沒有沙箱的平台會寫 sandbox_unavailable);
+	// 之後失敗就關掉已開的資料夾。Tools 為空時不建 runner、不檢查 Policy.Exec
+	runner := InProcessRunner()
+	if len(tools) > 0 {
+		r, err := newRunner(slices.Clone(policy.Exec), audit)
+		// 工廠回 (nil, nil) 不能悄悄退回同一個 process 跑(ToolExecDeps.Runner nil 的意思):那等於繞過沙箱
+		if err == nil && r == nil {
+			err = errors.New("工具 runner 工廠沒有回傳 runner")
+		}
+		if err == nil {
+			err = checkPlatform(o.Tools, r.Sandboxed())
+		}
+		if err != nil {
+			_ = a.closeFS()
+			return nil, err
+		}
+		runner = r
+	}
 	a.sessionKey = bytes.Clone(o.SessionKey)
 	restore, maskSet, book := o.Restore, entity.NewMaskSet(), entity.NewNumberBook(entity.DefaultNumberBookMax)
 	failReason := ""
@@ -372,9 +492,10 @@ func NewAgent(
 	a.deps = TurnDeps{
 		AgentID: "main", System: o.System, LeakSources: leakSources, LeakAllow: slices.Clone(o.LeakAllow),
 		Tools: tools, Policy: policy, Budget: entity.NewBudget(limits, restore), Audit: audit, Emit: &Emitter{},
-		HTTP: newClient(policy.Hosts, audit), FS: fsRead, Write: fsWrite, Consent: o.Consent,
+		HTTP: newClient(policy.Hosts, httpHeaders, audit), FS: fsRead, Write: fsWrite, Consent: o.Consent,
 		MaskSet: maskSet, Masking: masking, Rewrite: o.Rewrite, Verifiers: slices.Clone(o.Verifiers),
-		NumberBook: book, Units: slices.Clone(o.NumberUnits),
+		NumberBook: book, Units: slices.Clone(o.NumberUnits), Runner: runner,
+		HostCalls: hostCalls, Secrets: secrets,
 	}
 	if failReason != "" {
 		// 稽核寫不進去(含 panic)也不改變結果:已經鎖死了

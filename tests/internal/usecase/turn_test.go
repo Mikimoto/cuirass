@@ -671,8 +671,16 @@ func TestRunTurn(t *testing.T) {
 		if len(reqs) != 3 {
 			t.Fatal(len(reqs))
 		}
-		sent := jsonStr(t, reqs[2].Messages)
-		if !strings.Contains(sent, "555.5") || strings.Contains(sent, "9876") {
+		// Ts 是毫秒時間戳,可能剛好含 9876:清掉再比,其他欄位照樣檢查
+		msgs := slices.Clone(reqs[2].Messages)
+		for i := range msgs {
+			msgs[i].Ts = 0
+		}
+		sent := jsonStr(t, msgs)
+		if !strings.Contains(sent, "555.5") {
+			t.Fatal("回答 555.5 沒送出")
+		}
+		if strings.Contains(sent, "9876") {
 			t.Fatal("殘段外流")
 		}
 	})
@@ -1543,5 +1551,26 @@ func TestTurnUserNumbersDeduped(t *testing.T) {
 	}
 	if n := len(v); n != 2 {
 		t.Fatalf("去重後應只有 2 筆,得到 %d", n)
+	}
+}
+
+// 工具逾時不結束這輪:工具結果是「工具執行逾時」,模型接著回答,這輪以 done 結束。
+func TestTurnContinuesAfterToolTimeout(t *testing.T) {
+	tool := echoTool(nil)
+	tool.Execute = func(ctx context.Context, _ map[string]any, _ entity.ToolCtx) (entity.ToolOutput, error) {
+		<-ctx.Done()
+		return entity.ToolOutput{}, ctx.Err()
+	}
+	h := newTurnH(turnOpts{
+		script: []stubp.Step{{ToolCall: &stubp.Call{Name: "t"}}, {Text: "完"}},
+		limits: func(l *entity.Limits) { l.ToolTimeoutMs = 50 },
+		tool:   &tool,
+	})
+	res := h.run(t, nil, userMsg("hi", entity.Local))
+	if res.StopReason != "done" || lastText(res.Messages) != "完" || h.rec.audit("tool_timeout") == nil {
+		t.Fatalf("%s %v", res.StopReason, h.rec.kinds())
+	}
+	if !strings.Contains(lastText(res.Messages[:len(res.Messages)-1]), "工具執行逾時") {
+		t.Fatal(res.Messages)
 	}
 }

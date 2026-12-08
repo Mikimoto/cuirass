@@ -49,6 +49,8 @@ func provider(out io.Writer) (*cuirass.Provider, error) {
 }
 
 func main() {
+	// 一定要在 main 開頭:沙箱的子 process 也是這個 binary,經這裡找到工具、執行後結束,不會往下跑。
+	cuirass.SandboxMain(Tools())
 	if err := run(os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "錯誤:", err)
 		os.Exit(1)
@@ -101,7 +103,11 @@ func run(out io.Writer) error {
 
 	fmt.Fprintln(out, "--- 稽核紀錄 ---")
 	for _, e := range audit.Events() {
-		fmt.Fprintln(out, " ", e.Kind, e.Tool, orDash(e.Args["order_id"]), orDash(e.Reason))
+		kind := e.Kind
+		if e.Name != "" { // host_call 帶主機呼叫名稱
+			kind += ":" + e.Name
+		}
+		fmt.Fprintln(out, " ", kind, e.Tool, orDash(e.Args["order_id"]), orDash(e.Reason))
 	}
 	return nil
 }

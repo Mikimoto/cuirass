@@ -3,6 +3,8 @@
 package repository
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"io"
@@ -11,6 +13,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -481,5 +485,218 @@ func TestProviderClient(t *testing.T) {
 	}
 	if c := ProviderClient(nil, entity.Local); c.CheckRedirect == nil || c.CheckRedirect(nil, nil) != http.ErrUseLastResponse {
 		t.Fatal("一律不跟隨轉址")
+	}
+}
+
+// authServer:TLS 伺服器;憑證涵蓋 example.com,client 把任何主機都撥到它。handler 收到的請求交給 h。
+func authServer(t *testing.T, h http.HandlerFunc, headers map[string]map[string]string) entity.HTTPClient {
+	t.Helper()
+	srv := httptest.NewTLSServer(h)
+	t.Cleanup(srv.Close)
+	tr := srv.Client().Transport.(*http.Transport).Clone()
+	tr.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+	}
+	return NewHTTPClient(HTTPClientOptions{Hosts: []string{"Example.com", "other.example"}, HTTP: &http.Client{Transport: tr}, Headers: headers})
+}
+
+// 只有 ctx 帶了該主機(不分大小寫)才注入;沒宣告、或宣告的是別的主機都不加。
+func TestHTTPAuthInjectsDeclared(t *testing.T) {
+	var got []string
+	h := authServer(t, func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Header.Get("X-Key"))
+	}, map[string]map[string]string{"EXAMPLE.com": {"X-Key": "secret-value-1"}})
+	for _, ctx := range []context.Context{
+		entity.WithHTTPAuth(context.Background(), []string{"example.COM"}),
+		context.Background(),
+		entity.WithHTTPAuth(context.Background(), []string{"other.example"}),
+	} {
+		if _, err := h(ctx, "https://Example.com/x", entity.HTTPOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !reflect.DeepEqual(got, []string{"secret-value-1", "", ""}) {
+		t.Fatal(got)
+	}
+}
+
+// 工具自己帶同名 header(名稱大小寫不同)→ 以設定值為準,只送一個值。
+func TestHTTPAuthOverridesToolHeader(t *testing.T) {
+	var got []string
+	h := authServer(t, func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Values("X-Key")
+	}, map[string]map[string]string{"example.com": {"X-Key": "secret-value-1"}})
+	ctx := entity.WithHTTPAuth(context.Background(), []string{"example.com"})
+	if _, err := h(ctx, "https://example.com/x", entity.HTTPOptions{Headers: map[string]string{"x-key": "fake", "X-Other": "o"}}); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, []string{"secret-value-1"}) {
+		t.Fatal(got)
+	}
+}
+
+// 伺服器回顯:回應 header 值與 body 裡的每個金鑰值(含別的主機的、長度小於 8 的、互相包含的)都換成 [REDACTED]。
+func TestHTTPAuthRedactsEcho(t *testing.T) {
+	h := authServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Echo", "got "+r.Header.Get("X-Key"))
+		_, _ = io.WriteString(w, "a "+r.Header.Get("X-Key")+" b abc1 c abc1-long-secret d")
+	}, map[string]map[string]string{"example.com": {"X-Key": "secret-value-1", "X-Short": "abc1"}, "other.example": {"A": "abc1-long-secret"}})
+	ctx := entity.WithHTTPAuth(context.Background(), []string{"example.com"})
+	r, err := h(ctx, "https://example.com/x", entity.HTTPOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Headers["x-echo"] != "got [REDACTED]" || r.Body != "a [REDACTED] b [REDACTED] c [REDACTED] d" {
+		t.Fatalf("%q %q", r.Headers["x-echo"], r.Body)
+	}
+}
+
+// README 的寫法 "Bearer <key>":伺服器只回顯 key 本身(不帶 Bearer)時,交給工具的回應也遮掉。
+func TestHTTPAuthRedactsBareToken(t *testing.T) {
+	h := authServer(t, func(w http.ResponseWriter, r *http.Request) {
+		key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		w.Header().Set("X-Echo", key)
+		_, _ = io.WriteString(w, "invalid key "+key)
+	}, map[string]map[string]string{"example.com": {"Authorization": "Bearer sk-abc123456789"}})
+	r, err := h(entity.WithHTTPAuth(context.Background(), []string{"example.com"}), "https://example.com/x", entity.HTTPOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Headers["x-echo"] != "[REDACTED]" || r.Body != "invalid key [REDACTED]" {
+		t.Fatalf("%q %q", r.Headers["x-echo"], r.Body)
+	}
+}
+
+// 工具不能要壓縮或切段來繞過遮蔽:Range、If-Range 一律刪掉,Accept-Encoding 一律是 identity;
+// 回應的 Content-Encoding(每一行、逗號分隔的每個值)有任何非 identity、或是 206 → 回錯,不交出 body。
+func TestHTTPAuthNoEncodingOrRange(t *testing.T) {
+	var seen http.Header
+	mode := ""
+	h := authServer(t, func(w http.ResponseWriter, r *http.Request) {
+		seen = r.Header.Clone()
+		echo := "echo " + r.Header.Get("X-Key")
+		gz := func(b []byte) []byte {
+			var buf bytes.Buffer
+			g := gzip.NewWriter(&buf)
+			_, _ = g.Write(b)
+			_ = g.Close()
+			return buf.Bytes()
+		}
+		switch mode {
+		case "br":
+			w.Header().Set("Content-Encoding", "br")
+		case "identity+gzip": // 只看第一行會放行
+			w.Header()["Content-Encoding"] = []string{"identity", "gzip"}
+			_, _ = w.Write(gz([]byte(echo)))
+			return
+		case "gzip+gzip": // 壓兩層:transport 若解壓只解一層
+			w.Header()["Content-Encoding"] = []string{"gzip", "gzip"}
+			_, _ = w.Write(gz(gz([]byte(echo))))
+			return
+		case "list": // 同一行逗號分隔
+			w.Header().Set("Content-Encoding", "identity, GZIP")
+			_, _ = w.Write(gz([]byte(echo)))
+			return
+		case "206":
+			w.Header().Set("Content-Range", "bytes 0-3/20")
+			w.WriteHeader(http.StatusPartialContent)
+			echo = echo[:4]
+		default:
+			if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+				w.Header().Set("Content-Encoding", "gzip")
+				g := gzip.NewWriter(w)
+				_, _ = io.WriteString(g, echo)
+				_ = g.Close()
+				return
+			}
+		}
+		_, _ = io.WriteString(w, echo)
+	}, map[string]map[string]string{"example.com": {"X-Key": "secret-value-1"}})
+	ctx := entity.WithHTTPAuth(context.Background(), []string{"example.com"})
+	opts := entity.HTTPOptions{Headers: map[string]string{"Accept-Encoding": "gzip", "Range": "bytes=5-9", "If-Range": "x"}}
+	r, err := h(ctx, "https://example.com/x", opts)
+	if err != nil || r.Body != "echo [REDACTED]" {
+		t.Fatalf("%q %v", r.Body, err)
+	}
+	if seen.Get("Range") != "" || seen.Get("If-Range") != "" || seen.Get("Accept-Encoding") != "identity" {
+		t.Fatal(seen)
+	}
+	for _, m := range []string{"br", "206", "identity+gzip", "gzip+gzip", "list"} {
+		mode = m
+		if r, err := h(ctx, "https://example.com/x", opts); err == nil || r.Body != "" {
+			t.Fatalf("%s:%q %v", m, r.Body, err)
+		}
+	}
+}
+
+type errTransport struct{ msg string }
+
+func (e errTransport) RoundTrip(*http.Request) (*http.Response, error) { return nil, errors.New(e.msg) }
+
+// 連線錯誤的訊息含設定的金鑰(例如對方在壞掉的狀態列回顯 header)時,交給工具的錯誤也遮掉。
+func TestHTTPErrorRedactsConfiguredKey(t *testing.T) {
+	h := NewHTTPClient(HTTPClientOptions{Hosts: []string{"example.com"},
+		HTTP:    &http.Client{Transport: errTransport{"bad status: Bearer sk-abc123456789 / sk-abc123456789"}},
+		Headers: map[string]map[string]string{"example.com": {"Authorization": "Bearer sk-abc123456789"}}})
+	_, err := h(entity.WithHTTPAuth(context.Background(), []string{"example.com"}), "https://example.com/x", entity.HTTPOptions{})
+	if err == nil || strings.Contains(err.Error(), "sk-abc123456789") || !strings.Contains(err.Error(), "[REDACTED]") {
+		t.Fatalf("%v", err)
+	}
+}
+
+// 一般規則只匹配到金鑰的一段時(例如 slack token 在 . 處停),整串金鑰仍要換掉,不能留下後半段。
+func TestHTTPErrorRedactsKeyBeforePatterns(t *testing.T) {
+	key := "xoxb-1234567890abc.tailpart"
+	h := NewHTTPClient(HTTPClientOptions{Hosts: []string{"example.com"},
+		HTTP:    &http.Client{Transport: errTransport{"bad status: " + key}},
+		Headers: map[string]map[string]string{"example.com": {"X-Key": key}}})
+	_, err := h(entity.WithHTTPAuth(context.Background(), []string{"example.com"}), "https://example.com/x", entity.HTTPOptions{})
+	if err == nil || strings.Contains(err.Error(), "tailpart") {
+		t.Fatalf("%v", err)
+	}
+}
+
+// 金鑰是鍵名的一段(X-Key 值 "pass"):錯誤訊息裡的 "password" 值仍被依鍵名的規則遮掉,金鑰本身也換掉。
+func TestHTTPErrorKeyInsideKeyName(t *testing.T) {
+	h := NewHTTPClient(HTTPClientOptions{Hosts: []string{"example.com"},
+		HTTP:    &http.Client{Transport: errTransport{`bad: {"password":"hunter2-xyz"} pass`}},
+		Headers: map[string]map[string]string{"example.com": {"X-Key": "pass"}}})
+	_, err := h(entity.WithHTTPAuth(context.Background(), []string{"example.com"}), "https://example.com/x", entity.HTTPOptions{})
+	if err == nil || strings.Contains(err.Error(), "hunter2") || strings.Contains(err.Error(), " pass") {
+		t.Fatalf("%v", err)
+	}
+}
+
+// Go 的 HTTP 解析錯誤用 %q 引用伺服器送來的位元組(例如狀態碼):金鑰含引號、反斜線、tab 時以跳脫後的形式出現,
+// 也要遮掉,不能讓工具從錯誤還原金鑰。
+func TestHTTPErrorRedactsGoQuotedKey(t *testing.T) {
+	key := "p\"w\\d\tkey-1234"
+	h := NewHTTPClient(HTTPClientOptions{Hosts: []string{"example.com"},
+		HTTP:    &http.Client{Transport: errTransport{"malformed HTTP status code " + strconv.Quote(key)}},
+		Headers: map[string]map[string]string{"example.com": {"X-Key": key}}})
+	_, err := h(entity.WithHTTPAuth(context.Background(), []string{"example.com"}), "https://example.com/x", entity.HTTPOptions{})
+	if q := strconv.Quote(key); err == nil || strings.Contains(err.Error(), q[1:len(q)-1]) || strings.Contains(err.Error(), "key-1234") {
+		t.Fatalf("%v", err)
+	}
+}
+
+// 伺服器把金鑰回顯在 header 名稱裡:Go 會把名稱正規化大小寫,所以不分大小寫比對,含金鑰的 header 整個丟掉。
+func TestHTTPAuthDropsKeyInHeaderName(t *testing.T) {
+	h := authServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Echo-"+r.Header.Get("X-Num"), "accepted")
+		w.Header().Set("X-Echo-"+r.Header.Get("X-Mix"), "accepted")
+		w.Header().Set("X-Plain", "ok")
+	}, map[string]map[string]string{"example.com": {"X-Num": "12345678901234567890", "X-Mix": "AbCdEfGh-KeY"}})
+	r, err := h(entity.WithHTTPAuth(context.Background(), []string{"example.com"}), "https://example.com/x", entity.HTTPOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k := range r.Headers {
+		if strings.Contains(k, "12345678901234567890") || strings.Contains(k, "abcdefgh-key") {
+			t.Fatalf("header 名稱含金鑰:%q", k)
+		}
+	}
+	if r.Headers["x-plain"] != "ok" {
+		t.Fatalf("一般 header 不見了:%v", r.Headers)
 	}
 }

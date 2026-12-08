@@ -29,7 +29,8 @@ behaviors: [fs-write-allowlist]
 
 有效期
 
-- 框架發給工具的 `Write` 只在這次工具呼叫期間有效。呼叫結束（`Execute` 一返回或 panic，在框架讀它回的 error、panic 值之前；或中止、逾時時框架放棄等待）就撤銷。
+- 框架發給工具的 `Write` 只在這次工具呼叫期間有效。呼叫結束（`Execute` 一返回或 panic，在框架讀它回的 error、panic 值之前；或中止、逾時時框架放棄等待）就撤銷。沙箱裡跑時，`tc.Write` 由父 process 代辦，收到結果、子 process 結束或被殺（先到者）就撤銷（見 `tool-sandbox`）。
+- 宣告 `EffectsFS` 的工具也拿到能用的 `tc.Write`，規則同上；`EffectsExec` 的工具拿不到。
 - 撤銷後呼叫（例如工具把 `tc.Write` 存進背景 goroutine 或留到下一輪）→ 回 `寫檔失敗`，不寫任何東西，寫一筆 `{Kind:"fs_block", Tool, Agent, Reason:"revoked"}`。
 - 這一輪的 ctx 已中止時，不管工具傳進來的是哪個 ctx（包括 `context.Background()`）都不寫，回取消錯誤（第 8 點），不記 `revoked`。中止時框架也會撤銷，但呼叫是因中止結束的，之後的寫入都回取消錯誤；呼叫正常返回後才寫（就算 turn 之後結束、ctx 已取消）一律算撤銷後呼叫，記 `revoked`。
 - 殘留空檔：最後一次檢查通過之後、`Rename` 完成之前才撤銷或中止，這次寫入仍會完成。
@@ -59,4 +60,4 @@ behaviors: [fs-write-allowlist]
 
 不沿用 setuid 等位元：模型寫的內容不該繼承原檔的特權。暫存檔一律先用 0600 建立，改名前才改成最終權限：寫到一半被取消時，暫存檔刪掉之前其他使用者也讀不到內容。新檔要套用 umask，但 `syscall.Umask` 會短暫改到整個行程的 umask，所以改用空探測檔問系統。
 
-這不是沙箱：工具自己呼叫 `os.WriteFile` 擋不到。這份契約只保證透過 `tc.Write` 的寫入受白名單與同意限制。
+`tc.Write` 本身不是沙箱：這份契約只保證透過 `tc.Write` 的寫入受白名單與同意限制。工具自己呼叫 `os.WriteFile` 要靠沙箱擋（見 `tool-sandbox`：Linux、macOS 上 `fs-write` 工具不能直接寫任何檔案）；沒有沙箱的平台擋不到。

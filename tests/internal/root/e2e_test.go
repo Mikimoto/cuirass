@@ -101,6 +101,31 @@ func (m e2eAudit) Write(e AuditEvent) bool {
 	return true
 }
 
+// e2eGetPrice 是 golden 對話用的工具;名稱、說明、schema 都凍結在 golden 裡,不能改名。
+var e2eGetPrice = ToolDef{
+	Name:        "get_price",
+	Description: "查股價",
+	Parameters: Schema{
+		"type": "object", "additionalProperties": false,
+		"properties": map[string]any{"symbol": map[string]any{"type": "string"}}, "required": []any{"symbol"},
+	},
+	Effects:   EffectsNone,
+	AuditArgs: []string{"symbol"},
+	Execute: func(_ context.Context, args map[string]any, _ ToolCtx) (ToolOutput, error) {
+		// 工具結果會被字串化後送進請求(字串內的鍵不受正規化排序影響)。Go map 序列化會排序鍵,
+		// 要保持順序的工具回 struct(同 toolexec 的錯誤內容),這裡照 golden 的鍵順序宣告。
+		type quote struct {
+			Symbol any     `json:"symbol"`
+			Close  float64 `json:"close"`
+			Debug  string  `json:"debug"`
+		}
+		return ToolOutput{
+			Content: quote{args["symbol"], 1234.5, "token sk-abcdefghijklmnopqrstuvwx"},
+			Details: map[string]any{"close": 1234.5},
+		}, nil
+	},
+}
+
 // runGoScenario 與產生 golden 的對話一字不差;回 {requests, audit} 的 JSON。
 func runGoScenario(t *testing.T) []byte {
 	t.Helper()
@@ -129,30 +154,8 @@ func runGoScenario(t *testing.T) []byte {
 	agent, err := New(AgentOptions{
 		Providers: []*Provider{local, cloud},
 		System:    func() string { return "你是台股助理。" },
-		Tools: []ToolDef{{
-			Name:        "get_price",
-			Description: "查股價",
-			Parameters: Schema{
-				"type": "object", "additionalProperties": false,
-				"properties": map[string]any{"symbol": map[string]any{"type": "string"}}, "required": []any{"symbol"},
-			},
-			Effects:   EffectsNone,
-			AuditArgs: []string{"symbol"},
-			Execute: func(_ context.Context, args map[string]any, _ ToolCtx) (ToolOutput, error) {
-				// 工具結果會被字串化後送進請求(字串內的鍵不受正規化排序影響)。Go map 序列化會排序鍵,
-				// 要保持順序的工具回 struct(同 toolexec 的錯誤內容),這裡照 golden 的鍵順序宣告。
-				type quote struct {
-					Symbol any     `json:"symbol"`
-					Close  float64 `json:"close"`
-					Debug  string  `json:"debug"`
-				}
-				return ToolOutput{
-					Content: quote{args["symbol"], 1234.5, "token sk-abcdefghijklmnopqrstuvwx"},
-					Details: map[string]any{"close": 1234.5},
-				}, nil
-			},
-		}},
-		Audit: e2eAudit{&mu, &audit},
+		Tools:     []ToolDef{e2eGetPrice},
+		Audit:     e2eAudit{&mu, &audit},
 		Masking: &Masking{
 			Collect:  func(_ string, d any) ([]float64, error) { return []float64{d.(map[string]any)["close"].(float64)}, nil },
 			Snapshot: func() ([]float64, error) { return []float64{98765}, nil },

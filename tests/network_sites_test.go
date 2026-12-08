@@ -31,6 +31,11 @@ func allowedNet(rel string) bool {
 	return rel == "internal/repository/http.go" || rel == "internal/repository/sse.go" || strings.HasPrefix(rel, "internal/repository/providers/")
 }
 
+// allowedUnsafe:唯一可以 import unsafe 的檔(landlock、seccomp 的系統呼叫)。其他禁用套件照樣檢查。
+func allowedUnsafe(rel string) bool {
+	return rel == "internal/repository/sandbox/sys_linux.go"
+}
+
 // bannedPkg:能開連線的套件。net/url、net/netip 這類純解析的不算。
 // reflect、unsafe 也算:用它們可以繞過型別檢查呼叫連線方法(reflect.ValueOf(c).MethodByName("Do"))。框架目前沒有非測試檔用到。
 func bannedPkg(p string) bool {
@@ -55,10 +60,11 @@ func bannedType(t types.Type) bool {
 
 // fileViolations 回一個檔案裡的連線點。info 為 nil = 只看 import(沒進這次建置的檔案)。
 func fileViolations(fset *token.FileSet, rel string, f *ast.File, info *types.Info) []string {
+	banned := func(p string) bool { return bannedPkg(p) && !(p == "unsafe" && allowedUnsafe(rel)) }
 	var out []string
 	for _, im := range f.Imports {
 		p, _ := strconv.Unquote(im.Path.Value)
-		if bannedPkg(p) {
+		if banned(p) {
 			out = append(out, fset.Position(im.Pos()).String()+": import "+p)
 		}
 	}
@@ -71,7 +77,7 @@ func fileViolations(fset *token.FileSet, rel string, f *ast.File, info *types.In
 			return true
 		}
 		obj := info.Uses[id]
-		if obj == nil || obj.Pkg() == nil || !bannedPkg(obj.Pkg().Path()) {
+		if obj == nil || obj.Pkg() == nil || !banned(obj.Pkg().Path()) {
 			return true
 		}
 		out = append(out, fset.Position(id.Pos()).String()+": "+obj.String())
@@ -100,15 +106,34 @@ func fileViolations(fset *token.FileSet, rel string, f *ast.File, info *types.In
 	return slices.Compact(out)
 }
 
+// typeCheck 型別檢查一個套件,回所有型別錯誤(出錯後照樣檢查下去,其他檔的 Info 仍可用)。
+func typeCheck(imp types.Importer, fset *token.FileSet, importPath string, files []*ast.File) (*types.Info, []types.Error) {
+	info := &types.Info{Uses: map[*ast.Ident]types.Object{}, Types: map[ast.Expr]types.TypeAndValue{}, Instances: map[*ast.Ident]types.Instance{}}
+	var errs []types.Error
+	conf := types.Config{Importer: imp, Error: func(err error) { errs = append(errs, err.(types.Error)) }}
+	_, _ = conf.Check(importPath, fset, files, info)
+	return info, errs
+}
+
 // checkFiles 型別檢查一個套件;型別錯誤就失敗(否則 Uses 是空的,掃描會默默通過)。
 func checkFiles(t *testing.T, imp types.Importer, fset *token.FileSet, importPath string, files []*ast.File) *types.Info {
 	t.Helper()
-	info := &types.Info{Uses: map[*ast.Ident]types.Object{}, Types: map[ast.Expr]types.TypeAndValue{}, Instances: map[*ast.Ident]types.Instance{}}
-	conf := types.Config{Importer: imp}
-	if _, err := conf.Check(importPath, fset, files, info); err != nil {
-		t.Fatalf("型別檢查 %s 失敗:%v", importPath, err)
+	info, errs := typeCheck(imp, fset, importPath, files)
+	if len(errs) > 0 {
+		t.Fatalf("型別檢查 %s 失敗:%v", importPath, errs[0])
 	}
 	return info
+}
+
+// importOnlyFallback:只在別的 GOOS 編、用本機標準函式庫型別檢查會失敗(例如用到那個 GOOS 才有的 syscall 常數)的檔 → 那個 GOOS。
+// 只有在那個 GOOS 的 context 型別檢查失敗、而且錯誤都出在清單裡的檔時,這些檔才退回只檢查 import 清單;
+// 其他檔照常型別檢查。清單寫死:新加的檔不會默默被放過。
+var importOnlyFallback = map[string]string{
+	"internal/repository/sandbox/lock_darwin.go":    "darwin",
+	"internal/repository/sandbox/profile_darwin.go": "darwin",
+	"internal/repository/sandbox/stage1_darwin.go":  "darwin",
+	"internal/repository/sandbox/stage1_linux.go":   "linux",
+	"internal/repository/sandbox/sys_linux.go":      "linux",
 }
 
 // 兩個測試共用一個 importer:標準函式庫只從原始碼型別檢查一次。
@@ -184,6 +209,25 @@ func H(t http.RoundTripper, r *http.Request) { t.RoundTrip(r) }`,
 	if v := fileViolations(fset, "usecase/x.go", byName["field.go"], info); !slices.ContainsFunc(v, func(s string) bool { return strings.Contains(s, "Do") }) {
 		t.Errorf("field.go:%v", v)
 	}
+	// unsafe:只有 sys_linux.go 例外,reflect 不例外
+	uf, err := parser.ParseFile(fset, "u.go", `package p; import ("reflect"; "unsafe"); var _ = unsafe.Sizeof(0); var _ = reflect.TypeOf(0)`, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uinfo := checkFiles(t, imp, fset, modulePath+"/zz_unsafe", []*ast.File{uf})
+	if v := fileViolations(fset, "usecase/x.go", uf, uinfo); !slices.ContainsFunc(v, func(s string) bool { return strings.Contains(s, "unsafe") }) {
+		t.Errorf("一般檔案的 unsafe 要被抓到:%v", v)
+	}
+	for _, info := range []*types.Info{uinfo, nil} {
+		v := fileViolations(fset, "internal/repository/sandbox/sys_linux.go", uf, info)
+		if slices.ContainsFunc(v, func(s string) bool { return strings.Contains(s, "unsafe") }) || !slices.ContainsFunc(v, func(s string) bool { return strings.Contains(s, "reflect") }) {
+			t.Errorf("sys_linux.go 只放行 unsafe(info nil = %v):%v", info == nil, v)
+		}
+	}
+	if allowedUnsafe("internal/repository/sandbox/lock_linux.go") || allowedNet("internal/repository/sandbox/sys_linux.go") {
+		t.Error("unsafe 例外只給 sys_linux.go,也不放行網路")
+	}
+
 	// golang.org/x/net 的 import(只做語法檢查:go.mod 沒有這個依賴)
 	xf, err := parser.ParseFile(fset, "xnet.go", `package p; import _ "golang.org/x/net/proxy"`, 0)
 	if err != nil {
@@ -218,19 +262,27 @@ func TestNetworkSites(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 若哪天這裡因只在 windows 編的檔用到 windows 專屬 API(如 syscall)而型別檢查失敗,是本機標準函式庫的限制,不是違規:
-	// 改成那個檔另外處理(或用該 GOOS 的 importer)。
-	// 兩種建置設定各型別檢查一次(本機 + 另一個 GOOS),build tag 排除的檔(例如 auditfile_other.go)也要過型別檢查;
-	// 兩種都沒選到的檔直接失敗,新加的 tag 檔不會默默只剩 import 檢查。另一個 GOOS 的檔用本機的標準函式庫型別檢查。
-	// 兩種設定都帶 test tag,否則 testing.go 這類只在測試建置才編的檔兩種都選不到。
+	// 每種建置設定各型別檢查一次:本機、windows,再加 linux/darwin 中本機以外的那一個。build tag 排除的檔
+	// (例如 auditfile_other.go、stage1_linux.go)也要過型別檢查;都沒選到的檔直接失敗,新加的 tag 檔不會默默只剩 import 檢查。
+	// 別的 GOOS 的檔用本機的標準函式庫型別檢查;因此失敗的只有 importOnlyFallback 列的檔能退回只檢查 import。
+	// 所有設定都帶 test tag,否則 testing.go 這類只在測試建置才編的檔都選不到。
 	cur := build.Default
 	cur.BuildTags = append(slices.Clone(cur.BuildTags), "test")
-	alt := cur
-	alt.GOOS = "windows"
-	if cur.GOOS == "windows" {
-		alt.GOOS = "linux"
+	contexts := []*build.Context{&cur}
+	var goos []string
+	for _, g := range []string{"windows", "linux", "darwin"} {
+		if g != cur.GOOS {
+			c := cur
+			c.GOOS = g
+			contexts = append(contexts, &c)
+			goos = append(goos, g)
+		}
 	}
-	contexts := []*build.Context{&cur, &alt}
+	for rel := range importOnlyFallback {
+		if !slices.Contains(dirs[path.Dir(rel)], rel) {
+			t.Errorf("importOnlyFallback 的 %s 不存在,從清單拿掉", rel)
+		}
+	}
 
 	var hits, bad []string
 	nfiles := 0
@@ -264,12 +316,24 @@ func TestNetworkSites(t *testing.T) {
 			if len(files) == 0 {
 				continue
 			}
-			info := checkFiles(t, imp, fset, importPath+" ("+ctx.GOOS+")", files)
+			info, errs := typeCheck(imp, fset, importPath+" ("+ctx.GOOS+")", files)
+			importOnly := map[string]bool{}
+			for _, e := range errs {
+				rel := filepath.ToSlash(e.Fset.Position(e.Pos).Filename)
+				if ctx == &cur || importOnlyFallback[rel] != ctx.GOOS {
+					t.Fatalf("型別檢查 %s (%s) 失敗:%v", importPath, ctx.GOOS, e)
+				}
+				importOnly[rel] = true
+			}
 			for _, rel := range rels {
 				if found[rel] == nil {
 					found[rel] = map[string]bool{}
 				}
-				for _, v := range fileViolations(fset, rel, parsed[rel], info) {
+				fi := info
+				if importOnly[rel] {
+					fi = nil
+				}
+				for _, v := range fileViolations(fset, rel, parsed[rel], fi) {
 					found[rel][v] = true
 				}
 			}
@@ -278,7 +342,7 @@ func TestNetworkSites(t *testing.T) {
 			nfiles++
 			vs, checked := found[rel]
 			if !checked {
-				t.Errorf("%s 在 %s/%s 都沒進建置,沒做型別檢查", rel, cur.GOOS, alt.GOOS)
+				t.Errorf("%s 在 %s/%v 都沒進建置,沒做型別檢查", rel, cur.GOOS, goos)
 				continue
 			}
 			if len(vs) == 0 {

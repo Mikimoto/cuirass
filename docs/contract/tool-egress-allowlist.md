@@ -1,6 +1,6 @@
 ---
 id: tool-egress-allowlist
-tests: [TestHTTPClient, TestHTTPClientGoExtras, TestHTTPRedirectNotFollowed, TestHTTPDefaultClientIgnoresProxyEnv, TestHTTPDefaultTransportReplaced, TestFrameworkIgnoresGlobalTransportSettings, TestEgressBlockAuditedViaRoot, TestAgentEgressWithInjectedTransport, TestNetworkSites]
+tests: [TestHTTPClient, TestHTTPClientGoExtras, TestHTTPRedirectNotFollowed, TestHTTPDefaultClientIgnoresProxyEnv, TestHTTPDefaultTransportReplaced, TestFrameworkIgnoresGlobalTransportSettings, TestEgressBlockAuditedViaRoot, TestAgentEgressWithInjectedTransport, TestNetworkSites, TestHTTPErrorRedactsConfiguredKey, TestHTTPErrorRedactsKeyBeforePatterns, TestHTTPErrorKeyInsideKeyName, TestHTTPErrorRedactsGoQuotedKey, TestConnHTTPHonorsCtx, TestConnKeepsCtxErrors, TestConnSendHonorsCtx, TestConnCanceledWhileQueuedNotSent]
 behaviors: [egress-https-allowlist]
 ---
 # 工具的 `ToolCtx.HTTP` 只連 https 且主機在 `Policy.Hosts` 裡，不跟轉址
@@ -17,12 +17,14 @@ behaviors: [egress-https-allowlist]
 - 白名單比對不看 port。
 - 不跟隨轉址。回應狀態碼 3xx 時回傳錯誤 `不跟隨轉址(<狀態碼>)`，不對 `Location` 發出任何請求，即使目標在白名單內。呼叫端自己給的 `CheckRedirect` 不會被採用，也不會被改動。
 - 回應 body 預設上限 2 MiB。實際讀到超過上限（不信 `Content-Length`）時回傳錯誤 `回應超過 <N> bytes`；剛好等於上限時放行。
-- 每次請求的逾時預設 8000 ms，涵蓋讀 body。逾時或呼叫端取消時，回傳的錯誤 `errors.Is` 認得 `context.DeadlineExceeded` 或 `context.Canceled`。
-- 其他連線錯誤的訊息不含請求 URL（查詢字串可能帶 key），並先經過機密遮蔽。
+- 每次請求的逾時預設 8000 ms，涵蓋讀 body。逾時或呼叫端取消時，回傳的錯誤 `errors.Is` 認得 `context.DeadlineExceeded` 或 `context.Canceled`。工具在沙箱裡跑時也一樣：工具傳入的 ctx 結束時馬上返回，不等父 process；父 process 那邊逾時或取消的錯誤，工具拿到的仍認得這兩個 sentinel。
+- 其他連線錯誤的訊息不含請求 URL（查詢字串可能帶 key），並先經過機密遮蔽；`HTTPHeaders` 設定的金鑰也遮掉（對方可能在錯誤裡回顯 header）。金鑰與遮蔽規則都依原文判斷，金鑰是鍵名的一段時依鍵名的規則照樣生效。Go 的 HTTP 解析錯誤以 `%q` 引用伺服器送來的位元組，所以金鑰經 Go 跳脫後的形式（`strconv.Quote` 去掉外層引號）也一起遮。
 - 回應 header 的鍵一律轉小寫。
 - 出口 client 與三家 provider 的連線不讀 `HTTPS_PROXY` 等環境變數。傳輸由框架全新建立，不複製 `http.DefaultTransport`，其他套件改過全域的 `DialContext`、`TLSClientConfig` 或換掉 `DefaultTransport`，都不影響框架。公開 API 沒有注入 `http.Client` 或 `Transport` 的地方。
 - 框架自己的程式碼只有 `internal/repository/http.go`、`internal/repository/sse.go` 與 `internal/repository/providers/**` 可以連線，由 `TestNetworkSites` 鎖住。
-- `Policy.Hosts` 只管 `ToolCtx.HTTP`。provider 的請求只送到它設定的 `BaseURL`，不受 `Policy.Hosts` 影響。工具自己用 `net/http` 發的請求擋不到。
+- `Policy.Hosts` 只管 `ToolCtx.HTTP`。provider 的請求只送到它設定的 `BaseURL`，不受 `Policy.Hosts` 影響。
+- Linux、macOS 上工具在沙箱裡跑，子 process 不能開 socket，`ToolCtx.HTTP` 由父 process 代辦，規則與這份契約相同（見 `tool-sandbox`）；工具自己用 `net/http` 發的請求連不出去。沒有沙箱的平台上，工具自己用 `net/http` 發的請求擋不到。
+- 宣告 `HTTPAuth` 的工具連到設定的主機時，父 process 注入金鑰 header，並在交出回應前遮掉金鑰（見 `tool-http-auth`）。
 
 ## 原因
 

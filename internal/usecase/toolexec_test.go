@@ -4,6 +4,7 @@ package usecase
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"regexp"
@@ -18,8 +19,9 @@ import (
 
 type recAudit struct {
 	events  []entity.AuditEvent
-	fail    bool // Write 回 false
-	panic   bool // Write panic
+	fail    bool   // Write 回 false
+	failOn  string // 只有這個 Kind 的 Write 回 false
+	panic   bool   // Write panic
 	onWrite func(entity.AuditEvent)
 }
 
@@ -31,7 +33,7 @@ func (a *recAudit) Write(e entity.AuditEvent) bool {
 		a.onWrite(e)
 	}
 	a.events = append(a.events, e)
-	return !a.fail
+	return !a.fail && e.Kind != a.failOn
 }
 
 func (a *recAudit) kinds() []string {
@@ -204,14 +206,22 @@ func TestExecuteToolCall(t *testing.T) {
 	})
 
 	t.Run("auditFailure halt:sink 回 false → 工具不執行", func(t *testing.T) {
-		def := newTool(func(d *entity.ToolDef) { d.Effects = entity.EffectsFS })
-		h := setup(def, nil, &recAudit{fail: true})
-		r := ExecuteToolCall(ctx, call(nil), h.deps)
-		if len(def.calls) != 0 || !r.Message.IsError {
-			t.Fatalf("%+v", r)
-		}
-		if e := h.event("tool_blocked"); e == nil || e.Reason != "稽核寫入失敗" {
-			t.Fatalf("%+v", *h.events)
+		// fs、exec 每次要同意:同意的稽核寫得進去,只有 tool 那筆寫不進去,才是 AuditFailure 預設 halt 在擋
+		for _, eff := range []entity.Effects{entity.EffectsFSRead, entity.EffectsFS, entity.EffectsExec} {
+			def := newTool(func(d *entity.ToolDef) { d.Effects = eff })
+			h := setup(def, nil, &recAudit{failOn: "tool"})
+			h.deps.Consent = func(context.Context, entity.ConsentRequest) (bool, error) { return true, nil }
+			r := ExecuteToolCall(ctx, call(nil), h.deps)
+			if len(def.calls) != 0 || !r.Message.IsError {
+				t.Fatalf("%s:%+v", eff, r)
+			}
+			if e := h.event("tool_blocked"); e == nil || e.Reason != "稽核寫入失敗" || !slices.Contains(h.audit.kinds(), "audit_halt") {
+				t.Fatalf("%s:%+v %v", eff, *h.events, h.audit.kinds())
+			}
+			// fs、exec:先真的問過同意(consent_granted 寫進去),擋下的才是 tool 稽核失敗的預設 halt
+			if eff != entity.EffectsFSRead && !slices.Contains(h.audit.kinds(), "consent_granted") {
+				t.Fatalf("%s:沒有 consent_granted:%v", eff, h.audit.kinds())
+			}
 		}
 	})
 
@@ -348,6 +358,22 @@ func TestExecuteToolCall(t *testing.T) {
 		r2 := ExecuteToolCall(ctx, call(nil), b.deps)
 		if r2.Details != nil || !r2.Message.IsError {
 			t.Fatalf("%+v", r2)
+		}
+	})
+
+	t.Run("ToolExecResult.details:金鑰值切壞數字時仍是合法 JSON,命中的值換成 [REDACTED],其他欄位保留", func(t *testing.T) {
+		ok := newTool(func(d *entity.ToolDef) {
+			d.Execute = func(context.Context, map[string]any, entity.ToolCtx) (entity.ToolOutput, error) {
+				return entity.ToolOutput{Content: "c", Details: map[string]any{"amount": 1234.5, "other": 7, "s": "x1234y", "k1234": true}}, nil
+			}
+		})
+		a := setup(ok, nil, nil)
+		a.deps.Secrets = []string{"1234"}
+		r := ExecuteToolCall(ctx, call(nil), a.deps)
+		d, _ := r.Details.(map[string]any)
+		j, _ := json.Marshal(d)
+		if d == nil || d["other"] != 7.0 || d["s"] != "x[REDACTED]y" || d["k[REDACTED]"] != true || strings.Contains(string(j), "1234") {
+			t.Fatalf("%#v", r.Details)
 		}
 	})
 
@@ -674,6 +700,11 @@ func noHTTP(context.Context, string, entity.HTTPOptions) (entity.HTTPResponse, e
 	return entity.HTTPResponse{}, nil
 }
 
+// runDeps 是直接呼叫 runTool 用的相依(預設 limits、同一個 process 跑)。
+func runDeps(fs entity.FSReader, write entity.FSWriter) ToolExecDeps {
+	return ToolExecDeps{AgentID: "main", Policy: entity.Policy{Limits: entity.DefaultLimits()}, HTTP: noHTTP, FS: fs, Write: write}
+}
+
 func fsTool(e entity.Effects, exec func(context.Context, entity.ToolCtx) error) entity.ToolDef {
 	return entity.ToolDef{Name: "w", Effects: e, Execute: func(ctx context.Context, _ map[string]any, tc entity.ToolCtx) (entity.ToolOutput, error) {
 		return entity.ToolOutput{}, exec(ctx, tc)
@@ -698,7 +729,7 @@ func TestWriteDeniedWithoutEffect(t *testing.T) {
 		got = tc.Write(ctx, "/x", "y")
 		return nil
 	})
-	runTool(context.Background(), "main", def, map[string]any{}, noHTTP, deniedFS, rec.write)
+	runTool(context.Background(), runDeps(deniedFS, rec.write), def, map[string]any{})
 	if got == nil || got.Error() != "工具未宣告 EffectsFSWrite" || len(rec.validity) != 0 {
 		t.Fatalf("got %v, writer 被呼叫 %d 次", got, len(rec.validity))
 	}
@@ -711,7 +742,7 @@ func TestFSWriteToolGetsFS(t *testing.T) {
 		got, _ = tc.FS(ctx, "/x")
 		return nil
 	})
-	runTool(context.Background(), "main", def, map[string]any{}, noHTTP, read, (&writeRec{}).write)
+	runTool(context.Background(), runDeps(read, (&writeRec{}).write), def, map[string]any{})
 	if got != "內容" {
 		t.Fatalf("fs-write 工具應拿到真的 tc.FS,收到 %q", got)
 	}
@@ -725,7 +756,7 @@ func TestWriteRevokedAfterCall(t *testing.T) {
 		saved = tc.Write
 		return nil
 	})
-	runTool(context.Background(), "main", def, map[string]any{}, noHTTP, deniedFS, rec.write)
+	runTool(context.Background(), runDeps(deniedFS, rec.write), def, map[string]any{})
 	_ = saved(context.Background(), "/x", "z")
 	if len(rec.validity) != 2 || rec.validity[0] != nil || !errors.Is(rec.validity[1], entity.ErrRevoked) {
 		t.Fatalf("呼叫中應有效、結束後應撤銷,收到 %v", rec.validity)
@@ -745,7 +776,7 @@ func TestWriteRevokedInErrorMethod(t *testing.T) {
 	def := fsTool(entity.EffectsFSWrite, func(_ context.Context, tc entity.ToolCtx) error {
 		return sneakyErr{tc.Write}
 	})
-	runTool(context.Background(), "main", def, map[string]any{}, noHTTP, deniedFS, rec.write)
+	runTool(context.Background(), runDeps(deniedFS, rec.write), def, map[string]any{})
 	if len(rec.validity) != 1 || !errors.Is(rec.validity[0], entity.ErrRevoked) {
 		t.Fatalf("Execute 返回後應已撤銷,收到 %v", rec.validity)
 	}
@@ -760,7 +791,7 @@ func TestWriteRevokedAfterTurnEnds(t *testing.T) {
 		saved = tc.Write
 		return nil
 	})
-	runTool(ctx, "main", def, map[string]any{}, noHTTP, deniedFS, rec.write)
+	runTool(ctx, runDeps(deniedFS, rec.write), def, map[string]any{})
 	cancel()
 	_ = saved(context.Background(), "/x", "z")
 	if len(rec.validity) != 1 || !errors.Is(rec.validity[0], entity.ErrRevoked) {
@@ -778,9 +809,228 @@ func TestWriteChecksTurnCtx(t *testing.T) {
 		_ = tc.Write(context.Background(), "/x", "y")
 		return nil
 	})
-	runTool(ctx, "main", def, map[string]any{}, noHTTP, deniedFS, rec.write)
+	runTool(ctx, runDeps(deniedFS, rec.write), def, map[string]any{})
 	<-done // ctx 取消後 runTool 不等工具;等工具自己寫完再看紀錄
 	if len(rec.validity) != 1 || !errors.Is(rec.validity[0], context.Canceled) {
 		t.Fatalf("turn ctx 已中止時應失效,收到 %v", rec.validity)
+	}
+}
+
+// Masking.Collect 拿到 JSON 正規化後的 Details,不是工具回的原始 Go 型別(沙箱與同一個 process 一致)。
+func TestCollectGetsNormalizedDetails(t *testing.T) {
+	def := newTool(func(d *entity.ToolDef) {
+		d.Execute = func(context.Context, map[string]any, entity.ToolCtx) (entity.ToolOutput, error) {
+			return entity.ToolOutput{Content: "ok", Details: struct{ N int }{5}}, nil
+		}
+	})
+	h := setup(def, nil, nil)
+	var got any
+	h.deps.Masking = Masking{Collect: func(_ string, d any) ([]float64, error) { got = d; return nil, nil }}
+	ExecuteToolCall(context.Background(), call(nil), h.deps)
+	if !reflect.DeepEqual(got, map[string]any{"N": float64(5)}) {
+		t.Fatalf("%#v", got)
+	}
+	// Details 無法序列化 → nil,工具結果照常成功
+	bad := setup(newTool(func(d *entity.ToolDef) {
+		d.Execute = func(context.Context, map[string]any, entity.ToolCtx) (entity.ToolOutput, error) {
+			return entity.ToolOutput{Content: "ok", Details: func() {}}, nil
+		}
+	}), nil, nil)
+	got = "未呼叫"
+	bad.deps.Masking = Masking{Collect: func(_ string, d any) ([]float64, error) { got = d; return nil, nil }}
+	r := ExecuteToolCall(context.Background(), call(nil), bad.deps)
+	if got != nil || r.Message.IsError {
+		t.Fatalf("%#v %+v", got, r)
+	}
+}
+
+// 工具逾時:結果是「工具執行逾時」、寫 tool_timeout,不記成中止。工具即使在到期後成功返回也算逾時(不看誰先到)。
+func TestToolTimeout(t *testing.T) {
+	for _, ret := range []error{nil, context.DeadlineExceeded} {
+		def := newTool(func(d *entity.ToolDef) {
+			d.Execute = func(ctx context.Context, _ map[string]any, _ entity.ToolCtx) (entity.ToolOutput, error) {
+				<-ctx.Done()
+				return entity.ToolOutput{Content: "晚到"}, ret
+			}
+		})
+		h := setup(def, func(p *entity.Policy) { p.Limits.ToolTimeoutMs = 100 }, nil)
+		start := time.Now()
+		r := ExecuteToolCall(context.Background(), call(nil), h.deps)
+		if !r.Message.IsError || !strings.Contains(textOf(r), `"error":"工具執行逾時"`) || strings.Contains(textOf(r), abortedText) {
+			t.Fatalf("%+v", r)
+		}
+		if e := h.audit.find("tool_timeout"); e == nil || e.Tool != "t" || e.Agent != "main" {
+			t.Fatal(h.audit.kinds())
+		}
+		if d := time.Since(start); d < 100*time.Millisecond || d > 5*time.Second {
+			t.Fatal(d)
+		}
+	}
+	// 這輪的 ctx 先結束 → 照舊中止,不寫 tool_timeout
+	ctx, cancel := context.WithCancel(context.Background())
+	def := newTool(func(d *entity.ToolDef) {
+		d.Execute = func(ctx context.Context, _ map[string]any, _ entity.ToolCtx) (entity.ToolOutput, error) {
+			cancel()
+			<-ctx.Done()
+			return entity.ToolOutput{}, nil
+		}
+	})
+	h := setup(def, nil, nil)
+	r := ExecuteToolCall(ctx, call(nil), h.deps)
+	if !strings.Contains(textOf(r), abortedText) || h.audit.find("tool_timeout") != nil {
+		t.Fatalf("%+v %v", r, h.audit.kinds())
+	}
+}
+
+// ToolTimeoutMs 0 = 不准執行:工具不被呼叫。
+func TestToolTimeoutZero(t *testing.T) {
+	def := newTool(nil)
+	h := setup(def, func(p *entity.Policy) { p.Limits.ToolTimeoutMs = 0 }, nil)
+	r := ExecuteToolCall(context.Background(), call(nil), h.deps)
+	if len(def.calls) != 0 || !r.Message.IsError || !strings.Contains(textOf(r), `"error":"工具執行逾時"`) {
+		t.Fatalf("呼叫 %d 次,%+v", len(def.calls), r)
+	}
+	if h.audit.find("tool_timeout") == nil {
+		t.Fatal(h.audit.kinds())
+	}
+	// 外層 deadline 已過、計時器還沒觸發:WithTimeout 回的是活的 ctx,仍然不准執行
+	r = ExecuteToolCall(pastDeadline{context.Background()}, call(nil), h.deps)
+	if len(def.calls) != 0 || !strings.Contains(textOf(r), `"error":"工具執行逾時"`) {
+		t.Fatalf("呼叫 %d 次,%+v", len(def.calls), r)
+	}
+}
+
+// pastDeadline:Deadline 已過但 Err 還是 nil(計時器還沒觸發的瞬間)。
+type pastDeadline struct{ context.Context }
+
+func (pastDeadline) Deadline() (time.Time, bool) { return time.Unix(0, 0), true }
+
+// 逾時後工具還在跑,之後的寫入一律失效(記成 revoked,不是中止)。
+func TestWriteRevokedAfterTimeout(t *testing.T) {
+	rec := &writeRec{}
+	timedOut, wrote := make(chan struct{}), make(chan struct{})
+	def := fsTool(entity.EffectsFSWrite, func(ctx context.Context, tc entity.ToolCtx) error {
+		<-ctx.Done()
+		<-timedOut
+		_ = tc.Write(context.Background(), "/x", "y")
+		close(wrote)
+		return nil
+	})
+	d := runDeps(deniedFS, rec.write)
+	d.Policy.Limits.ToolTimeoutMs = 50
+	res, to := runTool(context.Background(), d, def, map[string]any{})
+	close(timedOut)
+	<-wrote
+	if !to || res.Msg != "工具執行逾時" || len(rec.validity) != 1 || !errors.Is(rec.validity[0], entity.ErrRevoked) {
+		t.Fatalf("%+v %v %v", res, to, rec.validity)
+	}
+}
+
+// 自訂 runner:runTool 把組好的 ToolRun 交給它,Done 就是撤銷。
+type fakeRunner struct{ got ToolRun }
+
+func (f *fakeRunner) Run(_ context.Context, r ToolRun) RunResult {
+	f.got = r
+	r.Done()
+	return RunResult{Content: []byte(`"假的"`)}
+}
+func (*fakeRunner) Sandboxed() bool { return true }
+
+func TestRunToolUsesRunner(t *testing.T) {
+	f := &fakeRunner{}
+	rec := &writeRec{}
+	d := runDeps(deniedFS, rec.write)
+	d.Runner = f
+	args := map[string]any{"a": "b"}
+	def := fsTool(entity.EffectsFSWrite, nil)
+	res, _ := runTool(context.Background(), d, def, args)
+	if string(res.Content) != `"假的"` || f.got.Agent != "main" || f.got.Def.Name != def.Name || !reflect.DeepEqual(f.got.Args, args) {
+		t.Fatalf("%+v %+v", res, f.got)
+	}
+	f.got.Args["a"] = "改"
+	if args["a"] != "b" {
+		t.Fatal("Args 要是深複本")
+	}
+	_ = f.got.Ctx.Write(context.Background(), "/x", "y")
+	if len(rec.validity) != 1 || !errors.Is(rec.validity[0], entity.ErrRevoked) || InProcessRunner().Sandboxed() {
+		t.Fatalf("Done 之後要撤銷,收到 %v", rec.validity)
+	}
+}
+
+// flipCtx:Done 已關閉,但 Err 第一次回 nil、之後才回 Canceled,模擬外層剛好在 runTool 的中止檢查與 WithTimeout 之間被取消。
+type flipCtx struct {
+	context.Context
+	n    atomic.Int32
+	done chan struct{}
+}
+
+func (c *flipCtx) Done() <-chan struct{} { return c.done }
+func (c *flipCtx) Err() error {
+	if c.n.Add(1) == 1 {
+		return nil
+	}
+	return context.Canceled
+}
+
+// 外層在 WithTimeout 前剛好被取消:記成中止,不是工具逾時。
+func TestRunToolAbortBeforeTimeoutCtx(t *testing.T) {
+	ctx := &flipCtx{Context: context.Background(), done: make(chan struct{})}
+	close(ctx.done)
+	called := false
+	def := fsTool(entity.EffectsNone, func(context.Context, entity.ToolCtx) error { called = true; return nil })
+	res, to := runTool(ctx, runDeps(deniedFS, deniedWrite), def, map[string]any{})
+	if to || res.Msg != abortedText || called {
+		t.Fatalf("%+v %v %v", res, to, called)
+	}
+}
+
+// 金鑰值切壞 JSON、改走逐值遮蔽時,依鍵名的規則(json-secret)仍要生效:不能靠觸發後備路徑讓密碼外洩。
+func TestRedactDetailsFallbackKeepsKeyRules(t *testing.T) {
+	got := redactDetails(map[string]any{"password": "hunter2-xyz", "amount": 1234.5}, entity.SecretReplacer([]string{"1234"}))
+	b, _ := json.Marshal(got)
+	if s := string(b); got == nil || strings.Contains(s, "hunter2") || strings.Contains(s, "1234") {
+		t.Fatalf("got %s", s)
+	}
+}
+
+// 金鑰是鍵名的一段時(HTTPHeaders 值 "pass"),工具結果與 details 裡的 "password" 值仍被依鍵名的規則遮掉。
+func TestToolResultKeyInsideKeyName(t *testing.T) {
+	def := newTool(func(d *entity.ToolDef) {
+		d.Execute = func(context.Context, map[string]any, entity.ToolCtx) (entity.ToolOutput, error) {
+			return entity.ToolOutput{Content: `{"password":"hunter2-xyz"}`, Details: map[string]any{"password": "hunter2-xyz"}}, nil
+		}
+	})
+	h := setup(def, nil, nil)
+	h.deps.Secrets = []string{"pass"}
+	r := ExecuteToolCall(context.Background(), call(nil), h.deps)
+	b, _ := json.Marshal(r.Details)
+	if strings.Contains(textOf(r), "hunter2") || r.Details == nil || strings.Contains(string(b), "hunter2") {
+		t.Fatalf("%s | %s", textOf(r), b)
+	}
+}
+
+// 金鑰剛好是 JSON 的 true/null 文字:後備路徑把它們換成字串 "[REDACTED]",其他欄位保留,不整份丟掉。
+func TestRedactDetailsFallbackLiteralKey(t *testing.T) {
+	got := redactDetails(map[string]any{"ok": true, "n": nil, "s": "keep"}, entity.SecretReplacer([]string{"true", "null"}))
+	m, _ := got.(map[string]any)
+	if m == nil || m["ok"] != "[REDACTED]" || m["n"] != "[REDACTED]" || m["s"] != "keep" {
+		t.Fatalf("%#v", got)
+	}
+}
+
+// <scheme> <token> 的 token 含引號、空白後接 tab:工具結果是 JSON,token 跳脫後的形式也要遮。
+// token 依原值切出,不是從跳脫後的完整值切。
+func TestToolResultRedactsEscapedBareToken(t *testing.T) {
+	def := newTool(func(d *entity.ToolDef) {
+		d.Execute = func(context.Context, map[string]any, entity.ToolCtx) (entity.ToolOutput, error) {
+			return entity.ToolOutput{Content: `invalid key se"cret12345`, Details: map[string]any{"k": `se"cret12345`}}, nil
+		}
+	})
+	h := setup(def, nil, nil)
+	h.deps.Secrets = []string{"Bearer \tse\"cret12345"}
+	r := ExecuteToolCall(context.Background(), call(nil), h.deps)
+	b, _ := json.Marshal(r.Details)
+	if strings.Contains(textOf(r), "cret12345") || strings.Contains(string(b), "cret12345") {
+		t.Fatalf("%s | %s", textOf(r), b)
 	}
 }
