@@ -441,6 +441,20 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 					stopReason = "stop"
 					if r, ok := stopReasons[s]; ok {
 						stopReason = r
+					} else {
+						// 不認得的 stop_reason(model_context_window_exceeded、refusal…)不算正常結束:
+						// 帶工具呼叫時以 error 結束,工具不執行;沒有工具呼叫時照舊當 stop
+						tool := false
+						for _, pt := range content {
+							tool = tool || pt.Type == entity.PartToolCall
+						}
+						for _, pp := range inProgress {
+							tool = tool || pp.part.Type == entity.PartToolCall
+						}
+						if tool {
+							fail("不認得的 stop_reason " + entity.SliceUTF16(s, 100) + ",工具呼叫不執行")
+							return
+						}
 					}
 				}
 				if ot := prop(prop(d, "usage"), "output_tokens"); ot != undefined {

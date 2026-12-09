@@ -354,6 +354,14 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 			}
 			content = append(content, entity.Part{Type: entity.PartToolCall, ID: id, Name: c.name, Args: args})
 		}
+		if len(keys) > 0 {
+			switch finish {
+			case "", "stop", "tool_calls", "function_call", "length": // stop:相容服務常帶著工具呼叫送 stop;"":只送 [DONE]
+			default: // content_filter 等:不是正常結束,工具不執行
+				fail("不認得的 finish_reason " + entity.SliceUTF16(finish, 100) + ",工具呼叫不執行")
+				return
+			}
+		}
 		stop := "stop"
 		if len(keys) > 0 {
 			stop = "toolUse"

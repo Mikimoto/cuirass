@@ -403,3 +403,31 @@ func TestOpenAIToolCallTruncated(t *testing.T) {
 		})
 	}
 }
+
+// 驗證 REFUTED:finish_reason 是 content_filter 這類不認得的值時,空參數的工具呼叫以前當 toolUse 以 {} 執行。
+// 有工具呼叫時只認 stop、tool_calls、function_call、length(與只送 [DONE]),其他一律 error。
+func TestOpenAIUnknownFinishToolCall(t *testing.T) {
+	ctx := context.Background()
+	call := `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"quote","arguments":""}}]}}]}` + "\n\n"
+	finish := func(r string) string {
+		return `data: {"choices":[{"delta":{},"finish_reason":"` + r + `"}]}` + "\n\ndata: [DONE]\n\n"
+	}
+	cases := []struct{ name, body, want string }{
+		{"content_filter", call + finish("content_filter"), "error"},
+		{"不認得的值", call + finish("weird"), "error"},
+		{"stop + 工具(相容服務)", call + finish("stop"), "toolUse"},
+		{"function_call", call + finish("function_call"), "toolUse"},
+		{"只有 [DONE]", call + "data: [DONE]\n\n", "toolUse"},
+		{"content_filter 沒有工具:照舊 stop", `data: {"choices":[{"delta":{"content":"x"}}]}` + "\n\n" + finish("content_filter"), "stop"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			client, _ := capture(t, sse(c.body))
+			m := done(t, run(ctx, cfg(repository.Compat{}), req(), client))
+			eq(t, m.StopReason, c.want)
+			if c.want == "error" {
+				eq(t, m.Content, []entity.Part{})
+			}
+		})
+	}
+}

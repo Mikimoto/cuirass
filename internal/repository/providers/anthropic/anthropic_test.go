@@ -470,3 +470,33 @@ func TestAnthropicToolCallTruncated(t *testing.T) {
 		})
 	}
 }
+
+// 驗證 REFUTED:不認得的 stop_reason(例如 model_context_window_exceeded)以前當 stop,帶著 {} 參數的工具照樣執行。
+// 有工具呼叫時一律 error;沒有工具呼叫時照舊當 stop。
+func TestAnthropicUnknownStopReasonToolCall(t *testing.T) {
+	ctx := context.Background()
+	tool := `data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"n","input":{}}}` + "\n\n" +
+		`data: {"type":"content_block_stop","index":0}` + "\n\n"
+	text := `data: {"type":"content_block_start","index":0,"content_block":{"type":"text"}}` + "\n\n" +
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}` + "\n\n" +
+		`data: {"type":"content_block_stop","index":0}` + "\n\n"
+	end := func(r string) string {
+		return `data: {"type":"message_delta","delta":{"stop_reason":"` + r + `"}}` + "\n\n"
+	}
+	cases := []struct{ name, body, want string }{
+		{"工具 + model_context_window_exceeded", tool + end("model_context_window_exceeded"), "error"},
+		{"工具 + refusal", tool + end("refusal"), "error"},
+		{"文字 + refusal:照舊 stop", text + end("refusal"), "stop"},
+		{"無參數工具 + tool_use:照常", tool + end("tool_use"), "toolUse"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			client, _ := capture(t, sse(c.body))
+			_, msg := run(ctx, req([]entity.Message{user("x")}, nil), client)
+			eq(t, msg.StopReason, c.want)
+			if c.want == "error" && !strings.Contains(msg.ErrorMessage, "stop_reason") {
+				t.Fatal(msg.ErrorMessage)
+			}
+		})
+	}
+}
