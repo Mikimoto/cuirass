@@ -13,7 +13,7 @@ import (
 // 另外根套件(package cuirass_test)與 tests/ 套件的外部測試不得 import internal:它們代表使用者,只能用公開 API。
 func TestLayerDependencies(t *testing.T) {
 	t.Chdir(repoRoot)
-	out, err := exec.Command("go", "list", "-tags", "test", "-f", `{{.ImportPath}}|{{join .Imports " "}}|{{join .XTestImports " "}}`, "./...").Output()
+	out, err := exec.Command("go", "list", "-tags", "test,cuirass_internal_test", "-f", `{{.ImportPath}}|{{join .Imports " "}}|{{join .XTestImports " "}}`, "./...").Output()
 	if err != nil {
 		t.Fatalf("go list:%v", err)
 	}

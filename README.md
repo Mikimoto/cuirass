@@ -174,12 +174,12 @@ go get github.com/Mikimoto/cuirass@vX.Y.Z
 | `mise run release <vX.Y.Z>` | 發版前檢查;預設只印出要做的事,加 `--yes` 才建 tag 與 release |
 | `mise run test:release` | 在暫存 repo 驗證 release 的檢查 |
 
-測試檔都帶 `test` build tag,直接跑要用 `go test -tags test ./...`;gopls 要設 `"buildFlags": ["-tags=test"]`。白箱測試留在 `internal/` 各套件目錄,其餘測試都放 `tests/`:
+測試檔都帶 `test` build tag,`tests/internal/root` 裡用到 `testing.go` 的測試另外要 `cuirass_internal_test`。直接跑要用 `go test -tags test,cuirass_internal_test ./...`(少了哪一個都會有測試直接失敗提醒);gopls 要設 `"buildFlags": ["-tags=test,cuirass_internal_test"]`。白箱測試留在 `internal/` 各套件目錄,其餘測試都放 `tests/`:
 
 | 目錄 | 放什麼 |
 |---|---|
 | `tests/` | 使用者角度的測試,只能用公開 API(`layers_test.go` 會擋 import internal);掃原始碼的守門測試(分層、對外連線、公開 API 形狀) |
-| `tests/internal/<路徑>` | 需要 internal 的外部測試,路徑對應原始碼;`tests/internal/root` 是根套件,透過 `testing.go`(只在 test tag 建置存在)拿未匯出成員 |
+| `tests/internal/<路徑>` | 需要 internal 的外部測試,路徑對應原始碼;`tests/internal/root` 是根套件,透過 `testing.go`(只在 `cuirass_internal_test` tag 建置存在;不用通用的 `test` tag,下游專案用 `-tags test` 跑自己的測試時才不會匯出不經送出管線的旁路)拿未匯出成員 |
 | `example/` | 教學範例,也是測試:`ExampleNew`、自己寫一個 coding agent(`example/codingagent`)、會動手退款但有煞車的客服(`example/refundagent`) |
 
 ### 行為契約(IMP)

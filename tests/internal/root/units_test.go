@@ -1,4 +1,4 @@
-//go:build test
+//go:build test && cuirass_internal_test
 
 package root_test
 
