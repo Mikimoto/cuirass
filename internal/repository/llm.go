@@ -14,8 +14,8 @@ type ProviderConfig struct {
 	Name    string
 	API     string // anthropic-messages | openai-completions | google-generative-ai
 	Model   string
-	BaseURL string `json:"baseUrl"` // 鍵名用 baseUrl:UnmarshalJSON 把大小寫變體當無法辨識(裁決 G23),Marshal 要寫得回來
-	APIKey  string
+	BaseURL string            `json:"baseUrl"`           // 鍵名用 baseUrl:UnmarshalJSON 把大小寫變體當無法辨識(裁決 G23),Marshal 要寫得回來
+	APIKey  string            `json:"apiKey"`            // 同上(APIKey 也決定隱私,審查 M-j)
 	Headers map[string]string `json:"headers"`           // 同上
 	Privacy *entity.Privacy   `json:"privacy,omitempty"` // 鍵名用 privacy(UnmarshalJSON 只認這個鍵);omitempty:沒填不寫成 null
 	// PrivacyNull = 明填 null(privacy: null):當無法辨識的值 → remote + privacy_override,優先於 Privacy(Ruling G4)。
@@ -54,7 +54,7 @@ func (c ProviderConfig) RedactError(s string) string {
 // UnmarshalJSON:privacy 以外的欄位照 encoding/json 預設解碼(欄位名不分大小寫,camelCase 鍵照樣對得上)。
 // privacy 只看剛好叫 "privacy" 的鍵(Ruling G16;重複鍵最後一個生效):
 // null → PrivacyNull;字串 → Privacy;其他 JSON 型別 → 無法辨識(remote + privacy_override)。
-// 大小寫不同的 privacy、baseUrl、headers 鍵(Privacy、BASEURL、Headers…)不管值是什麼一律當無法辨識(不是忽略),
+// 大小寫不同的 privacy、baseUrl、headers、apiKey 鍵(Privacy、BASEURL、Headers、APIKEY…)不管值是什麼一律當無法辨識(不是忽略),
 // 但不能讓 encoding/json 的不分大小寫比對拿它的值把 privacy 降成 local(G16、G23)。
 // 沒有任何 privacy 鍵時 Privacy、PrivacyNull 保持原值(encoding/json 對沒出現的鍵的慣例)。
 // 回 error 時 Privacy 一律是無法辨識(remote)。不支援 Decoder.DisallowUnknownFields:這裡自己呼叫 json.Unmarshal,
@@ -91,10 +91,11 @@ func (c *ProviderConfig) UnmarshalJSON(b []byte) error {
 			c.Privacy = &p
 		}
 	}
-	// 判斷隱私只看 privacy、baseUrl、headers,而且只認剛好這樣拼的鍵。大小寫變體會讓 encoding/json 換掉這三個鍵的值
-	// (例如 "Headers":null 清空 header、"BASEURL" 換成 loopback),可能把 remote 降成 local → 一律當無法辨識(G16、G23)
+	// 判斷隱私看 privacy、baseUrl、headers、apiKey,而且只認剛好這樣拼的鍵。大小寫變體會讓 encoding/json 換掉這四個鍵的值
+	// (例如 "Headers":null 清空 header、"BASEURL" 換成 loopback、"APIKEY":"" 清空 key),可能把 remote 降成 local
+	// → 一律當無法辨識(G16、G23、審查 M-j)
 	for k := range keys {
-		for _, exact := range []string{"privacy", "baseUrl", "headers"} {
+		for _, exact := range []string{"privacy", "baseUrl", "headers", "apiKey"} {
 			if k != exact && strings.EqualFold(k, exact) { // 與 encoding/json 的欄位名比對規則相同
 				unrecognized()
 			}

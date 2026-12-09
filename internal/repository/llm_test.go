@@ -5,6 +5,7 @@ package repository
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/Mikimoto/cuirass/internal/entity"
@@ -206,7 +207,7 @@ func TestProviderConfigUnmarshalErrorFailsClosed(t *testing.T) {
 	}
 }
 
-// 裁決 G23(同 G16):判斷隱私只看 privacy、baseUrl、headers 三個鍵,而且只認剛好這樣拼的鍵。
+// 裁決 G23(同 G16):判斷隱私看 privacy、baseUrl、headers(與 apiKey,見 TestProviderConfigAPIKeyCaseVariant),而且只認剛好這樣拼的鍵。
 // 大小寫不同的 headers / baseUrl 鍵會讓 encoding/json 換掉這三個鍵的值,可能把 remote 降成 local,
 // 所以一律當無法辨識:remote + 恰一筆 privacy_override。剛好叫 headers / baseUrl 的鍵照常解碼。
 func TestProviderConfigCaseVariantKeys(t *testing.T) {
@@ -249,5 +250,37 @@ func TestPrivacyOverrideAuditPanicSink(t *testing.T) {
 	}
 	if p, o := ResolveProviderPrivacy(ProviderConfig{Name: "p", BaseURL: "https://api.example.com", Privacy: priv("Local")}, panicAudit{}); p != entity.Remote || o {
 		t.Fatal(p, o)
+	}
+}
+
+// 審查 M-j 後續:APIKey 也決定隱私(有 key 是 remote)。大小寫不同的 apiKey 鍵會讓 encoding/json 換掉 key 的值
+// (例如 "APIKEY":"" 把 key 清空,loopback 就降成 local),所以一律當無法辨識:remote + 恰一筆 privacy_override。
+func TestProviderConfigAPIKeyCaseVariant(t *testing.T) {
+	cases := []struct {
+		in     string
+		want   entity.Privacy
+		audits int
+	}{
+		{`{"baseUrl":"http://127.0.0.1:1","apiKey":"sk-abcdefgh","APIKEY":""}`, entity.Remote, 1},
+		{`{"baseUrl":"http://127.0.0.1:1","APIKey":"k"}`, entity.Remote, 1},
+		{`{"baseUrl":"http://127.0.0.1:1","apikey":""}`, entity.Remote, 1},
+		// 剛好的鍵照舊
+		{`{"baseUrl":"http://127.0.0.1:1","apiKey":"k"}`, entity.Remote, 0},
+		{`{"baseUrl":"http://127.0.0.1:1","apiKey":""}`, entity.Local, 0},
+	}
+	for _, c := range cases {
+		var got ProviderConfig
+		if err := json.Unmarshal([]byte(c.in), &got); err != nil {
+			t.Errorf("%s:%v", c.in, err)
+			continue
+		}
+		a := &recAudit{}
+		if p, o := ResolveProviderPrivacy(got, a); p != c.want || o || len(a.events) != c.audits {
+			t.Errorf("%s:%s,稽核 %d 筆(應為 %s、%d 筆)", c.in, p, len(a.events), c.want, c.audits)
+		}
+	}
+	b, _ := json.Marshal(ProviderConfig{APIKey: "k"})
+	if !strings.Contains(string(b), `"apiKey":"k"`) {
+		t.Fatal("Marshal 要寫 apiKey 鍵:", string(b))
 	}
 }
