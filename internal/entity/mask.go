@@ -86,21 +86,76 @@ var looseRule = newLookRule(`(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?P<la>
 var groupRule = regexp.MustCompile(`\d+(?:[.,'’_ \x{a0}\x{2009}\x{202f}]\d+)+`)
 
 // groupHit:整串去掉分隔符號後的整數,以及把最後一個 . 或 , 當小數點的值,任一個命中就算。
-// ponytail: 只試整串,不試子區間(子區間是二次方);各段數字由後面幾輪各自比對。
 func groupHit(run string, known []float64) bool {
-	digits := func(s string) string {
-		return strings.Map(func(r rune) rune {
-			if isDigit(r) {
-				return r
-			}
-			return -1
-		}, s)
-	}
-	if hit(JSNumber(digits(run)), known, true) {
-		return true
-	}
 	i := strings.LastIndexAny(run, ".,")
-	return i >= 0 && hit(JSNumber(digits(run[:i])+"."+digits(run[i+1:])), known, false)
+	return hit(JSNumber(onlyDigits(run)), known, true) || i >= 0 && hit(JSNumber(onlyDigits(run[:i])+"."+onlyDigits(run[i+1:])), known, false)
+}
+
+func onlyDigits(s string) string {
+	return strings.Map(func(r rune) rune {
+		if isDigit(r) {
+			return r
+		}
+		return -1
+	}, s)
+}
+
+// maxGroups:分組子串最多幾段(6 段 = 10^18,超過 float64 能精確表示的範圍,再長的只剩整串比對)。
+const maxGroups = 6
+
+// groupSpans 回傳 run 裡要遮的位置(相對 run 的 byte 區間,遞增、不重疊)。
+// 整串命中 → 整串。否則從每一段開始,試格式正確的分組子串:第一段 1–3 位、後面每段剛好 3 位、分隔符號一致,
+// 可再接一個不同於分組符號的 . 或 , 與小數段;單一段接 . 或 , 與小數段也算。取命中的最長那個,從它後面接著找。
+// 整串會把隔一個分隔符號的鄰近數字也接進來(Q3 1 234 567、1.234.567,89 1.000,00),只比整串會漏。
+// ponytail: 每個起點最多延伸 maxGroups 段,總量線性;更長的分組數字只靠整串比對。
+func groupSpans(run string, known []float64) [][2]int {
+	if groupHit(run, known) {
+		return [][2]int{{0, len(run)}}
+	}
+	// groupRule 保證「一段數字、一個分隔符號」交錯
+	var gs [][2]int
+	var seps []rune
+	for i := 0; ; {
+		j := i
+		for j < len(run) && isDigit(rune(run[j])) {
+			j++
+		}
+		gs = append(gs, [2]int{i, j})
+		if j == len(run) {
+			break
+		}
+		r, w := utf8.DecodeRuneInString(run[j:])
+		seps = append(seps, r)
+		i = j + w
+	}
+	seg := func(i int) string { return run[gs[i][0]:gs[i][1]] }
+	var out [][2]int
+	for s := 0; s < len(gs); {
+		last := -1 // 命中的最長子串的最後一段
+		digits := seg(s)
+		for e := s; e < s+maxGroups && e < len(gs); e++ {
+			if e > s {
+				if len(seg(s)) > 3 || seps[e-1] != seps[s] || len(seg(e)) != 3 {
+					break
+				}
+				digits += seg(e)
+				if hit(JSNumber(digits), known, true) {
+					last = e
+				}
+			}
+			if d := e < len(seps) && (seps[e] == '.' || seps[e] == ','); d && (e == s || seps[e] != seps[s]) &&
+				hit(JSNumber(digits+"."+seg(e+1)), known, false) {
+				last = e + 1
+			}
+		}
+		if last < 0 {
+			s++
+			continue
+		}
+		out = append(out, [2]int{gs[s][0], gs[last][1]})
+		s = last + 1
+	}
+	return out
 }
 
 var suffixMult = map[byte]float64{'k': 1e3, 'K': 1e3, 'm': 1e6, 'M': 1e6, 'b': 1e9, 'B': 1e9}
@@ -174,14 +229,14 @@ func MaskText(text string, set *MaskSet, units ...NumberUnit) string {
 	for _, u := range units {
 		custom[u.Name] = u.Mult
 	}
-	// 分組數字先整串比對:先跑的話,後面幾輪只遮到其中一段,其他段會留下來。
+	// 分組數字先比對(整串,再分組子串):先跑的話,後面幾輪只遮到其中一段,其他段會留下來。
 	var spans []span
 	h := Half(text)
 	idx := runeIndexer{s: h}
 	for _, m := range groupRule.FindAllStringIndex(h, -1) {
-		if groupHit(h[m[0]:m[1]], known) {
-			at := idx.index(m[0])
-			spans = append(spans, span{at, idx.index(m[1]) - at})
+		for _, g := range groupSpans(h[m[0]:m[1]], known) {
+			at := idx.index(m[0] + g[0])
+			spans = append(spans, span{at, idx.index(m[0]+g[1]) - at})
 		}
 	}
 	text = string(spliceAll([]rune(text), spans))
