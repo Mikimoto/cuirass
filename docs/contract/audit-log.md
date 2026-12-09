@@ -55,7 +55,7 @@ behaviors: [audit-events, audit-declared-args-only, audit-file-safe]
   - 路徑不存在（含路徑中段不是資料夾）、換成別的檔、symlink 或非一般檔案 → 關掉舊 handle，照下面的規則重新開檔（外部輪替日誌後寫進新檔）。
   - 建目錄、改目錄權限或 `Lstat` 因其他原因失敗（例如上層目錄暫時不可進入）→ 不丟 handle，照樣經它寫。寫入或收回權限失敗也不丟 handle。
   - 沒有 handle 時開檔被拒（權限不足，例如 `audit.log` 被改成 `0`）：`audit.log` 是一般檔案就經 `os.Root` 改回 `0600`（不跟 symlink 走出稽核目錄；不是自己的檔改不了），再開一次。
-  - 已知限制：沒有 handle 時（新的 sink、重啟後第一次寫入、輪替之後）稽核目錄的上層不可進入，寫入會失敗、照下面的規則 `warn`，`AuditFailure` 是 `halt` 的工具就不執行；上層恢復後的下一次寫入就恢復。`Lstat` 失敗的期間確認不了路徑上還是同一個檔，資料寫進 handle 開著的那個檔（這段期間它被搬走的話，就寫進搬走的檔）。`audit.log` 的 hardlink 數不是 1（可能是稽核目錄外某個檔的 hardlink）時，不改權限也不寫入，照下面的規則 `warn`。Linux 上改回權限是對同一個 `O_PATH` handle 檢查與 chmod，中間被換掉也改不到別的檔；沒有 `/proc` 時不修。其他 Unix 沒有 `O_PATH`，檢查與 chmod 之間 `audit.log` 被換成目錄外某個檔的 hardlink（要有稽核目錄的寫入權）時，那個檔的權限可能被改成 0600，但開檔時再檢查一次，不會寫進去。
+  - 已知限制：沒有 handle 時（新的 sink、重啟後第一次寫入、輪替之後）稽核目錄的上層不可進入，寫入會失敗、照下面的規則 `warn`，`AuditFailure` 是 `halt` 的工具就不執行；上層恢復後的下一次寫入就恢復。沒有 handle 時稽核目錄本身被並行改成不可進入（改回權限與開檔之間），那一筆也會失敗、照規則 `warn`；拿到 handle 之後就不受影響。`Lstat` 失敗的期間確認不了路徑上還是同一個檔，資料寫進 handle 開著的那個檔（這段期間它被搬走的話，就寫進搬走的檔）。`audit.log` 的 hardlink 數不是 1（可能是稽核目錄外某個檔的 hardlink）時，不改權限也不寫入，照下面的規則 `warn`。Linux 上改回權限是對同一個 `O_PATH` handle 檢查與 chmod，中間被換掉也改不到別的檔；沒有 `/proc` 時不修。其他 Unix 沒有 `O_PATH`，檢查與 chmod 之間 `audit.log` 被換成目錄外某個檔的 hardlink（要有稽核目錄的寫入權）時，那個檔的權限可能被改成 0600，但開檔時再檢查一次，不會寫進去。
 - 以 `O_NOFOLLOW` 開檔：`audit.log` 是 symlink 時拒寫，`Write` 回 `false`，不寫到連結目標，也不改動目標權限。`audit.log` 不是一般檔案（如 FIFO）時立刻拒寫，不阻塞。
 - 沒有 `O_NOFOLLOW` 的平台（非 unix，如 Windows）一律拒寫，`Write` 回 `false`。
 - 寫入失敗時回 `false`，並呼叫 `warn`，訊息以 `audit 寫入失敗:` 開頭。連續的失敗只 `warn` 一次；成功寫入過一次之後再失敗，會再 `warn` 一次。`warn` 傳 `nil` 時寫到標準 log，前綴 `cuirass audit:`，不會沒聲音。`warn` panic 不外洩。`warn` 在鎖外呼叫，回頭寫同一個 sink 不會死鎖。
