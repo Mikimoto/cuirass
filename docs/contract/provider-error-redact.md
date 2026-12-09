@@ -1,0 +1,19 @@
+---
+id: provider-error-redact
+tests: [TestProviderErrorRedactsHeaders, TestProviderErrorBodyRedactsConfiguredKey, TestProviderErrorBodyRedactBeforeTruncate]
+behaviors: [provider-error-redact]
+---
+# provider 的錯誤訊息先遮掉設定裡的秘密與內建規則命中的機密，再截斷
+
+## 義務
+
+- 三家 provider（`anthropic-messages`、`openai-completions`、`google-generative-ai`）回傳的 `ErrorMessage`，不論來自 HTTP 錯誤本文、串流裡的錯誤事件或連線錯誤，都先遮蔽再截斷：
+  - `APIKey` 本身換成 `[REDACTED:api-key]`。
+  - `Headers` 的每個值換成 `[REDACTED]`；值是 `<scheme> <token>`（例如 `Bearer …`）時，至少 8 bytes 的 token 也另外比對；兩者經 Go `%q` 跳脫後的形式也比對。
+  - 再套內建遮蔽規則。
+- `APIKey` 或 header 值短於 8 字時不換：那不是可信的秘密（例如 `ollama`、`1`），換掉只會把錯誤訊息弄壞。
+- 截斷照 UTF-16 code unit 算到 500；秘密跨過截斷點時不留半截。
+
+## 原因
+
+伺服器常在錯誤本文回顯收到的憑證，例如 `invalid key sk-…`。`APIKey` 不一定符合內建規則（自架服務的 key），`Headers` 常放 proxy 或閘道的憑證，同樣不符合規則。`ErrorMessage` 會進對話紀錄、畫面與 log，沒遮就外洩。先截再遮的話，秘密被切成短於規則門檻的半截，就遮不到了。

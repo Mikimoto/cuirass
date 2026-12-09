@@ -163,7 +163,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 			if ctx.Err() != nil {
 				stop = "aborted"
 			}
-			yield(usecase.LLMEvent{Type: usecase.LLMEventDone, Message: mk(entity.Message{StopReason: stop, ErrorMessage: repository.RedactKey(msg, p.cfg.APIKey)})})
+			yield(usecase.LLMEvent{Type: usecase.LLMEventDone, Message: mk(entity.Message{StopReason: stop, ErrorMessage: p.cfg.RedactError(msg)})})
 		}
 
 		messages := req.Messages
@@ -240,7 +240,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 				note = ""
 			}
 			// 先遮再截:先截可能把秘密切成短於規則門檻的半截
-			fail(entity.TrimJS(fmt.Sprintf("HTTP %d%s %s", res.StatusCode, note, entity.SliceUTF16(repository.RedactKey(detail, p.cfg.APIKey), 500))))
+			fail(entity.TrimJS(fmt.Sprintf("HTTP %d%s %s", res.StatusCode, note, entity.SliceUTF16(p.cfg.RedactError(detail), 500))))
 			return
 		}
 		if res.Body == http.NoBody {
@@ -275,7 +275,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 					msg = j.Error.Message
 				}
 				// 先遮再截:先截可能把秘密切成短於規則門檻的半截
-				fail(entity.SliceUTF16(repository.RedactKey(msg, p.cfg.APIKey), 500))
+				fail(entity.SliceUTF16(p.cfg.RedactError(msg), 500))
 				return
 			}
 			if len(j.Choices) == 0 {

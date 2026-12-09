@@ -90,6 +90,10 @@
 
 - `provider-stream-error`：OpenAI 相容串流中途回報錯誤（頂層 `error` 或 `finish_reason: "error"`）時，回覆以 `error` 結束並帶錯誤訊息，不當成空的正常回答
 
+## provider 錯誤訊息（provider-error-redact）
+
+- `provider-error-redact`：provider 的 `ErrorMessage` 先遮 `APIKey`、每個 `Headers` 值（含 `<scheme> <token>` 的 token）與內建規則，再截到 500 字；短於 8 字的值不換
+
 ## Apple fm 工具參數（provider-applefm-schema）
 
 - `provider-applefm-schema`：`Compat.AppleFM` 送出的工具參數每個欄位都有型別；可空欄位取非 null 的型別，參數驗證仍用原 schema

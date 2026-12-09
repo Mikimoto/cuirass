@@ -26,13 +26,29 @@ type ProviderConfig struct {
 	Compat        Compat
 }
 
+// minSecretLen:短於這個長度的 API key、header 值不當秘密換掉:那不是可信的秘密(例如 "ollama"、"1"),換掉只會把錯誤訊息弄壞(審查 m8)。
+const minSecretLen = 8
+
 // RedactKey 先把設定的 API key 本身換掉(它不一定符合任何遮蔽規則,例如自架服務的 key),再照規則遮。
-// provider 錯誤訊息用,要在截斷前呼叫。key 短於 8 字不換:那不是可信的秘密(例如 "ollama"),換掉只會把錯誤訊息弄壞(審查 m8)。
+// 要在截斷前呼叫。key 短於 minSecretLen 不換。
 func RedactKey(s, key string) string {
-	if len(key) >= 8 {
+	if len(key) >= minSecretLen {
 		s = strings.ReplaceAll(s, key, "[REDACTED:api-key]")
 	}
 	return entity.Redact(s)
+}
+
+// RedactError 遮 provider 錯誤訊息:先換掉每個 Headers 值(可能是 proxy 的憑證,伺服器會在錯誤本文回顯;
+// "<scheme> <token>" 只回顯 token 也算,Go %q 跳脫後的形式也算),再照 RedactKey 換 API key 與套規則。
+// 要在截斷前呼叫,否則半截秘密短於門檻遮不到。短於 minSecretLen 的 header 值不換(審查 M-i)。
+func (c ProviderConfig) RedactError(s string) string {
+	var vals []string
+	for _, v := range c.Headers {
+		if len(v) >= minSecretLen {
+			vals = append(vals, v)
+		}
+	}
+	return RedactKey(entity.SecretReplacerWithForm(vals, entity.GoQuoted).Replace(s), c.APIKey)
 }
 
 // UnmarshalJSON:privacy 以外的欄位照 encoding/json 預設解碼(欄位名不分大小寫,camelCase 鍵照樣對得上)。

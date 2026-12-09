@@ -225,7 +225,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 			}})
 		}
 		fail := func(text string) {
-			stopReason, errorMessage = "error", repository.RedactKey(text, p.cfg.APIKey)
+			stopReason, errorMessage = "error", p.cfg.RedactError(text)
 			finish()
 		}
 		// catch 區塊:已中止 → aborted(不帶 errorMessage)
@@ -292,7 +292,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 			msg := fmt.Sprintf("HTTP %d", res.StatusCode)
 			if text != "" {
 				// 先遮再截:先截可能把秘密切成短於規則門檻的半截
-				msg += ": " + entity.SliceUTF16(repository.RedactKey(text, p.cfg.APIKey), 500)
+				msg += ": " + entity.SliceUTF16(p.cfg.RedactError(text), 500)
 			}
 			fail(msg)
 			return

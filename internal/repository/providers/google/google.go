@@ -234,7 +234,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 					detail = string(b)
 				}
 				// 先遮再截:先截可能把秘密切成短於規則門檻的半截
-				return false, errors.New("HTTP " + strconv.Itoa(res.StatusCode) + ": " + entity.SliceUTF16(repository.RedactKey(detail, p.cfg.APIKey), 500))
+				return false, errors.New("HTTP " + strconv.Itoa(res.StatusCode) + ": " + entity.SliceUTF16(p.cfg.RedactError(detail), 500))
 			}
 			if res.Body == http.NoBody {
 				return false, errors.New("回應沒有 body")
@@ -301,7 +301,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 			if ctx.Err() != nil {
 				stopReason = "aborted"
 			} else {
-				stopReason, errorMessage = "error", repository.RedactKey(err.Error(), p.cfg.APIKey)
+				stopReason, errorMessage = "error", p.cfg.RedactError(err.Error())
 			}
 		}
 		yield(usecase.LLMEvent{Type: usecase.LLMEventDone, Message: &entity.Message{
