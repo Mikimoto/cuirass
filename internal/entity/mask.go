@@ -105,7 +105,7 @@ const maxGroups = 6
 
 // groupSpans 回傳 run 裡要遮的位置(相對 run 的 byte 區間,遞增、不重疊)。
 // 整串命中 → 整串。否則從每一段開始,試格式正確的分組子串:第一段 1–3 位、後面每段剛好 3 位、分隔符號一致,
-// 可再接一個不同於分組符號的 . 或 , 與小數段;單一段接 . 或 , 與小數段也算。取命中的最長那個,從它後面接著找。
+// 可再接一個不同於分組符號的 . 或 , 與小數段;單一段接 . 或 , 與小數段也算。每個起點取命中的最長那個,各起點的範圍取聯集。
 // 整串會把隔一個分隔符號的鄰近數字也接進來(Q3 1 234 567、1.234.567,89 1.000,00),只比整串會漏。
 // ponytail: 每個起點最多延伸 maxGroups 段,總量線性;更長的分組數字只靠整串比對。
 func groupSpans(run string, known []float64) [][2]int {
@@ -130,8 +130,8 @@ func groupSpans(run string, known []float64) [][2]int {
 	}
 	seg := func(i int) string { return run[gs[i][0]:gs[i][1]] }
 	var out [][2]int
-	for s := 0; s < len(gs); {
-		last := -1 // 命中的最長子串的最後一段
+	for s := 0; s < len(gs); s++ {
+		last := -1 // 從 s 開始、命中的最長子串的最後一段
 		digits := seg(s)
 		for e := s; e < s+maxGroups && e < len(gs); e++ {
 			if e > s {
@@ -149,11 +149,15 @@ func groupSpans(run string, known []float64) [][2]int {
 			}
 		}
 		if last < 0 {
-			s++
 			continue
 		}
-		out = append(out, [2]int{gs[s][0], gs[last][1]})
-		s = last + 1
+		// 每個起點都試、命中範圍取聯集:命中的數字可能把鄰居第一段當成小數吃掉(1.234.567,2.345.678),
+		// 從命中後面才接著找會漏掉鄰居剩下的段。起點遞增,跟上一個範圍重疊就合併。
+		if n := len(out); n > 0 && gs[s][0] < out[n-1][1] {
+			out[n-1][1] = max(out[n-1][1], gs[last][1])
+		} else {
+			out = append(out, [2]int{gs[s][0], gs[last][1]})
+		}
 	}
 	return out
 }
