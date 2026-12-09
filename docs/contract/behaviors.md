@@ -101,7 +101,7 @@
 
 ## 不安全連結（output-unsafe-links）
 
-- `output-unsafe-links`：每則進對話紀錄與畫面的訊息拿掉非 https 連結，markdown 圖片一律拿掉
+- `output-unsafe-links`：每則進對話紀錄與畫面的訊息拿掉非 https 連結（網址先解開跳脫與 HTML entity，含參考式定義與 autolink），markdown 圖片（各種寫法與 `<img>`）一律拿掉，其他原始 HTML 標籤的 `<` 換成 `&lt;`
 
 ## 數字核對（output-number-verify）
 
