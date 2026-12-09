@@ -232,7 +232,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 		if res.StatusCode >= 300 {
 			detail, note := "", "(不跟隨轉址)"
 			if res.StatusCode >= 400 {
-				detail = p.cfg.ReadErrorBody(res.Body)
+				detail = repository.ReadErrorBody(p.cfg, res.Body)
 				note = ""
 			}
 			// 先遮再截:先截可能把秘密切成短於規則門檻的半截

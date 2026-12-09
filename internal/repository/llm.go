@@ -61,11 +61,11 @@ func secretForms(v string) []string {
 	return out
 }
 
-// ReadErrorBody 讀 HTTP 錯誤本文,最多 MaxErrorBody bytes;讀到一半出錯回空字串(斷線切出的半截 key 會短於規則門檻遮不到)。
+// ReadErrorBody 讀 HTTP 錯誤本文(不做成 ProviderConfig 的方法:ProviderConfig 是公開型別,公開 API 不能多出收 Reader 的方法),最多 MaxErrorBody bytes;讀到一半出錯回空字串(斷線切出的半截 key 會短於規則門檻遮不到)。
 // 超過上限被切掉時,切點上可能是半截秘密:前面的內容遮完可能縮到 500 字內(整段私鑰換成一個標記、重複的秘密合併),
 // 半截就落在留下的範圍裡。所以去掉結尾那串不含空白的字,再去掉跟任何秘密形式開頭相同的結尾(秘密本身含空白時)。
 // 呼叫端之後照舊 RedactError 再截斷。
-func (c ProviderConfig) ReadErrorBody(r io.Reader) string {
+func ReadErrorBody(c ProviderConfig, r io.Reader) string {
 	b, err := io.ReadAll(io.LimitReader(r, MaxErrorBody))
 	if err != nil {
 		return ""

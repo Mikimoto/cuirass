@@ -283,7 +283,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 		if res.StatusCode >= 300 {
 			text := ""
 			if res.StatusCode >= 400 {
-				text = p.cfg.ReadErrorBody(res.Body)
+				text = repository.ReadErrorBody(p.cfg, res.Body)
 			}
 			msg := fmt.Sprintf("HTTP %d", res.StatusCode)
 			if text != "" {
