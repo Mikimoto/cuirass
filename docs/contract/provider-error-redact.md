@@ -1,6 +1,6 @@
 ---
 id: provider-error-redact
-tests: [TestProviderErrorRedactsHeaders, TestProviderErrorRedactsEncodedSecrets, TestAnthropicStreamErrorTruncated, TestProviderErrorBodyRedactsConfiguredKey, TestProviderErrorBodyRedactBeforeTruncate]
+tests: [TestProviderErrorRedactsHeaders, TestProviderErrorRedactsEncodedSecrets, TestAnthropicStreamErrorTruncated, TestProviderErrorBodyRedactsConfiguredKey, TestProviderErrorBodyRedactBeforeTruncate, TestProviderErrorTruncatedSecret]
 behaviors: [provider-error-redact]
 ---
 # provider 的錯誤訊息先遮掉設定裡的秘密與內建規則命中的機密，再截斷
@@ -14,6 +14,8 @@ behaviors: [provider-error-redact]
   - 再套內建遮蔽規則。
 - `APIKey` 或 header 值（去掉頭尾空白後）短於 8 字時不換：那不是可信的秘密（例如 `ollama`、`1`），換掉只會把錯誤訊息弄壞。
 - 截斷照 UTF-16 code unit 算到 500；秘密跨過截斷點時不留半截。Anthropic 串流裡的 `error` 事件訊息也一樣截到 500 字。
+- HTTP 錯誤本文最多讀 64 KiB；讀滿上限時（可能被切掉），先去掉結尾那串不含空白的字，再去掉跟任何 `APIKey`、header 值形式開頭相同的結尾，才遮蔽。前面的內容遮完可能縮到 500 字內（整段私鑰換成一個標記、重複的秘密合併），切點上的半截秘密會落在留下的範圍裡。
+- 串流裡不認得的 `stop_reason`、`finish_reason` 寫進錯誤訊息時也先遮再截。
 
 ## 原因
 

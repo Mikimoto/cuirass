@@ -391,6 +391,7 @@ func TestOpenAIToolCallTruncated(t *testing.T) {
 		{"length + 半截參數", call(`{"symbol":"23`) + finish("length"), "error"},
 		{"tool_calls + 空參數:沒有參數的工具照常", call("") + finish("tool_calls"), "toolUse"},
 		{"length + 完整參數", call(`{"symbol":"2330"}`) + finish("length"), "toolUse"},
+		{"tool_calls + 參數是 null", call("null") + finish("tool_calls"), "error"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

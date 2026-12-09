@@ -3,8 +3,10 @@ package repository
 
 import (
 	"encoding/json"
+	"io"
 	"net/url"
 	"strings"
+	"unicode"
 
 	"github.com/Mikimoto/cuirass/internal/entity"
 )
@@ -57,6 +59,35 @@ func secretForms(v string) []string {
 		out = append(out, b, entity.GoQuoted(b), strings.ReplaceAll(b, "/", `\/`), url.QueryEscape(b), url.PathEscape(b))
 	}
 	return out
+}
+
+// ReadErrorBody 讀 HTTP 錯誤本文,最多 MaxErrorBody bytes;讀到一半出錯回空字串(斷線切出的半截 key 會短於規則門檻遮不到)。
+// 超過上限被切掉時,切點上可能是半截秘密:前面的內容遮完可能縮到 500 字內(整段私鑰換成一個標記、重複的秘密合併),
+// 半截就落在留下的範圍裡。所以去掉結尾那串不含空白的字,再去掉跟任何秘密形式開頭相同的結尾(秘密本身含空白時)。
+// 呼叫端之後照舊 RedactError 再截斷。
+func (c ProviderConfig) ReadErrorBody(r io.Reader) string {
+	b, err := io.ReadAll(io.LimitReader(r, MaxErrorBody))
+	if err != nil {
+		return ""
+	}
+	if len(b) < MaxErrorBody { // 剛好讀滿上限就當成可能被切掉(剛好等長的本文只會多去掉結尾,不會漏)
+		return string(b)
+	}
+	s := strings.TrimRightFunc(string(b), func(r rune) bool { return !unicode.IsSpace(r) })
+	var forms []string
+	for _, v := range c.Headers {
+		forms = append(forms, secretForms(v)...)
+	}
+	forms = append(forms, secretForms(c.APIKey)...)
+	for _, f := range forms {
+		for k := len(f) - 1; k > 0; k-- {
+			if strings.HasSuffix(s, f[:k]) {
+				s = s[:len(s)-k]
+				break
+			}
+		}
+	}
+	return s
 }
 
 // RedactError 遮 provider 錯誤訊息:先把每個 Headers 值(可能是 proxy 的憑證,伺服器會在錯誤本文回顯)與 APIKey

@@ -22,7 +22,7 @@ const (
 	// MaxSSEBytes 是一則串流回應的總量上限。正常回應(含 thinking)遠小於此。
 	MaxSSEBytes = 64 << 20
 	// MaxErrorBody 是 HTTP 錯誤本文最多讀的量;錯誤訊息只留 500 字(UTF-16,最多 2000 bytes),多讀只吃記憶體。
-	// 在 64 KiB 處被切成半截的秘密遮不到,但它遠在第 500 字之後,遮完會被截掉。
+	// 切點上的半截秘密由 ProviderConfig.ReadErrorBody 去掉。
 	MaxErrorBody = 64 << 10
 )
 

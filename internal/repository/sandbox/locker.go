@@ -22,7 +22,7 @@ type lockPlan struct {
 	Temp, Self, CovDir string
 }
 
-// hooks 是測試掛鉤:只有 test build 的 testing_unix.go 在 init 設定,正式 binary 的 testHooks 永遠是 nil。
+// hooks 是測試掛鉤:只有帶 cuirass_internal_test tag 編譯的 testing_unix.go 在 init 設定,正式 binary 的 testHooks 永遠是 nil。
 type hooks struct {
 	nolock   func() bool   // 子 process:跳過上鎖與自我檢查
 	covDir   func() string // 父 process:子 process 的 GOCOVERDIR(已 EvalSymlinks;沒有就空字串)

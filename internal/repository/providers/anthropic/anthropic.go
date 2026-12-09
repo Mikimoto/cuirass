@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"iter"
 	"net/http"
 	"net/url"
@@ -284,10 +283,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 		if res.StatusCode >= 300 {
 			text := ""
 			if res.StatusCode >= 400 {
-				// 讀到一半出錯就整段丟掉:斷線切出的半截 key 會短於規則門檻遮不到
-				if b, err := io.ReadAll(io.LimitReader(res.Body, repository.MaxErrorBody)); err == nil {
-					text = string(b)
-				}
+				text = p.cfg.ReadErrorBody(res.Body)
 			}
 			msg := fmt.Sprintf("HTTP %d", res.StatusCode)
 			if text != "" {
@@ -452,7 +448,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 							tool = tool || pp.part.Type == entity.PartToolCall
 						}
 						if tool {
-							fail("不認得的 stop_reason " + entity.SliceUTF16(s, 100) + ",工具呼叫不執行")
+							fail("不認得的 stop_reason " + entity.SliceUTF16(p.cfg.RedactError(s), 100) + ",工具呼叫不執行") // 先遮再截
 							return
 						}
 					}

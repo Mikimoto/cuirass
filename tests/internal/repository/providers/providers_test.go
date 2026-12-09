@@ -321,6 +321,38 @@ func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
 
 // 審查(驗證 REFUTED):伺服器回顯的常是編碼過的值或去掉頭尾空白的值(送出時頭尾空白會被拿掉)。
 // header 值、Bearer 後的 token、APIKey 的這些形式都要遮:原值去頭尾空白、JSON 的 \/ 跳脫、url.QueryEscape、url.PathEscape。
+// 錯誤本文在 MaxErrorBody 處切掉,前面的內容遮完縮到 500 字內(整段私鑰換成一個標記、重複的秘密合併)時,
+// 切點上的半截秘密不能留下。
+func TestProviderErrorTruncatedSecret(t *testing.T) {
+	const hdr = "proxysecret-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	const key = "selfhosted-KEY-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	// 第一份秘密完整落在上限內,第二份只有前 12 bytes 在上限內
+	pem := func(secret string) string {
+		head, end := "-----BEGIN PRIVATE KEY-----\n", "\n-----END PRIVATE KEY-----\nreceived "
+		n := repository.MaxErrorBody - len(head) - len(end) - len(secret) - 12
+		return head + strings.Repeat("A", n) + end + secret + secret + secret
+	}
+	repeated := strings.Repeat(hdr, repository.MaxErrorBody/len(hdr)+2)
+	for _, c := range []struct{ name, body string }{
+		{"pem-header", pem(hdr)},
+		{"pem-apikey", pem(key)},
+		{"repeated", repeated},
+	} {
+		for _, p := range providers() {
+			t.Run(c.name+"/"+p.name, func(t *testing.T) {
+				msg := done(t, p.mkCfg(clientFor(401, c.body), func(cfg *repository.ProviderConfig) {
+					cfg.Headers, cfg.APIKey = map[string]string{"X-Proxy": hdr}, key
+				}))
+				for _, frag := range []string{"proxysec", "selfhost"} {
+					if strings.Contains(msg.ErrorMessage, frag) {
+						t.Fatalf("錯誤訊息留下 %q:%s", frag, msg.ErrorMessage)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestProviderErrorRedactsEncodedSecrets(t *testing.T) {
 	headers := map[string]string{
 		"X-Proxy":    "pxyAB&CD/EF+GH=12 ", // 尾端有空白

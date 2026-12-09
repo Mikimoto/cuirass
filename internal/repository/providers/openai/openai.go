@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"iter"
 	"math"
 	"net/http"
@@ -233,10 +232,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 		if res.StatusCode >= 300 {
 			detail, note := "", "(不跟隨轉址)"
 			if res.StatusCode >= 400 {
-				// 讀到一半出錯就整段丟掉:斷線切出的半截 key 會短於規則門檻遮不到
-				if b, err := io.ReadAll(io.LimitReader(res.Body, repository.MaxErrorBody)); err == nil {
-					detail = string(b)
-				}
+				detail = p.cfg.ReadErrorBody(res.Body)
 				note = ""
 			}
 			// 先遮再截:先截可能把秘密切成短於規則門檻的半截
@@ -351,6 +347,10 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 					fail(err.Error())
 					return
 				}
+				if args == nil { // "null":跟 Anthropic 一樣不當成沒有參數
+					fail("工具呼叫參數是 null")
+					return
+				}
 			}
 			content = append(content, entity.Part{Type: entity.PartToolCall, ID: id, Name: c.name, Args: args})
 		}
@@ -358,7 +358,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 			switch finish {
 			case "", "stop", "tool_calls", "function_call", "length": // stop:相容服務常帶著工具呼叫送 stop;"":只送 [DONE]
 			default: // content_filter 等:不是正常結束,工具不執行
-				fail("不認得的 finish_reason " + entity.SliceUTF16(finish, 100) + ",工具呼叫不執行")
+				fail("不認得的 finish_reason " + entity.SliceUTF16(p.cfg.RedactError(finish), 100) + ",工具呼叫不執行") // 先遮再截
 				return
 			}
 		}

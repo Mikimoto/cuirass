@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"iter"
 	"net/http"
 	"net/url"
@@ -234,11 +233,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 				return false, fmt.Errorf("HTTP %d 轉址,不跟隨", res.StatusCode)
 			}
 			if res.StatusCode < 200 || res.StatusCode >= 300 {
-				// 讀到一半出錯就整段丟掉
-				detail := ""
-				if b, err := io.ReadAll(io.LimitReader(res.Body, repository.MaxErrorBody)); err == nil {
-					detail = string(b)
-				}
+				detail := p.cfg.ReadErrorBody(res.Body)
 				// 先遮再截:先截可能把秘密切成短於規則門檻的半截
 				return false, errors.New("HTTP " + strconv.Itoa(res.StatusCode) + ": " + entity.SliceUTF16(p.cfg.RedactError(detail), 500))
 			}
