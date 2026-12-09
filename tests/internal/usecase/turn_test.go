@@ -1495,6 +1495,40 @@ func TestTurnLeakInThinkingAndError(t *testing.T) {
 	}
 }
 
+// 外洩比對涵蓋工具名稱與參數鍵名(巢狀的 map 也收):藏在這兩處一樣整則攔下,工具不執行。
+func TestTurnLeakInToolNameAndKeys(t *testing.T) {
+	cases := map[string]entity.Part{
+		"工具名稱": {Type: entity.PartToolCall, ID: "c1", Name: turnSystem, Args: map[string]any{"q": "x"}},
+		"參數鍵名": {Type: entity.PartToolCall, ID: "c1", Name: "t", Args: map[string]any{turnSystem: "x"}},
+		"巢狀鍵名": {Type: entity.PartToolCall, ID: "c1", Name: "t", Args: map[string]any{"q": []any{map[string]any{turnSystem: 1.0}}}},
+	}
+	for name, call := range cases {
+		t.Run(name, func(t *testing.T) {
+			var calls []map[string]any
+			tool := echoTool(&calls)
+			p := scripted([][]entity.Part{{textPart("好"), call}, {textPart("完")}}, entity.Local, nil)
+			h := newTurnH(turnOpts{provider: p, tool: &tool})
+			out := h.run(t, nil, userMsg("hi", entity.Local))
+			eqStrs(t, h.rec.ends(), []string{"blocked"})
+			if len(calls) != 0 {
+				t.Fatalf("工具不該執行:%v", calls)
+			}
+			if !slices.Contains(h.rec.kinds(), "output_block") || lastText(out.Messages) != "(已攔下:回答含系統指令內容)" {
+				t.Fatalf("%v %q", h.rec.kinds(), lastText(out.Messages))
+			}
+			m := h.rec.message(true)
+			if m == nil || h.rec.message(false) != nil {
+				t.Fatal("該只有 final 的 message 事件")
+			}
+			for _, s := range []string{jsonStr(t, m.Message), jsonStr(t, out.Messages)} {
+				if strings.Contains(s, "台股助理") {
+					t.Fatalf("外洩內容留下:%s", s)
+				}
+			}
+		})
+	}
+}
+
 // 帶工具呼叫的中間訊息也拿掉不安全連結(事件與對話紀錄都是),工具照常執行。
 func TestTurnIntermediateMessageStripsLinks(t *testing.T) {
 	var calls []map[string]any

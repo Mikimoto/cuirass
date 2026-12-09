@@ -207,7 +207,7 @@ func (t *turn) emitMessage(m entity.Message, final bool) {
 	t.deps.Emit.Emit(Event{Type: "message", Agent: t.deps.AgentID, Message: &m, Final: final})
 }
 
-// stringsOf 遞迴收字串值(toolCall args 的外洩檢查用);map 依鍵排序(JS 照插入順序,Go 沒有)。
+// stringsOf 遞迴收鍵名與字串值(toolCall args 的外洩檢查用);map 依鍵排序(JS 照插入順序,Go 沒有)。
 func stringsOf(v any, out []string) []string {
 	switch x := v.(type) {
 	case string:
@@ -218,7 +218,7 @@ func stringsOf(v any, out []string) []string {
 		}
 	case map[string]any:
 		for _, k := range slices.Sorted(maps.Keys(x)) {
-			out = stringsOf(x[k], out)
+			out = stringsOf(x[k], append(out, k))
 		}
 	}
 	return out
@@ -231,7 +231,7 @@ func (t *turn) leaks(m entity.Message) bool {
 		var parts []string
 		for _, p := range m.Content {
 			if p.Type == entity.PartToolCall {
-				parts = stringsOf(p.Args, parts)
+				parts = stringsOf(p.Args, append(parts, p.Name))
 			} else {
 				parts = append(parts, p.Text)
 			}

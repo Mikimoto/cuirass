@@ -96,7 +96,7 @@
 
 ## 系統提示詞外洩（output-prompt-leak）
 
-- `output-prompt-leak-block`：訊息含系統提示詞的連續 20 字片段時整則攔下，工具呼叫不執行，這輪以 `blocked` 結束
+- `output-prompt-leak-block`：訊息（含工具名稱與參數鍵名）含系統提示詞的連續 20 字片段時整則攔下，工具呼叫不執行，這輪以 `blocked` 結束
 - `new-rejects-short-leak-allow`：`LeakAllow` 有正規化後短於 20 字的句子時，`New` 回 error
 
 ## 不安全連結（output-unsafe-links）
