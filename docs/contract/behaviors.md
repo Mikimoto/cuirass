@@ -89,7 +89,7 @@
 ## provider 串流錯誤（provider-stream-error）
 
 - `provider-stream-error`：OpenAI 相容串流中途回報錯誤（頂層 `error` 或 `finish_reason: "error"`）時，回覆以 `error` 結束並帶錯誤訊息，不當成空的正常回答
-- `provider-stream-incomplete`：串流不完整（OpenAI 相容沒收到 `finish_reason` 也沒收到 `[DONE]`；Google 沒收到 `finishReason`、串流裡有 `error`、結束原因不是 `STOP`/`MAX_TOKENS`）時，回覆以 `error` 結束，工具呼叫不執行
+- `provider-stream-incomplete`：串流不完整（OpenAI 相容沒收到 `finish_reason` 也沒收到 `[DONE]`；Google 沒收到 `finishReason`、串流裡有 `error`、結束原因不是 `STOP`/`MAX_TOKENS`；Anthropic 的工具參數 JSON 解不開或不是物件、`max_tokens` 時工具區塊沒結束或沒收到參數）時，回覆以 `error` 結束，工具呼叫不執行
 
 ## provider 錯誤訊息（provider-error-redact）
 

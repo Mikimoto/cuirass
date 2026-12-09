@@ -308,6 +308,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 		}
 		inProgress := map[any]*partial{}
 		ended := false
+		noArgs := false // 有 tool_use 區塊沒收到任何參數:正常結束時是沒有參數的工具,max_tokens 時分不出是不是被截斷
 		for ev, err := range repository.ParseSSE(res.Body) {
 			if err != nil {
 				caught(errText(err))
@@ -405,13 +406,17 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 					continue
 				}
 				delete(inProgress, key)
-				if pp.part.Type == entity.PartToolCall && pp.json != "" {
-					// 壞 JSON 或不是物件:args 留空物件,讓工具參數驗證擋掉
-					var a any
-					if json.Unmarshal([]byte(pp.json), &a) == nil {
-						if obj, ok := a.(map[string]any); ok {
-							pp.part.Args = obj
+				if pp.part.Type == entity.PartToolCall {
+					if pp.json == "" {
+						noArgs = true
+					} else {
+						// 壞 JSON(例如被 max_tokens 截斷)或不是物件:整則以 error 結束,不能帶著 {} 交出去執行(審查 M-g)
+						var obj map[string]any
+						if json.Unmarshal([]byte(pp.json), &obj) != nil || obj == nil {
+							fail("工具呼叫的參數不完整或不是 JSON 物件")
+							return
 						}
+						pp.part.Args = obj
 					}
 				}
 				content = append(content, pp.part)
@@ -421,6 +426,16 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 					if !ok { // 不認得的值不當成正常結束
 						bad("delta.stop_reason")
 						return
+					}
+					if s == "max_tokens" {
+						cut := noArgs
+						for _, pp := range inProgress { // 還沒結束的 tool_use 區塊
+							cut = cut || pp.part.Type == entity.PartToolCall
+						}
+						if cut {
+							fail("工具呼叫被 max_tokens 截斷")
+							return
+						}
 					}
 					ended = true
 					stopReason = "stop"
