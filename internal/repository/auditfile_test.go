@@ -376,3 +376,103 @@ func TestAuditFileWarnReentrant(t *testing.T) {
 		t.Fatal("warn 重入死鎖")
 	}
 }
+
+// 工具(exec 工具在 Linux 改得了中繼資料)把 audit.log、甚至目錄 chmod 0:之後的稽核照樣寫得進去,權限收回。
+// root 不受權限位元限制,測不出來。
+func TestAuditFileSurvivesChmod(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root 不受權限位元限制")
+	}
+	dir := t.TempDir()
+	var warns []string
+	a := NewFileAudit(dir, func(m string) { warns = append(warns, m) })
+	p := filepath.Join(dir, "audit.log")
+	if !a.Write(entity.AuditEvent{Kind: "tool", Tool: "a"}) {
+		t.Fatal("第一筆寫入失敗")
+	}
+	if err := os.Chmod(p, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !a.Write(entity.AuditEvent{Kind: "tool", Tool: "b"}) {
+		t.Fatal("audit.log 被 chmod 0 之後寫不進去")
+	}
+	if err := os.Chmod(p, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !a.Write(entity.AuditEvent{Kind: "tool", Tool: "c"}) {
+		t.Fatal("目錄與檔案都被 chmod 0 之後寫不進去")
+	}
+	if perm(t, dir) != 0o700 || perm(t, p) != 0o600 {
+		t.Fatal(perm(t, dir), perm(t, p))
+	}
+	if l := logLines(t, dir); len(l) != 3 || len(warns) != 0 {
+		t.Fatal(l, warns)
+	}
+}
+
+// 重用的 handle 不能把資料寫進已經不在路徑上的檔:輪替(搬走)之後寫進新檔;換成 symlink 之後拒寫,不寫到連結目標。
+func TestAuditFileReopensReplaced(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "audit.log")
+	a := NewFileAudit(dir, func(string) {})
+	if !a.Write(entity.AuditEvent{Kind: "tool", Tool: "a"}) {
+		t.Fatal("寫入失敗")
+	}
+	if err := os.Rename(p, p+".1"); err != nil {
+		t.Fatal(err)
+	}
+	if !a.Write(entity.AuditEvent{Kind: "tool", Tool: "b"}) {
+		t.Fatal("輪替後寫入失敗")
+	}
+	if l := logLines(t, dir); len(l) != 1 || !strings.Contains(l[0], `"tool":"b"`) {
+		t.Fatal("輪替後應寫進新檔:", l)
+	}
+	if b, _ := os.ReadFile(p + ".1"); strings.Count(string(b), "\n") != 1 {
+		t.Fatal("舊檔被多寫了:", string(b))
+	}
+	target := filepath.Join(t.TempDir(), "target")
+	if err := os.WriteFile(target, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(target, 0o644)
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, p); err != nil {
+		t.Fatal(err)
+	}
+	if a.Write(entity.AuditEvent{Kind: "tool", Tool: "c"}) {
+		t.Fatal("換成 symlink 後應拒寫")
+	}
+	if b, _ := os.ReadFile(target); len(b) != 0 || perm(t, target) != 0o644 {
+		t.Fatal("寫到或改到連結目標:", string(b), perm(t, target))
+	}
+}
+
+// 連續失敗只 warn 一次;成功寫入過之後再失敗,要再 warn(不能壞一次之後永遠沒聲音)。
+func TestAuditFileWarnsAgainAfterRecovery(t *testing.T) {
+	dir := notDir(t) // 目錄路徑是檔案:寫入失敗
+	var warns []string
+	a := NewFileAudit(dir, func(m string) { warns = append(warns, m) })
+	if a.Write(entity.AuditEvent{Kind: "tool"}) || a.Write(entity.AuditEvent{Kind: "tool"}) || len(warns) != 1 {
+		t.Fatal("連續失敗應只 warn 一次:", warns)
+	}
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if !a.Write(entity.AuditEvent{Kind: "tool"}) || len(warns) != 1 {
+		t.Fatal("恢復後應寫得進去、不 warn:", warns)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if a.Write(entity.AuditEvent{Kind: "tool"}) || len(warns) != 2 || !strings.HasPrefix(warns[1], "audit 寫入失敗:") {
+		t.Fatal("恢復後再失敗應再 warn:", warns)
+	}
+}

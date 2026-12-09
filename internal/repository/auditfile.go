@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"os"
 	"sync"
 	"time"
 
@@ -29,12 +30,14 @@ type auditRecord struct {
 	Name   string `json:"name,omitempty"`
 }
 
-// fileAudit 是 append-only 稽核日誌(JSON Lines)。建立時不碰檔案系統;寫入失敗回 false、只 warn 一次、永不 panic。
+// fileAudit 是 append-only 稽核日誌(JSON Lines)。建立時不碰檔案系統;寫入失敗回 false、永不 panic;
+// 連續失敗只 warn 一次,成功寫入過之後再失敗會再 warn。f 是重用的 handle(見 appendLog),mu 保護。
 type fileAudit struct {
 	dir    string
 	warn   func(string)
 	mu     sync.Mutex
 	warned bool
+	f      *os.File
 }
 
 // NewFileAudit 建立寫檔的稽核。warn 為 nil 時寫到標準 log(stderr):稽核寫不進去不能沒有聲音。
@@ -68,15 +71,16 @@ func (a *fileAudit) write(e entity.AuditEvent) (msg string, ok bool) {
 	}()
 	line, err := encodeRecord(e)
 	if err == nil {
-		err = appendLog(a.dir, line)
+		a.f, err = appendLog(a.dir, a.f, line)
 	}
 	if err != nil {
 		return a.fail(err), false
 	}
+	a.warned = false
 	return "", true
 }
 
-// fail 只在第一次失敗回傳 warn 訊息(呼叫端持鎖)。
+// fail 只在連續失敗的第一次回傳 warn 訊息(呼叫端持鎖)。
 func (a *fileAudit) fail(err error) string {
 	if a.warned {
 		return ""

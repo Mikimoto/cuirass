@@ -741,7 +741,7 @@ func (unlockedLocker) command(self string, env []string, _ lockPlan) (*exec.Cmd,
 	return cmd, nil, nil
 }
 
-// 工具把暫存目錄裡的子目錄 chmod 000:呼叫結束後暫存目錄照樣刪掉,不寫 sandbox_cleanup_failed。
+// exec 工具(Linux 上只有它改得了權限)把暫存目錄裡的子目錄 chmod 000:呼叫結束後暫存目錄照樣刪掉,不寫 sandbox_cleanup_failed。
 // 暫存目錄裡指向外面目錄的符號連結不被跟著改權限。要以非 root 跑才測得到(root 本來就刪得掉)。
 func TestSandboxCleanupLockedDir(t *testing.T) {
 	outside := filepath.Join(realTemp(t), "outside")
@@ -757,7 +757,7 @@ func TestSandboxCleanupLockedDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := content(t, runWith(r, "lockdir", entity.EffectsFS, map[string]any{"out": outside}, deniedCtx()))
+	c := content(t, runWith(r, "lockdir", entity.EffectsExec, map[string]any{"out": outside}, deniedCtx()))
 	if c["err"] != "" {
 		t.Fatalf("工具沒做成:%v", c)
 	}

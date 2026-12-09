@@ -62,7 +62,7 @@
 
 - `sandbox-all-tools`：Linux、macOS 上每一個工具呼叫（不分 `Effects`）都在被作業系統鎖住的子 process 裡執行，執行的是 `SandboxMain` 登記的那份；runner 只依編譯目標選、不對外公開；其他平台在同一個 process 跑並寫 `sandbox_unavailable`
 - `sandbox-machine-required`：Linux、macOS 上有工具時，沒呼叫 `SandboxMain`、工具沒登記或宣告不一致、Linux 架構不是 amd64/arm64、landlock ABI 低於 3、`sandbox-exec` 不能用，`New` 回 error，不退回同一個 process；`Tools` 為空時不檢查
-- `sandbox-fs-exec`：子 process 一律碰不到網路（Linux 連 socket 都開不了；macOS 開得了 socket，但連線、bind、送封包都被拒）；只有 `fs`、`exec` 能直接讀 `ReadDirs`/`WriteDirs`、寫 `WriteDirs`，只有 `exec` 能執行 `Policy.Exec` 的檔案（Linux 動態連結 binary 下所有工具都能經 `ld.so` 執行讀得到的 ELF）；環境變數只給最小集合；啟動時自我檢查沒過就不執行工具
+- `sandbox-fs-exec`：子 process 一律碰不到網路（Linux 連 socket 都開不了；macOS 開得了 socket，但連線、bind、送封包都被拒）；只有 `fs`、`exec` 能直接讀 `ReadDirs`/`WriteDirs`、寫 `WriteDirs`，只有 `exec` 能執行 `Policy.Exec` 的檔案（Linux 動態連結 binary 下所有工具都能經 `ld.so` 執行讀得到的 ELF）；Linux 上 `exec` 以外的工具改不了檔案的權限、擁有者、時間與延伸屬性；環境變數只給最小集合；啟動時自我檢查沒過就不執行工具
 - `sandbox-lifetime`：每次工具呼叫結束（含逾時、中止）都殺掉整個子 process 群組與子 process 本身，收到結果後最多等 200ms；Linux 擋 `setsid`、`setpgid`，macOS 擋不到（子 process 本身換了群組也一定被殺）
 - `sandbox-ipc-untrusted`：父子經專用 pipe 傳長度前綴 JSON，單則上限 8 MiB；stdout、stderr 不進結果；准不准由父 process 依宣告判斷；子 process 起不來寫 `sandbox_spawn_failed`，沒送結果就結束或訊息壞掉寫 `sandbox_crash`，工具結果為 `工具執行失敗`
 - `tool-timeout`：單次工具呼叫超過 `Limits.ToolTimeoutMs`（預設 60000，0 代表不執行）時結果為 `工具執行逾時` 並寫 `tool_timeout`，與一輪逾時、中止分開
@@ -111,4 +111,4 @@
 
 - `audit-events`：工具呼叫（`tool`）、擋下（`block`、`cap`）、出口擋下（`egress_block`）、讀檔擋下（`fs_block`）、逾時（`timeout`）、工具逾時（`tool_timeout`）、主機呼叫（`host_call`，名稱在 `name`）、沙箱子 process 起不來（`sandbox_spawn_failed`）或異常結束（`sandbox_crash`）、暫存目錄刪不掉（`sandbox_cleanup_failed`）、沒有沙箱的平台（`sandbox_unavailable`）、輸出攔截（`output_block`）、遮蔽（`redacted`）、稽核中止（`audit_halt`）各寫一筆
 - `audit-declared-args-only`：稽核只記工具 `AuditArgs` 列出的原始型別參數，字串先遮再截
-- `audit-file-safe`：`NewFileAudit` 寫 JSON Lines，檔案 0600，symlink 與非一般檔案拒寫，寫入失敗會警告
+- `audit-file-safe`：`NewFileAudit` 寫 JSON Lines，檔案 0600，symlink 與非一般檔案拒寫，檔案被改成不可寫照樣寫得進去，寫入失敗會警告（恢復後再失敗會再警告）

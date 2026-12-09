@@ -7,8 +7,11 @@ package sandbox
 import (
 	"encoding/binary"
 	"math"
+	"slices"
 	"syscall"
 	"unsafe"
+
+	"github.com/Mikimoto/cuirass/internal/entity"
 )
 
 const (
@@ -88,12 +91,24 @@ var seccompBlocked = []string{
 	"mq_open", "mq_unlink", "mq_timedsend", "mq_timedreceive", "mq_notify", "mq_getsetattr", "pidfd_getfd",
 }
 
+// seccompMetadata 是改檔案中繼資料(權限、擁有者、時間、延伸屬性含 ACL、inode 屬性)的系統呼叫:exec 以外的工具回 EPERM。
+// landlock 不管這些呼叫,seccomp 看不到路徑,沒辦法只准開放範圍內的檔;不擋的話任何工具都能把開放範圍外的檔
+// (例如稽核檔)改成不可寫,或把 WriteDirs 裡的唯讀檔改成可寫再用 tc.Write 蓋掉。exec 工具不擋:cp -p、tar x、git 都會用到。
+var seccompMetadata = []string{
+	"chmod", "fchmod", "fchmodat", "fchmodat2", "chown", "fchown", "lchown", "fchownat",
+	"utime", "utimes", "futimesat", "utimensat",
+	"setxattr", "lsetxattr", "fsetxattr", "setxattrat", "removexattr", "lremovexattr", "fremovexattr", "removexattrat", "file_setattr",
+}
+
+// seccompLegacy 是只有 amd64 有的舊呼叫(aarch64 只有 *at 版本),號碼表沒有時跳過。
+var seccompLegacy = []string{"chmod", "chown", "lchown", "utime", "utimes", "futimesat"}
+
 // cloneNewMask:clone 帶任一個建 namespace 的旗標就回 EPERM
 // (CLONE_NEWNS|CLONE_NEWCGROUP|CLONE_NEWUTS|CLONE_NEWIPC|CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNET)。
 const cloneNewMask = 0x20000 | 0x2000000 | 0x4000000 | 0x8000000 | 0x10000000 | 0x20000000 | 0x40000000
 
 // seccompArch 是一個架構的 seccomp 資料:audit 架構碼、要不要擋 x32 入口、系統呼叫號碼
-// (seccompBlocked、seccompPidScoped、seccompWhoScoped 每一項,加上 clone、clone3)。
+// (seccompBlocked、seccompMetadata、seccompPidScoped、seccompWhoScoped 每一項,加上 clone、clone3;aarch64 沒有 seccompLegacy)。
 type seccompArch struct {
 	audit uint32
 	x32   bool
@@ -110,6 +125,9 @@ var seccompArches = map[string]seccompArch{
 		"shmget": 29, "shmat": 30, "shmctl": 31, "shmdt": 67, "semget": 64, "semop": 65, "semctl": 66, "semtimedop": 220,
 		"msgget": 68, "msgsnd": 69, "msgrcv": 70, "msgctl": 71, "mq_open": 240, "mq_unlink": 241, "mq_timedsend": 242,
 		"mq_timedreceive": 243, "mq_notify": 244, "mq_getsetattr": 245, "pidfd_getfd": 438,
+		"chmod": 90, "fchmod": 91, "fchmodat": 268, "fchmodat2": 452, "chown": 92, "fchown": 93, "lchown": 94, "fchownat": 260,
+		"utime": 132, "utimes": 235, "futimesat": 261, "utimensat": 280, "setxattr": 188, "lsetxattr": 189, "fsetxattr": 190, "setxattrat": 463,
+		"removexattr": 197, "lremovexattr": 198, "fremovexattr": 199, "removexattrat": 466, "file_setattr": 469,
 	}},
 	"arm64": {audit: auditArchAarch64, nr: map[string]uint32{
 		"socket": 198, "socketpair": 199, "io_uring_setup": 425, "memfd_create": 279, "ptrace": 117,
@@ -120,17 +138,20 @@ var seccompArches = map[string]seccompArch{
 		"shmget": 194, "shmat": 196, "shmctl": 195, "shmdt": 197, "semget": 190, "semop": 193, "semctl": 191, "semtimedop": 192,
 		"msgget": 186, "msgsnd": 189, "msgrcv": 188, "msgctl": 187, "mq_open": 180, "mq_unlink": 181, "mq_timedsend": 182,
 		"mq_timedreceive": 183, "mq_notify": 184, "mq_getsetattr": 185, "pidfd_getfd": 438,
+		"fchmod": 52, "fchmodat": 53, "fchmodat2": 452, "fchown": 55, "fchownat": 54, "utimensat": 88,
+		"setxattr": 5, "lsetxattr": 6, "fsetxattr": 7, "setxattrat": 463, "removexattr": 14, "lremovexattr": 15, "fremovexattr": 16, "removexattrat": 466, "file_setattr": 469,
 	}},
 }
 
 // seccompFilter 組出 BPF:架構不對 → KILL_PROCESS;x32 入口(只有 amd64)與擋清單 → ERRNO(EPERM);
+// eff 不是 exec 時 seccompMetadata → ERRNO(EPERM);
 // clone3 → ERRNO(ENOSYS)(參數在指標後面看不到旗標;glibc 遇到 ENOSYS 會退回 clone);
 // seccompPidScoped 的 pid(第一個參數)不是 0 也不是 self → ERRNO(EPERM)(同 UID 不需要權限就能改別的 process 的額度與排程,
 // 例如把父 process 的 RLIMIT_NOFILE 降成 0、執行緒改成 SCHED_IDLE;Landlock 管不到);
 // seccompWhoScoped 的 which(第一個參數)不是單一 process、或 who(第二個參數)不是 0 也不是 self → ERRNO(EPERM);
 // clone 的旗標(第一個參數)帶 cloneNewMask 任一位 → ERRNO(EPERM);其餘 ALLOW。
 // 讀的是 struct seccomp_data:nr 在 offset 0,arch 在 offset 4,args[0] 在 offset 16、args[1] 在 offset 24(小端序,低 32 位元)。
-func seccompFilter(a seccompArch, self uint32) []syscall.SockFilter {
+func seccompFilter(a seccompArch, self uint32, eff entity.Effects) []syscall.SockFilter {
 	const (
 		ld   = syscall.BPF_LD | syscall.BPF_W | syscall.BPF_ABS
 		jeq  = syscall.BPF_JMP | syscall.BPF_JEQ | syscall.BPF_K
@@ -144,20 +165,38 @@ func seccompFilter(a seccompArch, self uint32) []syscall.SockFilter {
 		}
 		return v
 	}
-	n := 3 + len(seccompBlocked) + 4*len(seccompPidScoped) + 6*len(seccompWhoScoped) + 4 + 4 // 架構三條、擋清單、pid 檢查、which/who 檢查、clone 四條、四個 RET
+	// denied:直接回 EPERM 的號碼;這個架構沒有的舊呼叫跳過
+	var denied []uint32
+	deny := func(names []string) {
+		for _, name := range names {
+			if _, ok := a.nr[name]; ok || !slices.Contains(seccompLegacy, name) {
+				denied = append(denied, nr(name))
+			}
+		}
+	}
+	deny(seccompBlocked)
+	if eff != entity.EffectsExec {
+		deny(seccompMetadata)
+	}
+	n := 3 + len(denied) + 4*len(seccompPidScoped) + 6*len(seccompWhoScoped) + 4 + 4 // 架構三條、擋清單、pid 檢查、which/who 檢查、clone 四條、四個 RET
 	if a.x32 {
 		n++
 	}
 	allow, errno, kill, enosys := n-4, n-3, n-2, n-1
-	// 跳躍是相對下一條指令的距離
-	to := func(at, target int) uint8 { return uint8(target - at - 1) }
+	// 跳躍是相對下一條指令的距離,只有 8 位元
+	to := func(at, target int) uint8 {
+		if target-at-1 > math.MaxUint8 {
+			panic("seccomp filter 的跳躍超過 255 條")
+		}
+		return uint8(target - at - 1)
+	}
 	f := []syscall.SockFilter{{Code: ld, K: 4}}
 	f = append(f, syscall.SockFilter{Code: jeq, K: a.audit, Jf: to(1, kill)}, syscall.SockFilter{Code: ld, K: 0})
 	if a.x32 {
 		f = append(f, syscall.SockFilter{Code: jset, K: x32SyscallBit, Jt: to(len(f), errno)})
 	}
-	for _, name := range seccompBlocked {
-		f = append(f, syscall.SockFilter{Code: jeq, K: nr(name), Jt: to(len(f), errno)})
+	for _, v := range denied {
+		f = append(f, syscall.SockFilter{Code: jeq, K: v, Jt: to(len(f), errno)})
 	}
 	// 只准對自己:不是這個呼叫就跳過這一組(累加器還是呼叫號碼);是的話看參數,檢查完直接 RET,
 	// 不會回到後面還載著參數的位置
