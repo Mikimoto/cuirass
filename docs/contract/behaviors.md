@@ -111,4 +111,4 @@
 
 - `audit-events`：工具呼叫（`tool`）、擋下（`block`、`cap`）、出口擋下（`egress_block`）、讀檔擋下（`fs_block`）、逾時（`timeout`）、工具逾時（`tool_timeout`）、主機呼叫（`host_call`，名稱在 `name`）、沙箱子 process 起不來（`sandbox_spawn_failed`）或異常結束（`sandbox_crash`）、暫存目錄刪不掉（`sandbox_cleanup_failed`）、沒有沙箱的平台（`sandbox_unavailable`）、輸出攔截（`output_block`）、遮蔽（`redacted`）、稽核中止（`audit_halt`）各寫一筆
 - `audit-declared-args-only`：稽核只記工具 `AuditArgs` 列出的原始型別參數，字串先遮再截
-- `audit-file-safe`：`NewFileAudit` 寫 JSON Lines，檔案 0600，symlink 與非一般檔案拒寫，檔案被改成不可寫照樣寫得進去，寫入失敗會警告（恢復後再失敗會再警告）
+- `audit-file-safe`：`NewFileAudit` 寫 JSON Lines，檔案 0600，symlink 與非一般檔案拒寫，檔案或目錄被改成不可寫照樣寫得進去，寫入失敗會警告（恢復後再失敗會再警告）

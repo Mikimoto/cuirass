@@ -1,6 +1,6 @@
 ---
 id: audit-log
-tests: [TestExecuteToolCall, TestEgressBlockAuditedViaRoot, TestRunTurn, TestResolveProviderPrivacy, TestCreateProviderLocalOverrideErrors, TestFileAudit, TestAuditFilePerms, TestAuditFileSymlinkRefused, TestAuditFileFiltersArgs, TestAuditFileNonFiniteNumbers, TestAuditFileOptionalFields, TestAuditFileWritesName, TestAuditFileConcurrent, TestAuditFileFIFORefused, TestAuditFileFIFOWithReaderRefused, TestAuditFileWarnReentrant, TestAuditFileNoNofollowRefuses, TestAuditFileSurvivesChmod, TestAuditFileReopensReplaced, TestAuditFileWarnsAgainAfterRecovery, TestSandboxToolCannotChmod, TestFilterAuditArgs, TestAgent, TestAgentRegistrationChecks, TestAgentToolDefCopied, TestToolExecAbortBeforeExecute, TestToolExecAuditHaltEvent, TestFSReaderBlocksEscape, TestFSReadAuditDefaultHalt, TestFSReadViaRoot, TestBlockAuditPanicSink, TestPrivacyOverrideAuditPanicSink, TestFSWriterBlocksEscape, TestFSWriterValidity, TestFSWriterAuditsSuccess, TestConsentGrantedRuns, TestConsentDeniedReasons, TestConsentGrantedAuditFailHalts, TestFSWriteAuditHaltsByDefault]
+tests: [TestExecuteToolCall, TestEgressBlockAuditedViaRoot, TestRunTurn, TestResolveProviderPrivacy, TestCreateProviderLocalOverrideErrors, TestFileAudit, TestAuditFilePerms, TestAuditFileSymlinkRefused, TestAuditFileFiltersArgs, TestAuditFileNonFiniteNumbers, TestAuditFileOptionalFields, TestAuditFileWritesName, TestAuditFileConcurrent, TestAuditFileFIFORefused, TestAuditFileFIFOWithReaderRefused, TestAuditFileWarnReentrant, TestAuditFileNoNofollowRefuses, TestAuditFileSurvivesChmod, TestAuditFileReopensReplaced, TestAuditFileWarnsAgainAfterRecovery, TestAuditFileSurvivesUnreachableDir, TestAuditFileRepairsModeOnOpen, TestAuditFileChmodRace, TestSandboxToolCannotChmod, TestFilterAuditArgs, TestAgent, TestAgentRegistrationChecks, TestAgentToolDefCopied, TestToolExecAbortBeforeExecute, TestToolExecAuditHaltEvent, TestFSReaderBlocksEscape, TestFSReadAuditDefaultHalt, TestFSReadViaRoot, TestBlockAuditPanicSink, TestPrivacyOverrideAuditPanicSink, TestFSWriterBlocksEscape, TestFSWriterValidity, TestFSWriterAuditsSuccess, TestConsentGrantedRuns, TestConsentDeniedReasons, TestConsentGrantedAuditFailHalts, TestFSWriteAuditHaltsByDefault]
 behaviors: [audit-events, audit-declared-args-only, audit-file-safe]
 ---
 # 稽核記錄關鍵事件，只記工具宣告的參數，檔案稽核安全落地
@@ -50,7 +50,12 @@ behaviors: [audit-events, audit-declared-args-only, audit-file-safe]
 - 建立時不碰檔案系統。每次 `Write` 在 `dir/audit.log` 尾端附加一行 JSON（JSON Lines），含 UTC 毫秒時間 `ts`（`2006-01-02T15:04:05.000Z`）與事件欄位，空值欄位不寫。
 - 寫入端再做一次清理：所有字串欄位（`kind`、`tool`、`host`、`reason`、`from`、`to`、`agent`、`name`）先機密遮蔽再壓單行；`args` 再套一次上述的過濾規則。JSON 寫不出來的數字（NaN、±Inf）寫成 `null`，事件不丟。不轉義 `<`、`>`、`&`。
 - 目錄權限 `0700`、檔案 `0600`。目錄或檔案已存在而權限太寬時，每次寫入都收回。
-- 第一次寫入時開檔，之後重用同一個 `O_APPEND` 的 handle。每次寫入先 `Lstat` 路徑：仍是同一個一般檔案就經 handle 把權限收回 `0600` 再寫，所以檔案被改成不可寫（例如 `exec` 工具 `chmod 0`）之後照樣寫得進去；路徑換成別的檔、被刪掉、換成 symlink 或非一般檔案時關掉舊 handle，照下面的規則重新開檔（外部輪替日誌後寫進新檔）。已知限制：handle 開好之前檔案就已經不可寫（新的 sink、重啟後第一次寫入），或稽核目錄的上層被改成不可進入（`MkdirAll`、`Lstat` 失敗）時，寫入仍會失敗、照下面的規則 `warn`；`AuditFailure` 是 `halt` 的工具就不執行。
+- 第一次寫入時開檔，之後重用同一個 `O_APPEND` 的 handle。每次寫入先建好目錄並收回 `0700`，再 `Lstat` 路徑（不跟 symlink）：
+  - 路徑仍是 handle 開著的那個一般檔案 → 經 handle 收回 `0600` 再寫。所以檔案或目錄被改成不可寫、不可進入（例如 `exec` 工具 `chmod 0`），稽核照樣寫得進去。
+  - 路徑不存在（含路徑中段不是資料夾）、換成別的檔、symlink 或非一般檔案 → 關掉舊 handle，照下面的規則重新開檔（外部輪替日誌後寫進新檔）。
+  - 建目錄、改目錄權限或 `Lstat` 因其他原因失敗（例如上層目錄暫時不可進入）→ 不丟 handle，照樣經它寫。寫入或收回權限失敗也不丟 handle。
+  - 沒有 handle 時開檔被拒（權限不足，例如 `audit.log` 被改成 `0`）：`audit.log` 是一般檔案就經 `os.Root` 改回 `0600`（不跟 symlink 走出稽核目錄；不是自己的檔改不了），再開一次。
+  - 已知限制：沒有 handle 時（新的 sink、重啟後第一次寫入、輪替之後）稽核目錄的上層不可進入，寫入會失敗、照下面的規則 `warn`，`AuditFailure` 是 `halt` 的工具就不執行；上層恢復後的下一次寫入就恢復。`Lstat` 失敗的期間確認不了路徑上還是同一個檔，資料寫進 handle 開著的那個檔（這段期間它被搬走的話，就寫進搬走的檔）。改回權限之後、開檔之前 `audit.log` 被換掉（要有稽核目錄的寫入權）時，改到的是稽核目錄裡的另一個檔，不會改到目錄外。
 - 以 `O_NOFOLLOW` 開檔：`audit.log` 是 symlink 時拒寫，`Write` 回 `false`，不寫到連結目標，也不改動目標權限。`audit.log` 不是一般檔案（如 FIFO）時立刻拒寫，不阻塞。
 - 沒有 `O_NOFOLLOW` 的平台（非 unix，如 Windows）一律拒寫，`Write` 回 `false`。
 - 寫入失敗時回 `false`，並呼叫 `warn`，訊息以 `audit 寫入失敗:` 開頭。連續的失敗只 `warn` 一次；成功寫入過一次之後再失敗，會再 `warn` 一次。`warn` 傳 `nil` 時寫到標準 log，前綴 `cuirass audit:`，不會沒聲音。`warn` panic 不外洩。`warn` 在鎖外呼叫，回頭寫同一個 sink 不會死鎖。

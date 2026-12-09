@@ -66,7 +66,7 @@ behaviors: [sandbox-all-tools, sandbox-machine-required, sandbox-fs-exec, sandbo
   - landlock 最低 ABI 3；ABI ≥ 6 時另外限制送 signal 的範圍。ABI 低於 6 時，任何工具都能送 signal 給同使用者的其他 process，包括父 process。
   - 檔案的中繼資料：landlock 不管 `chmod`、`chown`、`utimensat`、`setxattr` 這類呼叫，seccomp 看不到路徑，沒辦法只准開放範圍內的檔，所以依 `Effects` 整組擋或整組放：
     - `exec` 以外的工具（`none`、`network`、`fs-read`、`fs-write`、`fs`）：`chmod`、`fchmod`、`fchmodat`、`fchmodat2`、`chown`、`fchown`、`lchown`、`fchownat`、`utime`、`utimes`、`futimesat`、`utimensat`、`setxattr`、`lsetxattr`、`fsetxattr`、`setxattrat`、`removexattr`、`lremovexattr`、`fremovexattr`、`removexattrat`、`file_setattr` 回 `EPERM`（aarch64 沒有 `chmod`、`chown`、`lchown`、`utime`、`utimes`、`futimesat`，只擋存在的）。所以這些工具改不了任何檔的權限位元、擁有者、時間、延伸屬性（含 ACL），包括 `WriteDirs` 裡的檔：`fs` 工具也不能 `os.Chmod`、`os.Chtimes`；`fs-write` 工具不能先把唯讀檔改成可寫再用 `tc.Write` 蓋掉（`tool-fs-write` 第 4 點）；任何工具都不能把稽核檔改成不可寫。
-    - `exec` 工具照常可用：在 `WriteDirs` 裡跑的一般程式（`cp -p`、`tar x`、`install`、`git`）都會用到。已知限制：`exec` 工具能改同使用者擁有的任何檔的權限位元、時間與延伸屬性，也能把群組改成使用者自己所屬的群組，包括開放範圍外的檔（例如稽核檔）。改擁有者會失敗，因為 capability 全部丟掉了。內容仍讀不到、寫不到，但能把檔改成其他使用者讀得到、或自己不能寫。稽核檔在 sink 開好 handle 之後被改成不可寫，稽核照常寫得進去；稽核目錄的上層被改成不可進入、或重啟後第一次開檔時檔案已不可寫，稽核仍會失敗（見 `audit-log`）。
+    - `exec` 工具照常可用：在 `WriteDirs` 裡跑的一般程式（`cp -p`、`tar x`、`install`、`git`）都會用到。已知限制：`exec` 工具能改同使用者擁有的任何檔的權限位元、時間與延伸屬性，也能把群組改成使用者自己所屬的群組，包括開放範圍外的檔（例如稽核檔）。改擁有者會失敗，因為 capability 全部丟掉了。內容仍讀不到、寫不到，但能把檔改成其他使用者讀得到、或自己不能寫。稽核檔或稽核目錄被改成不可寫、不可進入，稽核照常寫得進去，停手後權限也會收回；沒有 handle 時（例如重啟後第一次寫入）稽核目錄的上層被改成不可進入，稽核會失敗到上層恢復為止（見 `audit-log`）。
     - `ioctl` 改 inode 旗標（`FS_IOC_SETFLAGS`、`FS_IOC_FSSETXATTR`）不擋：要先開得到檔（landlock 管開檔），而 immutable、append-only 旗標要 capability。
     - macOS 的 profile 由 `deny default` 擋住開放範圍外的這些操作。
   - 觀察開放範圍外的路徑：landlock 不管開檔以外的查詢，seccomp 對所有工具（包括 `exec`）擋下列呼叫：

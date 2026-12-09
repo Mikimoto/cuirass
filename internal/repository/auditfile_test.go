@@ -476,3 +476,112 @@ func TestAuditFileWarnsAgainAfterRecovery(t *testing.T) {
 		t.Fatal("恢復後再失敗應再 warn:", warns)
 	}
 }
+
+// 上層目錄暫時不可進入(Lstat、MkdirAll 拿到 EACCES)時,不能丟掉手上的 handle:檔案也被改成 0 的話,
+// 丟掉之後重開永遠被拒,稽核就永久壞掉。上層恢復後也要照常寫。root 不受權限位元限制,測不出來。
+func TestAuditFileSurvivesUnreachableDir(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root 不受權限位元限制")
+	}
+	base := t.TempDir()
+	t.Cleanup(func() { _ = os.Chmod(base, 0o700) })
+	dir := filepath.Join(base, "audit")
+	p := filepath.Join(dir, "audit.log")
+	var warns []string
+	a := NewFileAudit(dir, func(m string) { warns = append(warns, m) })
+	if !a.Write(entity.AuditEvent{Kind: "tool", Tool: "a"}) {
+		t.Fatal("第一筆寫入失敗")
+	}
+	if err := os.Chmod(p, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(base, 0); err != nil {
+		t.Fatal(err)
+	}
+	ok := a.Write(entity.AuditEvent{Kind: "tool", Tool: "b"})
+	if err := os.Chmod(base, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		t.Fatal("上層目錄不可進入時,應經手上的 handle 照樣寫")
+	}
+	if !a.Write(entity.AuditEvent{Kind: "tool", Tool: "c"}) {
+		t.Fatal("上層目錄恢復後寫不進去")
+	}
+	if perm(t, p) != 0o600 {
+		t.Fatal(perm(t, p))
+	}
+	if l := logLines(t, dir); len(l) != 3 || len(warns) != 0 {
+		t.Fatal(l, warns)
+	}
+}
+
+// 還沒有 handle(新的 sink、重啟後)時 audit.log 已被改成 0:改回 0600 再開,寫得進去。
+func TestAuditFileRepairsModeOnOpen(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root 不受權限位元限制")
+	}
+	dir := t.TempDir()
+	p := filepath.Join(dir, "audit.log")
+	if !NewFileAudit(dir, nil).Write(entity.AuditEvent{Kind: "tool", Tool: "a"}) {
+		t.Fatal("第一筆寫入失敗")
+	}
+	if err := os.Chmod(p, 0); err != nil {
+		t.Fatal(err)
+	}
+	var warns []string
+	if !NewFileAudit(dir, func(m string) { warns = append(warns, m) }).Write(entity.AuditEvent{Kind: "tool", Tool: "b"}) {
+		t.Fatal("新的 sink 遇到 0 權限的 audit.log 寫不進去:", warns)
+	}
+	if perm(t, p) != 0o600 || len(logLines(t, dir)) != 2 {
+		t.Fatal(perm(t, p), logLines(t, dir))
+	}
+}
+
+// 攻擊者(exec 工具)一直把檔案與目錄 chmod 0:攻擊期間與停手之後的每一筆都寫得進去,最後權限收回。
+func TestAuditFileChmodRace(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root 不受權限位元限制")
+	}
+	base := t.TempDir()
+	dir := filepath.Join(base, "audit")
+	p := filepath.Join(dir, "audit.log")
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	a := NewFileAudit(dir, func(string) {})
+	if !a.Write(entity.AuditEvent{Kind: "tool"}) {
+		t.Fatal("第一筆寫入失敗")
+	}
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = os.Chmod(p, 0)
+				_ = os.Chmod(dir, 0)
+			}
+		}
+	}()
+	fails := 0
+	for range 2000 {
+		if !a.Write(entity.AuditEvent{Kind: "host_call"}) {
+			fails++
+		}
+	}
+	close(stop)
+	<-done
+	after := 0
+	for range 5 {
+		if !a.Write(entity.AuditEvent{Kind: "tool"}) {
+			after++
+		}
+	}
+	if fails != 0 || after != 0 {
+		t.Fatalf("攻擊期間失敗 %d 筆,停手後失敗 %d/5 筆", fails, after)
+	}
+	if perm(t, dir) != 0o700 || perm(t, p) != 0o600 {
+		t.Fatal(perm(t, dir), perm(t, p))
+	}
+}
