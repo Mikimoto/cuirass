@@ -77,16 +77,3 @@ func replaced(f *os.File, p string) bool {
 	fst, err := f.Stat()
 	return err == nil && (!st.Mode().IsRegular() || !os.SameFile(st, fst))
 }
-
-// repairMode 把被改成不可寫的 audit.log 改回 0600。經 os.Root:Chmod 帶 AT_SYMLINK_NOFOLLOW,symlink 只在稽核目錄裡解析,
-// 檢查之後被換成指向目錄外的 symlink 也改不到目錄外。不是自己的檔,核心回 EPERM。
-// hardlink 數不是 1(可能是目錄外某個檔的 hardlink)就不改:hardlink 就是目錄外那個檔本身,os.Root 擋不住。
-func repairMode(dir string) bool {
-	r, err := os.OpenRoot(dir)
-	if err != nil {
-		return false
-	}
-	defer r.Close()
-	st, err := r.Lstat("audit.log")
-	return err == nil && st.Mode().IsRegular() && singleLink(st) && r.Chmod("audit.log", 0o600) == nil
-}
