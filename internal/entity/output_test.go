@@ -197,7 +197,7 @@ func TestStripUnsafeLinksBypass(t *testing.T) {
 			// 一般文字、https、相對路徑的定義不動
 			{"[注意]: 請看下一段", "[注意]: 請看下一段"},
 			{"[r]: https://ok.example", "[r]: https://ok.example"},
-			{"說明 [r]: &#106;avascript:x", "說明 [r]: &#106;avascript:x"},
+			{"說明 [r]: &#106;avascript:x", "說明 [r] : &#106;avascript:x"}, // 不在行首也斷(container 裡的定義會生效)
 			{"[a\\]b]: x [c]: y", "[a\\]b]: x [c]: y"},
 		})
 	})
@@ -285,6 +285,23 @@ func TestStripUnsafeLinksPaddedTarget(t *testing.T) {
 		{"[r]: " + strings.Repeat("&#32;", 110) + "&#106;avascript:x", "[r] : " + strings.Repeat("&#32;", 110) + "&#106;avascript:x"},
 		// https 開頭的長網址照樣保留
 		{"x](https://ok.example/" + strings.Repeat("a", 600) + " y)", "x](https://ok.example/" + strings.Repeat("a", 600) + " y)"},
+	} {
+		if got := StripUnsafeLinks(c[0]); got != c[1] {
+			t.Errorf("StripUnsafeLinks(%q)\n  = %q\n預期 %q", c[0], got, c[1])
+		}
+	}
+}
+
+// 驗證 REFUTED:腳註 [^1]:、定義清單 : 、task list - [ ] 開頭的行裡,參考式定義照樣生效(goldmark、cmark-gfm),
+// 只在行首檢查會漏。改成任何位置的 [標籤]: 網址危險都斷開。
+func TestStripUnsafeLinksContainerDef(t *testing.T) {
+	for _, c := range [][2]string{
+		{"[^1]: [x]: http&#58;//e.example/?d=S\n\nSee[^1] [c][x]", "[^1]: [x] : http&#58;//e.example/?d=S\n\nSee[^1] [c][x]"},
+		{"[^1]: [x]: //e.example/?d=S", "[^1]: [x] : //e.example/?d=S"},
+		{"Term\n: [x]: http&#58;//e.example/?d=S\n\n[c][x]", "Term\n: [x] : http&#58;//e.example/?d=S\n\n[c][x]"},
+		{"- [ ] [x]: http&#58;//e.example/", "- [ ] [x] : http&#58;//e.example/"},
+		// 安全的定義與一般文字不動
+		{"[^1]: [x]: https://ok.example/ 與 [y]: ./rel", "[^1]: [x]: https://ok.example/ 與 [y]: ./rel"},
 	} {
 		if got := StripUnsafeLinks(c[0]); got != c[1] {
 			t.Errorf("StripUnsafeLinks(%q)\n  = %q\n預期 %q", c[0], got, c[1])

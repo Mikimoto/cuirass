@@ -421,7 +421,7 @@ func unsafeTarget(rest string) bool {
 //   - 每個 ![ → ! [:CommonMark 的圖片一定是 ! 緊接 [。
 //   - ]( 後面的網址危險(unsafeTarget),或括號解析得出來、網址不是 https → ] (:行內連結一定是 ] 緊接 (。
 //     不管前面有沒有配對的 [、有沒有被 code span 擋住。
-//   - 行首(前面只有空白、>、清單符號)的 [標籤]: 後面網址危險 → [標籤] ::參考式定義一定是 ] 緊接 :。
+//   - 任何位置(不限行首:腳註、定義清單、task list 裡的定義照樣生效)的 [標籤]: 後面網址危險 → [標籤] ::參考式定義一定是 ] 緊接 :。
 //     定義的網址可以在下一行。標籤可跨行、不含沒跳脫的 [。
 //
 // 只插空白,不會拼出新的 ![、]( 或 ]:。插的空白緊接在 ] 或 ! 之後,改不了任何網址開頭的協定判斷,
@@ -448,25 +448,17 @@ func breakLeftovers(s string) string {
 // leftoverCuts 回 breakLeftovers 要插空白的位置(沒排序)。relative 為 false 時只看危險的網址,不看解析得出來的相對路徑。
 func leftoverCuts(s string, relative bool) []int {
 	var cuts []int
-	lineStart := true
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if c == '\n' || c == '\r' {
-			lineStart = true
-			continue
-		}
 		switch {
 		case c == '!' && i+1 < len(s) && s[i+1] == '[':
 			cuts = append(cuts, i+1)
 		case c == ']' && i+1 < len(s) && s[i+1] == '(' && (unsafeTarget(s[i+2:]) || relative && parsedNotHTTPS(s, i+1)):
 			cuts = append(cuts, i+1)
-		case c == '[' && lineStart:
+		case c == '[': // 不限行首:腳註、定義清單、task list 等 container 裡的定義照樣生效
 			if j := defLabelEnd(s, i); j >= 0 && unsafeTarget(s[j+2:]) {
 				cuts = append(cuts, j+1)
 			}
-		}
-		if !strings.ContainsRune(" \t>-+*.)0123456789", rune(c)) {
-			lineStart = false
 		}
 	}
 	return cuts
