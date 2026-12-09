@@ -340,3 +340,38 @@ func TestOpenAIStreamError(t *testing.T) {
 		}
 	})
 }
+
+// 審查 M-f:串流沒有 finish_reason 也沒有 [DONE] 就結束(斷線、proxy 截斷)時以 error 結束,斷點前收到的工具呼叫不執行。
+// 只送其中一個的服務(相容實作、本機服務)照常完成。
+func TestOpenAIStreamIncomplete(t *testing.T) {
+	ctx := context.Background()
+	call := `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"quote","arguments":"{}"}}]}}]}` + "\n\n"
+	finish := `data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}` + "\n\n"
+	toolCall := []entity.Part{{Type: entity.PartToolCall, ID: "call_1", Name: "quote", Args: map[string]any{}}}
+	t.Run("兩個都沒有:error,工具呼叫不交出", func(t *testing.T) {
+		client, _ := capture(t, sse(call))
+		m := done(t, run(ctx, cfg(repository.Compat{}), req(), client))
+		eq(t, m.StopReason, "error")
+		eq(t, m.Content, []entity.Part{})
+		if !strings.Contains(m.ErrorMessage, "串流提前結束") {
+			t.Fatal(m.ErrorMessage)
+		}
+	})
+	t.Run("只有 finish_reason", func(t *testing.T) {
+		client, _ := capture(t, sse(call+finish))
+		m := done(t, run(ctx, cfg(repository.Compat{}), req(), client))
+		eq(t, m.StopReason, "toolUse")
+		eq(t, m.Content, toolCall)
+	})
+	t.Run("只有 [DONE]", func(t *testing.T) {
+		client, _ := capture(t, sse(call+"data: [DONE]\n\n"))
+		m := done(t, run(ctx, cfg(repository.Compat{}), req(), client))
+		eq(t, m.StopReason, "toolUse")
+		eq(t, m.Content, toolCall)
+	})
+	t.Run("AppleFM 也一樣", func(t *testing.T) {
+		client, _ := capture(t, sse(`data: {"choices":[{"delta":{"content":"半截"}}]}`+"\n\n"))
+		m := done(t, run(ctx, cfg(repository.Compat{AppleFM: true}), req(), client))
+		eq(t, m.StopReason, "error")
+	})
+}

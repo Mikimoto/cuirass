@@ -250,6 +250,8 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 
 		var text strings.Builder
 		finish := ""
+		// complete:收到非空 finish_reason 或 [DONE] 才算完整;有些相容服務只送其中一個(審查 M-f)
+		complete := false
 		var usage *entity.Usage
 		type call struct{ id, name, args string }
 		calls := map[int]*call{}
@@ -259,6 +261,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 				return
 			}
 			if ev.Data == "[DONE]" {
+				complete = true
 				break
 			}
 			var j chunk
@@ -283,7 +286,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 			}
 			ch := j.Choices[0]
 			if ch.FinishReason != nil && *ch.FinishReason != "" {
-				finish = *ch.FinishReason
+				finish, complete = *ch.FinishReason, true
 			}
 			d := ch.Delta
 			if d == nil {
@@ -317,6 +320,10 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 					c.args += tc.Function.Arguments
 				}
 			}
+		}
+		if !complete { // 斷線或被截斷:斷點前的工具呼叫不交出去執行
+			fail("串流提前結束(沒有收到 finish_reason 或 [DONE])")
+			return
 		}
 		keys := make([]int, 0, len(calls))
 		for k := range calls {

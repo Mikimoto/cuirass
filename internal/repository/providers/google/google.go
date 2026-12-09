@@ -151,6 +151,11 @@ type chunk struct {
 		PromptTokenCount     float64 `json:"promptTokenCount"`
 		CandidatesTokenCount float64 `json:"candidatesTokenCount"`
 	} `json:"usageMetadata"`
+	// Error:HTTP 200 的串流裡也可能回報錯誤。不是物件 → 解碼失敗 → error(審查 M-f)
+	Error *struct {
+		Message string `json:"message"`
+		Status  string `json:"status"`
+	} `json:"error"`
 }
 
 func errText(err error) string {
@@ -169,6 +174,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 		var usage *entity.Usage
 		var text, thinking strings.Builder
 		calls := 0
+		finished := false // 收到 STOP 或 MAX_TOKENS(審查 M-f)
 		flushText := func() {
 			if thinking.Len() > 0 {
 				content = append(content, entity.Part{Type: entity.PartThinking, Text: thinking.String()})
@@ -250,6 +256,14 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 				if j == nil { // 讀 null 的屬性當錯誤
 					return false, errors.New("串流事件是 null")
 				}
+				if e := j.Error; e != nil {
+					status := e.Status
+					if status == "" {
+						status = "error"
+					}
+					// 先遮再截:先截可能把秘密切成短於規則門檻的半截
+					return false, errors.New(entity.SliceUTF16(p.cfg.RedactError(status+": "+e.Message), 500))
+				}
 				if u := j.UsageMetadata; u != nil {
 					usage = &entity.Usage{Input: int(u.PromptTokenCount), Output: int(u.CandidatesTokenCount)}
 				}
@@ -283,9 +297,18 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 						}
 					}
 				}
-				if c.FinishReason == "MAX_TOKENS" {
-					stopReason = "length"
+				switch c.FinishReason {
+				case "":
+				case "STOP":
+					finished = true
+				case "MAX_TOKENS":
+					finished, stopReason = true, "length"
+				default: // SAFETY、MALFORMED_FUNCTION_CALL 等:不是正常的回答,工具呼叫不執行
+					return false, errors.New(entity.SliceUTF16(p.cfg.RedactError("異常結束:finishReason "+c.FinishReason), 500))
 				}
+			}
+			if !finished { // 斷線或被截斷:斷點前的工具呼叫不交出去執行
+				return false, errors.New("串流提前結束(沒有收到 finishReason)")
 			}
 			flushText()
 			if calls > 0 && stopReason == "stop" {

@@ -344,3 +344,52 @@ func TestLocalDialsLoopbackOnly(t *testing.T) {
 		t.Fatalf("%#v", done)
 	}
 }
+
+// 審查 M-f:沒收到 finishReason 就結束、串流裡的 error 物件、STOP/MAX_TOKENS 以外的結束原因,都以 error 結束,
+// 工具呼叫不會被當成正常回答執行(usecase 遇到 error 不執行工具)。
+func TestGoogleStreamIncomplete(t *testing.T) {
+	ctx := context.Background()
+	call := `data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"get_price","args":{}}}]}}]}` + "\n\n"
+	body := func(b string) *http.Client {
+		c, _ := capture(t, func() *http.Response { return response(200, b, nil) })
+		return c
+	}
+	t.Run("沒有 finishReason", func(t *testing.T) {
+		_, msg := run(ctx, req(), body(call))
+		eq(t, msg.StopReason, "error")
+		if !strings.Contains(msg.ErrorMessage, "串流提前結束") {
+			t.Fatal(msg.ErrorMessage)
+		}
+	})
+	t.Run("串流裡的 error 物件:先遮再截", func(t *testing.T) {
+		long := strings.Repeat("😀", 240) + " SECRET-KEY sk-abcdefghijklmnopqrstuvwxyz0123 " + strings.Repeat("x", 900)
+		_, msg := run(ctx, req(), body(call+`data: {"error":{"code":500,"message":"`+long+`","status":"INTERNAL"}}`+"\n\n"+
+			`data: {"candidates":[{"finishReason":"STOP"}]}`+"\n\n"))
+		eq(t, msg.StopReason, "error")
+		if !strings.HasPrefix(msg.ErrorMessage, "INTERNAL: 😀") || entity.UTF16Len(msg.ErrorMessage) > 500 {
+			t.Fatal(msg.ErrorMessage)
+		}
+		for _, frag := range []string{"SECRET-KEY", "sk-", "abcdefgh"} {
+			if strings.Contains(msg.ErrorMessage, frag) {
+				t.Fatalf("留下秘密片段 %q:%s", frag, msg.ErrorMessage)
+			}
+		}
+	})
+	t.Run("error 不是物件:fail-closed", func(t *testing.T) {
+		_, msg := run(ctx, req(), body(`data: {"error":"boom"}`+"\n\n"+`data: {"candidates":[{"finishReason":"STOP"}]}`+"\n\n"))
+		eq(t, msg.StopReason, "error")
+	})
+	for _, reason := range []string{"SAFETY", "MALFORMED_FUNCTION_CALL", "OTHER", "FINISH_REASON_UNSPECIFIED"} {
+		t.Run("finishReason "+reason, func(t *testing.T) {
+			_, msg := run(ctx, req(), body(call+`data: {"candidates":[{"finishReason":"`+reason+`"}]}`+"\n\n"))
+			eq(t, msg.StopReason, "error")
+			if !strings.Contains(msg.ErrorMessage, reason) {
+				t.Fatal(msg.ErrorMessage)
+			}
+		})
+	}
+	t.Run("STOP:照常 toolUse", func(t *testing.T) {
+		_, msg := run(ctx, req(), body(call+`data: {"candidates":[{"finishReason":"STOP"}]}`+"\n\n"))
+		eq(t, msg.StopReason, "toolUse")
+	})
+}

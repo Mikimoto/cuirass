@@ -1,9 +1,9 @@
 ---
 id: provider-stream-error
-tests: [TestOpenAIStreamError]
-behaviors: [provider-stream-error]
+tests: [TestOpenAIStreamError, TestOpenAIStreamIncomplete, TestGoogleStreamIncomplete]
+behaviors: [provider-stream-error, provider-stream-incomplete]
 ---
-# provider 在串流中途回報錯誤時，這則回覆以 error 結束，不當成正常回答
+# provider 在串流中途回報錯誤或串流不完整時，這則回覆以 error 結束，不當成正常回答
 
 ## 義務
 
@@ -11,8 +11,16 @@ behaviors: [provider-stream-error]
   - 回覆的 `StopReason` 是 `"error"`，不是 `"stop"`。
   - `ErrorMessage` 用 `error.message`；沒有就用 `error`。訊息先遮 API key，再截到 500 字。
   - 這則回覆不帶已收到的文字與工具呼叫，工具不執行。
+- Google provider 的串流 chunk 帶頂層 `error` 物件時同樣以 `"error"` 結束，`ErrorMessage` 是 `<status>: <message>`（沒有 status 用 `error`），先遮再截到 500 字。`error` 不是物件也以 `"error"` 結束。
+- 串流不完整時以 `"error"` 結束，`ErrorMessage` 含 `串流提前結束`：
+  - OpenAI 相容：沒收到非空的 `finish_reason`，也沒收到 `data: [DONE]`。只收到其中一個（有些相容服務只送一個）照常完成。這則回覆不帶已收到的文字與工具呼叫。
+  - Google：沒收到 `finishReason`。
+- Google 的 `finishReason` 只有 `STOP`（`stop`，有工具呼叫時 `toolUse`）與 `MAX_TOKENS`（`length`）算正常結束；其他值（`SAFETY`、`MALFORMED_FUNCTION_CALL`、`OTHER`…）以 `"error"` 結束，`ErrorMessage` 含原值。
+- 以 `"error"` 結束的回覆裡就算有工具呼叫，agent 也不執行。
 - 已經中止（`ctx` 取消）時照舊以 `"aborted"` 結束。
 
 ## 原因
 
 有些本機服務（例如 MTPLX）在 HTTP 200 的串流裡回報錯誤，例如記憶體不足。當成正常結束的話，agent 拿到一則空回答，開發者看不到錯誤，也無法重試。Anthropic provider 已經把串流裡的 `error` 事件當錯誤；OpenAI 相容 provider 要一致。
+
+串流被切斷（斷線、proxy 截斷、伺服器當掉）時，斷點前收到的工具呼叫看起來完整，其實模型還沒說完。當成正常結束的話，agent 會執行一個模型沒打算送出的呼叫。Gemini 因安全過濾、呼叫格式錯誤等原因停下時也一樣，不是正常的回答。
