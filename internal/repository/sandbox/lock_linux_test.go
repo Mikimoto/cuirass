@@ -96,6 +96,29 @@ func init() {
 			res["sweep"] = sweep
 			return out(res)
 		}},
+		entity.ToolDef{Name: "observe", Effects: entity.EffectsNone, Execute: func(_ context.Context, args map[string]any, _ entity.ToolCtx) (entity.ToolOutput, error) {
+			dir, file := args["dir"].(string), args["file"].(string)
+			fd, err := syscall.InotifyInit1(syscall.IN_CLOEXEC)
+			if err == nil {
+				_, err = syscall.InotifyAddWatch(fd, dir, syscall.IN_ALL_EVENTS)
+				syscall.Close(fd)
+			}
+			buf := make([]byte, 256)
+			_, gerr := syscall.Getxattr(file, "user.cuirass", buf)
+			_, lerr := syscall.Listxattr(file, buf)
+			var st syscall.Stat_t
+			target, rerr := os.Readlink(args["link"].(string))
+			res := map[string]any{"inotify": errStr(err), "getxattr": errStr(gerr), "listxattr": errStr(lerr),
+				"stat": errStr(syscall.Stat(file, &st)), "readlink": target, "readlinkErr": errStr(rerr)}
+			// 不合法的參數(第一個參數全 1:fd EBADF、路徑指標 EFAULT)走一次;fanotify_init 不跑:沒權限時核心本來就回 EPERM
+			sweep := map[string]any{}
+			for _, name := range append([]string{"inotify_add_watch", "fanotify_mark"}, wantXattrRead...) {
+				_, _, e := syscall.Syscall6(uintptr(wantNr[runtime.GOARCH][name]), ^uintptr(0), 0, 0, 0, 0, 0)
+				sweep[name] = errStr(errnoErr(e))
+			}
+			res["sweep"] = sweep
+			return out(res)
+		}},
 		tool("setpgid", func() any { return map[string]any{"err": errStr(syscall.Setpgid(0, 0))} }),
 		tool("capget", func() any {
 			c, err := capGet()
@@ -820,6 +843,9 @@ func bpf(t *testing.T, f []syscall.SockFilter, nr, arch uint32, args ...uint32) 
 var wantMetadata = []string{"chmod", "fchmod", "fchmodat", "fchmodat2", "chown", "fchown", "lchown", "fchownat", "utime", "utimes", "futimesat", "utimensat",
 	"setxattr", "lsetxattr", "fsetxattr", "setxattrat", "removexattr", "lremovexattr", "fremovexattr", "removexattrat", "file_setattr"}
 
+// wantXattrRead:所有工具都回 EOPNOTSUPP 的讀延伸屬性呼叫。
+var wantXattrRead = []string{"getxattr", "lgetxattr", "fgetxattr", "listxattr", "llistxattr", "flistxattr", "getxattrat", "listxattrat"}
+
 // wantNr:兩張號碼表的預期值,對照核心 unistd(取自 golang.org/x/sys/unix 的 zsysnum_linux_*.go)。
 // aarch64 沒有 chmod、chown、lchown、utime、utimes、futimesat 這些舊呼叫。
 var wantNr = map[string]map[string]uint32{
@@ -835,6 +861,8 @@ var wantNr = map[string]map[string]uint32{
 		"chmod": 90, "fchmod": 91, "fchmodat": 268, "fchmodat2": 452, "chown": 92, "fchown": 93, "lchown": 94, "fchownat": 260,
 		"utime": 132, "utimes": 235, "futimesat": 261, "utimensat": 280, "setxattr": 188, "lsetxattr": 189, "fsetxattr": 190, "setxattrat": 463,
 		"removexattr": 197, "lremovexattr": 198, "fremovexattr": 199, "removexattrat": 466, "file_setattr": 469,
+		"inotify_add_watch": 254, "fanotify_init": 300, "fanotify_mark": 301, "getxattr": 191, "lgetxattr": 192, "fgetxattr": 193,
+		"listxattr": 194, "llistxattr": 195, "flistxattr": 196, "getxattrat": 464, "listxattrat": 465,
 	},
 	"arm64": {
 		"socket": 198, "socketpair": 199, "io_uring_setup": 425, "memfd_create": 279, "ptrace": 117,
@@ -847,13 +875,15 @@ var wantNr = map[string]map[string]uint32{
 		"mq_timedreceive": 183, "mq_notify": 184, "mq_getsetattr": 185, "pidfd_getfd": 438,
 		"fchmod": 52, "fchmodat": 53, "fchmodat2": 452, "fchown": 55, "fchownat": 54, "utimensat": 88,
 		"setxattr": 5, "lsetxattr": 6, "fsetxattr": 7, "setxattrat": 463, "removexattr": 14, "lremovexattr": 15, "fremovexattr": 16, "removexattrat": 466, "file_setattr": 469,
+		"inotify_add_watch": 27, "fanotify_init": 262, "fanotify_mark": 263, "getxattr": 8, "lgetxattr": 9, "fgetxattr": 10,
+		"listxattr": 11, "llistxattr": 12, "flistxattr": 13, "getxattrat": 464, "listxattrat": 465,
 	},
 }
 
 // 不需要 Linux 核心的純單元測試:兩張號碼表對照核心 unistd 的值(取自 golang.org/x/sys/unix 的
 // zsysnum_linux_*.go),再用 BPF 直譯器跑兩個架構的 filter。amd64 沒辦法在本機實跑,只靠這個測試。
 func TestSeccompSyscallTable(t *testing.T) {
-	if len(seccompBlocked) != 36 || len(seccompArches) != 2 || !slices.Equal(seccompMetadata, wantMetadata) {
+	if len(seccompBlocked) != 39 || len(seccompArches) != 2 || !slices.Equal(seccompMetadata, wantMetadata) || !slices.Equal(seccompXattrRead, wantXattrRead) {
 		t.Fatalf("擋清單 %v、架構 %d 個", seccompBlocked, len(seccompArches))
 	}
 	// Go 原始碼裡有 x/sys 的複本就逐一對照(容器、本機都有);沒有就只比上面的表
@@ -888,7 +918,7 @@ func TestSeccompSyscallTable(t *testing.T) {
 		for _, w := range seccompWhoScoped {
 			scoped = append(scoped, w.name)
 		}
-		for _, name := range append(append(append(slices.Clone(seccompBlocked), seccompMetadata...), "clone", "clone3"), scoped...) {
+		for _, name := range append(append(append(append(slices.Clone(seccompBlocked), seccompMetadata...), seccompXattrRead...), "clone", "clone3"), scoped...) {
 			if arch == "arm64" && slices.Contains(seccompLegacy, name) {
 				continue
 			}
@@ -925,6 +955,15 @@ func TestSeccompSyscallTable(t *testing.T) {
 		for _, name := range seccompBlocked {
 			if got := bpf(t, f, a.nr[name], a.audit, 0); got != eperm {
 				t.Errorf("%s:%s → %#x,要 ERRNO(EPERM)", arch, name, got)
+			}
+		}
+		// 讀延伸屬性:所有 Effects 都回 EOPNOTSUPP
+		enotsup := uint32(seccompRetErrno | uint32(syscall.EOPNOTSUPP))
+		for _, eff := range []entity.Effects{entity.EffectsNone, entity.EffectsExec} {
+			for _, name := range seccompXattrRead {
+				if got := bpf(t, seccompFilter(a, 4242, eff), a.nr[name], a.audit, 0); got != enotsup {
+					t.Errorf("%s:%s:%s → %#x,要 ERRNO(EOPNOTSUPP)", arch, eff, name, got)
+				}
 			}
 		}
 		// 中繼資料:exec 放行,其他 Effects 一律 EPERM
@@ -990,7 +1029,7 @@ func TestSeccompSyscallTable(t *testing.T) {
 		for _, w := range seccompWhoScoped {
 			blocked[a.nr[w.name]] = true
 		}
-		for _, name := range seccompBlocked {
+		for _, name := range append(slices.Clone(seccompBlocked), seccompXattrRead...) {
 			blocked[a.nr[name]] = true
 		}
 		// exec 的 filter 只多放行中繼資料;其他呼叫兩種 filter 一樣
@@ -1338,6 +1377,53 @@ func TestSandboxLinuxExecCommonTools(t *testing.T) {
 		}
 		if out := run(progs[3], "-C", "repo", "status", "--porcelain"); out != "" {
 			t.Errorf("git status:%q", out)
+		}
+	}
+}
+
+// 觀察開放範圍外的路徑:inotify 收得到檔名、getxattr 讀得到 user.* 的值,所有工具(包括 exec)都擋;
+// 讀延伸屬性回 EOPNOTSUPP(程式當成不支援)。stat、readlink 擋不了(契約的已知限制),這裡釘住實際行為。
+func TestSandboxLinuxObserveBlocked(t *testing.T) {
+	dir := realTemp(t) // 開放範圍外,例如 ~/.ssh
+	file, link := filepath.Join(dir, "id_ed25519"), filepath.Join(dir, "l")
+	if err := os.WriteFile(file, []byte("秘密"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("目標", link); err != nil {
+		t.Fatal(err)
+	}
+	args := map[string]any{"dir": dir, "file": file, "link": link}
+	const notSup = "operation not supported"
+	open, _ := newTR(t, nil)
+	c := content(t, runWith(open, "observe", entity.EffectsNone, args, deniedCtx()))
+	if c["inotify"] != "" {
+		t.Fatalf("對照:沒上鎖時 inotify 要加得上:%v", c)
+	}
+	for name, v := range c["sweep"].(map[string]any) {
+		if v == "" || strings.Contains(v.(string), scDenied) || v == notSup {
+			t.Fatalf("對照:%s 要走到核心:%q", name, v)
+		}
+	}
+	r, _ := newLinuxTR(t, nil)
+	for _, eff := range []entity.Effects{entity.EffectsNone, entity.EffectsNetwork, entity.EffectsFSRead, entity.EffectsFSWrite, entity.EffectsFS, entity.EffectsExec} {
+		c := content(t, runWith(r, "observe", eff, args, deniedCtx()))
+		if !strings.Contains(c["inotify"].(string), scDenied) {
+			t.Errorf("%s:inotify_add_watch 沒被擋:%v", eff, c["inotify"])
+		}
+		if c["getxattr"] != notSup || c["listxattr"] != notSup {
+			t.Errorf("%s:讀延伸屬性要回 EOPNOTSUPP:%v %v", eff, c["getxattr"], c["listxattr"])
+		}
+		for name, v := range c["sweep"].(map[string]any) {
+			want := scDenied
+			if slices.Contains(wantXattrRead, name) {
+				want = notSup
+			}
+			if v != want {
+				t.Errorf("%s:%s = %q,要 %q", eff, name, v, want)
+			}
+		}
+		if c["stat"] != "" || c["readlink"] != "目標" {
+			t.Errorf("%s:stat、readlink 不擋(已知限制),行為變了:%v", eff, c)
 		}
 	}
 }
