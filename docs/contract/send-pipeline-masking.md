@@ -1,6 +1,6 @@
 ---
 id: send-pipeline-masking
-tests: [TestPrepareRequest, TestMask, TestPublicAPINoDataTaps, TestCollectAPICatchesBypasses, TestTurnLateWritesRaceClean, TestE2EGolden, TestPrepareRequestNoMaskingNoMask, TestMaskUnits, TestNewNumberUnits, TestCollectGetsNormalizedDetails, TestMaskGroupedNumbers]
+tests: [TestPrepareRequest, TestMask, TestPublicAPINoDataTaps, TestCollectAPICatchesBypasses, TestTurnLateWritesRaceClean, TestE2EGolden, TestPrepareRequestNoMaskingNoMask, TestMaskUnits, TestNewNumberUnits, TestCollectGetsNormalizedDetails, TestMaskGroupedNumbers, TestMaskToolCallMeta, TestPrepareRequestMasksToolCallMeta]
 behaviors: [single-send-pipeline, remote-masking]
 ---
 # 送進 provider 的請求只走一條送出管線，送 remote 前遮掉 local 輪的敏感數字
@@ -19,7 +19,9 @@ behaviors: [single-send-pipeline, remote-masking]
 - 只有 provider 的 `Privacy` 明確是 `local` 才不遮。`remote`、空值、打錯字都當 remote 遮。
 - 工具結果的 `Details` 先做 JSON 正規化（轉成 `map[string]any`、`[]any`、`float64`、`string`、`bool`、`nil`），再交給 `Masking.Collect`；所有平台都一樣，沙箱裡跑與同一個 process 跑的行為一致。`Collect` 拿到的不是工具回的原始 Go 型別。
 - 遮蔽時先呼叫 `Masking.Snapshot`，回傳的數字併進遮蔽集合，再遮：
-  - 遮蔽集合裡的數字，在 local 訊息的 text、thinking、toolCall 參數（字串與數字）與 `ErrorMessage` 裡換成 `▇▇`。
+  - 遮蔽集合裡的數字，在 local 訊息的 text、thinking、toolCall 參數（字串、數字與鍵名）與 `ErrorMessage` 裡換成 `▇▇`。鍵名遮完撞名時，依原鍵名排序，後面的加上 `_2`、`_3`…，值不互蓋。
+  - local 訊息裡的工具名稱（toolCall 的 `Name` 與 toolResult 的 `ToolName`）只有在這次請求宣告的工具裡、而且不含遮蔽集合的數字時才原樣送出，否則換成 `masked_tool`。`Masking.HideResult` 拿到的是原名。
+  - local 訊息裡的 tool call ID（toolCall 的 `ID` 與 toolResult 的 `ToolCallID`）含遮蔽集合的數字、或配對的工具名稱被換掉時，換成 `masked_call_N`。同一個 ID 在整個請求裡換成同一個代號，代號不和請求裡現有的 ID 重複，所以 toolCall 與 toolResult 的配對不變。同一個 ID 也出現在 remote 訊息時不換：remote 那則照樣原樣送出，換了反而配不起來。
   - `privacy` 為 remote 的訊息不遮。沒有隱私標記的訊息當 local，會被遮。
   - `Masking.HideResult(tool)` 回 `ok` 時，該工具的 local 結果整則換成它回的那一行。
   - local 訊息用欄位白名單重建，多餘欄位不外帶。無法辨識的 part 與 role 丟掉。
@@ -30,7 +32,7 @@ behaviors: [single-send-pipeline, remote-masking]
   - NumberVerifier 對得上集合的數字（用同一份單位，含內建單位另試除以 1000、`%` 另試比率），遮蔽一定遮。
 - 遮蔽任何一步失敗（`Snapshot` 回 error 或 panic、`HideResult` panic、遮蔽本身 panic），fail-closed：丟掉所有 local 訊息，只送 remote 訊息，並寫一筆 `Kind == "mask_fallback"` 的稽核。稽核寫不進去（含 panic）也照樣不送未遮的內容。
 - 訊息裡有無法序列化的值時，`PrepareRequest` 回 error，不送請求。
-- 沒設 `Masking`（`Snapshot`、`Collect`、`HideResult` 都是 `nil`）時，遮蔽集合是空的，不遮任何內容。框架不會自己猜哪些數字敏感。
+- 沒設 `Masking`（`Snapshot`、`Collect`、`HideResult` 都是 `nil`）時，遮蔽集合是空的，不遮任何數字。框架不會自己猜哪些數字敏感。未宣告的工具名稱不看遮蔽集合，照樣換成 `masked_tool`。
 - `System()` 回傳的提示詞與 `VerifyCtx.Ask` 的 `system` 參數不經遮蔽，原樣送出。
 - provider 是 local 時，所有訊息都不遮。
 

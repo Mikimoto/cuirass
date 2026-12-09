@@ -90,7 +90,7 @@ func TestMask(t *testing.T) {
 				"q": "持有 1000 股", "target": 600.0, "symbol": "2330", "n": []any{1000.0, map[string]any{"x": 600.0}}, "lookback": 20.0,
 			}},
 		})
-		out := MaskMessages([]Message{m}, setOf(12345, 1000, 600), nil)
+		out := MaskMessages([]Message{m}, setOf(12345, 1000, 600), nil, nil)
 		j := jsonOf(t, out)
 		mustNotContain(t, j, "12345")
 		mustNotContain(t, j, "12,345")
@@ -100,23 +100,23 @@ func TestMask(t *testing.T) {
 	})
 	t.Run("remote 不遮", func(t *testing.T) {
 		msgs := []Message{msg(RoleAssistant, Remote, txt("現價 1000"))}
-		eq(t, MaskMessages(msgs, setOf(1000), nil), msgs)
+		eq(t, MaskMessages(msgs, setOf(1000), nil, nil), msgs)
 	})
 	t.Run("沒有隱私標記的訊息當 local,會被遮", func(t *testing.T) {
-		out := MaskMessages([]Message{{Role: RoleUser, Content: txt("持有 1234 股"), Ts: 1}}, NewMaskSet(1234), nil)
+		out := MaskMessages([]Message{{Role: RoleUser, Content: txt("持有 1234 股"), Ts: 1}}, NewMaskSet(1234), nil, nil)
 		mustNotContain(t, TextOf(out[0]), "1234")
 	})
 	t.Run("toolCall 參數字串也遮", func(t *testing.T) {
 		m := msg(RoleAssistant, Local, []Part{{Type: PartToolCall, ID: "c", Name: "q", Args: map[string]any{"q": "1234"}}})
-		mustNotContain(t, jsonOf(t, MaskMessages([]Message{m}, setOf(1234), nil)), "1234")
+		mustNotContain(t, jsonOf(t, MaskMessages([]Message{m}, setOf(1234), nil, nil)), "1234")
 	})
 	t.Run("遮蔽後 toolCall 的 signature 保留(Gemini 重送要用;不是使用者資料)", func(t *testing.T) {
 		m := msg(RoleAssistant, Local, []Part{{Type: PartToolCall, ID: "c", Name: "q", Args: map[string]any{}, Signature: "SIG"}})
-		eq(t, MaskMessages([]Message{m}, setOf(1), nil)[0].Content[0].Signature, "SIG")
+		eq(t, MaskMessages([]Message{m}, setOf(1), nil, nil)[0].Content[0].Signature, "SIG")
 	})
 	t.Run("toolCall 數字參數也遮", func(t *testing.T) {
 		m := msg(RoleAssistant, Local, []Part{{Type: PartToolCall, ID: "c", Name: "q", Args: map[string]any{"target": 1234.5}}})
-		eq(t, MaskMessages([]Message{m}, setOf(1234.5), nil)[0].Content[0].Args["target"], any(MASK))
+		eq(t, MaskMessages([]Message{m}, setOf(1234.5), nil, nil)[0].Content[0].Args["target"], any(MASK))
 	})
 	t.Run("hideResult 回字串 → local toolResult 整則換成那一行;回 undefined 則照一般遮", func(t *testing.T) {
 		tr := func(p Privacy, tool string) Message {
@@ -125,15 +125,15 @@ func TestMask(t *testing.T) {
 			return m
 		}
 		hide := func(tool string) (string, bool) { return "(明細已隱藏)", tool == "portfolio" }
-		eq(t, MaskMessages([]Message{tr(Local, "portfolio")}, setOf(12345), hide)[0].Content, txt("(明細已隱藏)"))
-		eq(t, TextOf(MaskMessages([]Message{tr(Local, "other")}, setOf(12345), hide)[0]), `{"pnl":`+MASK+`}`)
+		eq(t, MaskMessages([]Message{tr(Local, "portfolio")}, setOf(12345), nil, hide)[0].Content, txt("(明細已隱藏)"))
+		eq(t, TextOf(MaskMessages([]Message{tr(Local, "other")}, setOf(12345), nil, hide)[0]), `{"pnl":`+MASK+`}`)
 		rr := tr(Remote, "portfolio")
-		eq(t, MaskMessages([]Message{rr}, setOf(12345), hide), []Message{rr})
+		eq(t, MaskMessages([]Message{rr}, setOf(12345), nil, hide), []Message{rr})
 	})
 	t.Run("不改輸入", func(t *testing.T) {
 		m := msg(RoleAssistant, Local, []Part{{Type: PartToolCall, ID: "c", Name: "q", Args: map[string]any{"a": 1000.0}}, {Type: PartText, Text: "1000"}})
 		before := jsonOf(t, m)
-		MaskMessages([]Message{m}, setOf(1000), nil)
+		MaskMessages([]Message{m}, setOf(1000), nil, nil)
 		eq(t, jsonOf(t, m), before)
 	})
 	t.Run("dropLocal:local 與沒標記的丟掉,只留 remote", func(t *testing.T) {
@@ -144,7 +144,7 @@ func TestMask(t *testing.T) {
 		// 調整:Go 的 Part.Text 一定是字串,{"type":"text","text":1000} 在 JSON 解碼時就被拒(見下一段);
 		// {type:"thinking"}(沒 text)在 Go 會變成空字串的 thinking 而保留,內容是空的、不外帶資料。
 		m := fromJSON[Message](t, `{"role":"assistant","privacy":"local","ts":1,"content":[{"type":"image","data":"1000"},{"type":"text","text":"持有 1000"}]}`)
-		eq(t, MaskMessages([]Message{m}, setOf(1000), nil)[0].Content, []Part{{Type: PartText, Text: "持有 " + MASK}})
+		eq(t, MaskMessages([]Message{m}, setOf(1000), nil, nil)[0].Content, []Part{{Type: PartText, Text: "持有 " + MASK}})
 		var bad Message
 		if json.Unmarshal([]byte(`{"role":"user","content":[{"type":"text","text":1000}]}`), &bad) == nil {
 			t.Fatal("text 不是字串應該解碼失敗")
@@ -154,7 +154,7 @@ func TestMask(t *testing.T) {
 		// 調整:多餘欄位只能從 JSON 帶進來;解碼時就被 struct 丟掉。
 		tr := fromJSON[Message](t, `{"role":"toolResult","privacy":"local","ts":1,"content":[{"type":"text","text":"x 1000"}],"toolName":"t","toolCallId":"c","isError":false,"details":{"n":1000},"structuredContent":{"n":1000}}`)
 		a := fromJSON[Message](t, `{"role":"assistant","privacy":"local","ts":1,"content":[{"type":"text","text":"ok"}],"provider":"p","stopReason":"error","errorMessage":"失敗 1000","extra":1000}`)
-		out := MaskMessages([]Message{tr, a}, setOf(1000), func(tool string) (string, bool) { return "h", tool != "t" })
+		out := MaskMessages([]Message{tr, a}, setOf(1000), nil, func(tool string) (string, bool) { return "h", tool != "t" })
 		mustNotContain(t, jsonOf(t, out), "1000")
 		keys := []string{}
 		for k := range fromJSON[map[string]any](t, jsonOf(t, out[0])) {
@@ -163,7 +163,7 @@ func TestMask(t *testing.T) {
 		slices.Sort(keys)
 		eq(t, keys, []string{"content", "isError", "privacy", "role", "toolCallId", "toolName", "ts"})
 		eq(t, out[1].ErrorMessage, "失敗 "+MASK)
-		hid := jsonOf(t, MaskMessages([]Message{tr}, setOf(1000), func(string) (string, bool) { return "h", true })[0])
+		hid := jsonOf(t, MaskMessages([]Message{tr}, setOf(1000), nil, func(string) (string, bool) { return "h", true })[0])
 		mustNotContain(t, hid, "1000")
 		mustNotContain(t, hid, "details")
 	})
@@ -176,8 +176,69 @@ func TestMask(t *testing.T) {
 	})
 	t.Run("local part 的多餘欄位不外帶(欄位白名單)", func(t *testing.T) {
 		m := fromJSON[Message](t, `{"role":"user","privacy":"local","ts":1,"content":[{"type":"text","text":"hi","secret":"12345"}]}`)
-		out := MaskMessages([]Message{m}, NewMaskSet(), nil)
+		out := MaskMessages([]Message{m}, NewMaskSet(), nil, nil)
 		eq(t, jsonOf(t, out[0].Content), `[{"type":"text","text":"hi"}]`)
+	})
+}
+
+// toolCall 的鍵名、ID、工具名稱也遮;ID 在同一個請求裡一對一換掉,配對不壞。
+func TestMaskToolCallMeta(t *testing.T) {
+	call := func(p Privacy, parts ...Part) Message { return msg(RoleAssistant, p, parts) }
+	tc := func(id, name string, args map[string]any) Part {
+		return Part{Type: PartToolCall, ID: id, Name: name, Args: args}
+	}
+	res := func(p Privacy, id, name string) Message {
+		m := msg(RoleToolResult, p, txt("ok"))
+		m.ToolCallID, m.ToolName = id, name
+		return m
+	}
+	set := NewMaskSet(12345, 1000, 2024)
+	tools := []string{"q", "get_2024"}
+
+	t.Run("鍵名遮;撞名時依鍵排序加尾碼,結果固定", func(t *testing.T) {
+		m := call(Local, tc("c", "q", map[string]any{"a12345": 1.0, "a1000": 2.0, "n": map[string]any{"v1000": "x"}}))
+		eq(t, MaskMessages([]Message{m}, set, tools, nil)[0].Content[0].Args, map[string]any{
+			"a" + MASK: 2.0, "a" + MASK + "_2": 1.0, "n": map[string]any{"v" + MASK: "x"},
+		})
+	})
+	t.Run("ID 含敏感數字:call 與 result 換成同一個代號;沒命中的 ID 不動", func(t *testing.T) {
+		out := MaskMessages([]Message{
+			call(Local, tc("call_12345", "q", nil), tc("call_9", "q", nil)),
+			res(Local, "call_12345", "q"), res(Local, "call_9", "q"),
+		}, set, tools, nil)
+		eq(t, out[0].Content[0].ID, "masked_call_1")
+		eq(t, out[1].ToolCallID, "masked_call_1")
+		eq(t, out[0].Content[1].ID, "call_9")
+		eq(t, out[2].ToolCallID, "call_9")
+	})
+	t.Run("代號不會撞到請求裡現有的 ID", func(t *testing.T) {
+		out := MaskMessages([]Message{
+			call(Local, tc("masked_call_1", "q", nil), tc("x12345", "q", nil), tc("y1000", "q", nil)),
+		}, set, tools, nil)
+		eq(t, []string{out[0].Content[0].ID, out[0].Content[1].ID, out[0].Content[2].ID},
+			[]string{"masked_call_1", "masked_call_2", "masked_call_3"})
+	})
+	t.Run("未宣告或含敏感數字的工具名換成佔位名,ID 一起換;hideResult 拿到原名", func(t *testing.T) {
+		var seen []string
+		hide := func(tool string) (string, bool) { seen = append(seen, tool); return "", false }
+		out := MaskMessages([]Message{
+			call(Local, tc("c1", "secret", nil), tc("c2", "get_2024", nil), tc("c3", "q", nil)),
+			res(Local, "c1", "secret"), res(Local, "c2", "get_2024"),
+		}, set, tools, hide)
+		eq(t, []string{out[0].Content[0].Name, out[0].Content[1].Name, out[0].Content[2].Name}, []string{MaskedToolName, MaskedToolName, "q"})
+		eq(t, []string{out[1].ToolName, out[2].ToolName}, []string{MaskedToolName, MaskedToolName})
+		eq(t, []string{out[0].Content[0].ID, out[0].Content[1].ID, out[0].Content[2].ID}, []string{"masked_call_1", "masked_call_2", "c3"})
+		eq(t, []string{out[1].ToolCallID, out[2].ToolCallID}, []string{"masked_call_1", "masked_call_2"})
+		eq(t, seen, []string{"secret", "get_2024"})
+	})
+	t.Run("沒有遮蔽集合時,未宣告的工具名一樣換掉", func(t *testing.T) {
+		out := MaskMessages([]Message{call(Local, tc("c1", "secret", nil))}, NewMaskSet(), nil, nil)
+		eq(t, out[0].Content[0].Name, MaskedToolName)
+	})
+	t.Run("ID 也出現在 remote 訊息時不換(remote 那邊照樣原樣送出,換了反而配不起來)", func(t *testing.T) {
+		out := MaskMessages([]Message{call(Remote, tc("call_12345", "q", nil)), res(Local, "call_12345", "q")}, set, tools, nil)
+		eq(t, out[0].Content[0].ID, "call_12345")
+		eq(t, out[1].ToolCallID, "call_12345")
 	})
 }
 
@@ -220,7 +281,7 @@ func TestMaskValueUnknownTypes(t *testing.T) {
 	m := msg(RoleAssistant, Local, []Part{{Type: PartToolCall, ID: "c", Name: "q", Args: map[string]any{
 		"s": struct{ Note string }{"持有 1000 股"}, "n": 1000, "f": func() {},
 	}}})
-	j := jsonOf(t, MaskMessages([]Message{m}, NewMaskSet(1000), nil))
+	j := jsonOf(t, MaskMessages([]Message{m}, NewMaskSet(1000), nil, nil))
 	mustNotContain(t, j, "1000")
 	mustContain(t, j, `"f":"`+MASK+`"`)
 }
@@ -258,7 +319,7 @@ func TestMaskUnits(t *testing.T) {
 	}
 	// MaskMessages 也帶單位
 	msgs := []Message{{Role: RoleUser, Content: []Part{{Type: PartText, Text: "我有 1.5 SOL"}}}}
-	if got := MaskMessages(msgs, NewMaskSet(1523000000), nil, sol...)[0].Content[0].Text; got != "我有 ▇▇ SOL" {
+	if got := MaskMessages(msgs, NewMaskSet(1523000000), nil, nil, sol...)[0].Content[0].Text; got != "我有 ▇▇ SOL" {
 		t.Errorf("MaskMessages 沒帶單位:%q", got)
 	}
 	// NumberVerifier 認得的帶單位數字(FindUnverified 對得上),遮蔽一定遮

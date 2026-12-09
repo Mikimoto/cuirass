@@ -31,7 +31,7 @@
 ## 送出管線與遮蔽（send-pipeline-masking）
 
 - `single-send-pipeline`：所有送進 provider 的請求（含 `VerifyCtx.Ask`）都經過同一條送出管線，公開 API 沒有看到或改走請求的管道
-- `remote-masking`：`Details` 先 JSON 正規化再交給 `Masking.Collect`；有設 `Masking` 時，送到 remote provider 前遮掉 local 訊息的敏感數字（含歐式、空白、撇號、底線分組的數字）；遮蔽失敗就丟掉 local 訊息並寫 `mask_fallback`
+- `remote-masking`：`Details` 先 JSON 正規化再交給 `Masking.Collect`；有設 `Masking` 時，送到 remote provider 前遮掉 local 訊息的敏感數字（含歐式、空白、撇號、底線分組的數字，以及 toolCall 參數鍵名與 tool call ID 裡的數字）；local 訊息裡未宣告或含敏感數字的工具名稱換成 `masked_tool`；遮蔽失敗就丟掉 local 訊息並寫 `mask_fallback`
 
 ## 工具授權（tool-call-gate）
 

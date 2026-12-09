@@ -2,9 +2,11 @@ package entity
 
 import (
 	"encoding/json"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -206,7 +208,7 @@ func MaskText(text string, set *MaskSet, units ...NumberUnit) string {
 	return string(spliceAll(out, spans))
 }
 
-// maskValue:toolCall args 裡的字串 MaskText,命中的數字換成 MASK 字串(歷史訊息,不再驗 schema)。
+// maskValue:toolCall args 裡的字串與鍵名 MaskText,命中的數字換成 MASK 字串(歷史訊息,不再驗 schema)。
 // Go 的 any 可能裝任意型別;不認得的先 JSON 正規化再遮,連 JSON 都轉不了就整個換成 MASK(fail-closed)。
 func maskValue(v any, set *MaskSet, units []NumberUnit) any {
 	switch x := v.(type) {
@@ -226,9 +228,18 @@ func maskValue(v any, set *MaskSet, units []NumberUnit) any {
 		}
 		return out
 	case map[string]any:
+		// 鍵名也遮。遮完撞名時依原鍵排序加 _2、_3…,結果固定(Go map 沒有順序),值不會互蓋。
 		out := make(map[string]any, len(x))
-		for k, e := range x {
-			out[k] = maskValue(e, set, units)
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			base := MaskText(k, set, units...)
+			key := base
+			for i := 2; ; i++ {
+				if _, dup := out[key]; !dup {
+					break
+				}
+				key = base + "_" + strconv.Itoa(i)
+			}
+			out[key] = maskValue(x[k], set, units)
 		}
 		return out
 	}
@@ -239,14 +250,69 @@ func maskValue(v any, set *MaskSet, units []NumberUnit) any {
 	return maskValue(n, set, units)
 }
 
+// MaskedToolName 是 local 訊息裡工具名稱的佔位名:名稱不是這次宣告的工具、或含遮蔽集合裡的數字時換成它。
+const MaskedToolName = "masked_tool"
+
 // MaskMessages 只動 PrivacyOf(m) == local 的訊息(沒標記也是 local);回新切片,不改輸入。
 //   - local 訊息依角色用欄位白名單重建(struct 本身就是白名單;多餘欄位進不來);ErrorMessage 用 MaskText。
-//   - local toolResult:hideResult(toolName) 回 ok → 整則 content 換成那一行。
-//   - text、thinking → MaskText;toolCall.Args → maskValue。thinking 也遮:換模型時會被當一般文字送出。
+//   - local toolResult:hideResult(toolName) 回 ok → 整則 content 換成那一行。hideResult 拿到的是原名。
+//   - text、thinking → MaskText;toolCall.Args → maskValue(鍵名也遮)。thinking 也遮:換模型時會被當一般文字送出。
+//   - 工具名稱(toolCall 與 toolResult 一樣處理,Gemini 靠名稱配對):在 tools 裡、MaskText 不改它才留,否則換成 MaskedToolName。
+//   - tool call ID:含遮蔽集合的數字、或配對的工具名被換掉(Gemini 的 ID 由名稱組成)時,換成 masked_call_N。
+//     同一個 ID 在整個請求裡換成同一個代號,代號不撞請求裡現有的 ID;也出現在 remote 訊息的 ID 不換
+//     (remote 那則照樣原樣送出,換了反而配不起來)。
 //   - 無法辨識的 part、無法辨識的 role → 丟掉(fail-closed)。
 //
 // hideResult 可為 nil。它若 panic 會往上傳,由呼叫端(送出管線)當成遮蔽失敗處理。units 轉給 MaskText。
-func MaskMessages(messages []Message, set *MaskSet, hideResult func(tool string) (string, bool), units ...NumberUnit) []Message {
+func MaskMessages(messages []Message, set *MaskSet, tools []string, hideResult func(tool string) (string, bool), units ...NumberUnit) []Message {
+	name := func(n string) string {
+		if slices.Contains(tools, n) && MaskText(n, set, units...) == n {
+			return n
+		}
+		return MaskedToolName
+	}
+	// 先走一遍收 ID:哪些要換(依第一次出現的順序)、哪些出現在 remote 訊息、現有的全部 ID。
+	all, remote, leak := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	var order []string
+	note := func(m Message, id, tool string) {
+		all[id] = true
+		if PrivacyOf(m) == Remote {
+			remote[id] = true
+		} else if !leak[id] && (MaskText(id, set, units...) != id || name(tool) != tool) {
+			leak[id] = true
+			order = append(order, id)
+		}
+	}
+	for _, m := range messages {
+		if m.Role == RoleToolResult {
+			note(m, m.ToolCallID, m.ToolName)
+		}
+		for _, p := range m.Content {
+			if p.Type == PartToolCall {
+				note(m, p.ID, p.Name)
+			}
+		}
+	}
+	alias := map[string]string{}
+	n := 0
+	for _, id := range order {
+		if remote[id] {
+			continue
+		}
+		for {
+			n++
+			if a := "masked_call_" + strconv.Itoa(n); !all[a] {
+				alias[id] = a
+				break
+			}
+		}
+	}
+	callID := func(id string) string {
+		if a, ok := alias[id]; ok {
+			return a
+		}
+		return id
+	}
 	maskParts := func(ps []Part) []Part {
 		out := []Part{}
 		for _, p := range ps {
@@ -257,7 +323,7 @@ func MaskMessages(messages []Message, set *MaskSet, hideResult func(tool string)
 				out = append(out, Part{Type: PartThinking, Text: MaskText(p.Text, set, units...), Signature: p.Signature})
 			case PartToolCall:
 				args, _ := maskValue(p.Args, set, units).(map[string]any)
-				out = append(out, Part{Type: PartToolCall, ID: p.ID, Name: p.Name, Args: args, Signature: p.Signature})
+				out = append(out, Part{Type: PartToolCall, ID: callID(p.ID), Name: name(p.Name), Args: args, Signature: p.Signature})
 			}
 		}
 		return out
@@ -271,7 +337,7 @@ func MaskMessages(messages []Message, set *MaskSet, hideResult func(tool string)
 		base := Message{Role: m.Role, Privacy: m.Privacy, Ts: m.Ts}
 		switch m.Role {
 		case RoleToolResult:
-			base.ToolCallID, base.ToolName, base.IsError = m.ToolCallID, m.ToolName, m.IsError
+			base.ToolCallID, base.ToolName, base.IsError = callID(m.ToolCallID), name(m.ToolName), m.IsError
 			if hideResult != nil {
 				if line, ok := hideResult(m.ToolName); ok {
 					base.Content = []Part{{Type: PartText, Text: line}}
