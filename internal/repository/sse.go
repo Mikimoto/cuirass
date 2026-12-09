@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"iter"
 	"math"
@@ -13,6 +14,20 @@ import (
 
 	"github.com/Mikimoto/cuirass/internal/entity"
 )
+
+// 回應大小上限(審查 M-h):伺服器送多少就讀多少的話,一個 300 MiB 的回應就能把 heap 推過 1 GB。
+const (
+	// MaxSSELine 是 SSE 單行上限(不含行尾)。Gemini 的 functionCall 整個放在一行;寫檔工具的參數上限 2 MiB,JSON 跳脫後仍在範圍內。
+	MaxSSELine = 8 << 20
+	// MaxSSEBytes 是一則串流回應的總量上限。正常回應(含 thinking)遠小於此。
+	MaxSSEBytes = 64 << 20
+	// MaxErrorBody 是 HTTP 錯誤本文最多讀的量;錯誤訊息只留 500 字(UTF-16,最多 2000 bytes),多讀只吃記憶體。
+	// 在 64 KiB 處被切成半截的秘密遮不到,但它遠在第 500 字之後,遮完會被截掉。
+	MaxErrorBody = 64 << 10
+)
+
+// ErrSSETooLarge:串流回應超過 MaxSSEBytes。
+var ErrSSETooLarge = errors.New("SSE 回應超過 64 MiB 上限")
 
 // SseEvent:Event 空字串 = 沒有 event 欄位。「沒有」與「event: (空值)」這裡不分;
 // 目前沒有任何 provider 依賴這個差別。
@@ -45,11 +60,28 @@ func splitLines(data []byte, atEOF bool) (int, []byte, error) {
 	return 0, nil, nil // 落單的 \r 在尾端:等更多資料
 }
 
-// ParseSSE 逐筆產生事件;讀取錯誤以 (零值, err) 產生一次後結束。行長不設上限(受記憶體限制)。
+// capReader 讀超過 max bytes 時回 ErrSSETooLarge。不用 io.LimitReader:那會默默回 EOF,看起來像串流正常結束。
+type capReader struct {
+	r    io.Reader
+	read int64
+	max  int64
+}
+
+func (c *capReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if c.read += int64(n); c.read > c.max {
+		return n, ErrSSETooLarge
+	}
+	return n, err
+}
+
+// ParseSSE 逐筆產生事件;讀取錯誤以 (零值, err) 產生一次後結束。
+// 單行超過 MaxSSELine、總量超過 MaxSSEBytes 都當讀取錯誤(審查 M-h)。
 func ParseSSE(r io.Reader) iter.Seq2[SseEvent, error] {
 	return func(yield func(SseEvent, error) bool) {
-		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 64*1024), math.MaxInt32)
+		sc := bufio.NewScanner(&capReader{r: r, max: MaxSSEBytes})
+		// Scanner 的上限含行尾:多留 2 bytes 給 \r\n,MaxSSELine 只算內容
+		sc.Buffer(make([]byte, 64*1024), MaxSSELine+2)
 		sc.Split(splitLines)
 		var event string
 		var data []string
@@ -86,6 +118,9 @@ func ParseSSE(r io.Reader) iter.Seq2[SseEvent, error] {
 			}
 		}
 		if err := sc.Err(); err != nil {
+			if errors.Is(err, bufio.ErrTooLong) {
+				err = errors.New("SSE 單行超過 8 MiB 上限")
+			}
 			yield(SseEvent{}, err)
 			return
 		}

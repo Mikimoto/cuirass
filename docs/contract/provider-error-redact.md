@@ -1,6 +1,6 @@
 ---
 id: provider-error-redact
-tests: [TestProviderErrorRedactsHeaders, TestProviderErrorBodyRedactsConfiguredKey, TestProviderErrorBodyRedactBeforeTruncate]
+tests: [TestProviderErrorRedactsHeaders, TestAnthropicStreamErrorTruncated, TestProviderErrorBodyRedactsConfiguredKey, TestProviderErrorBodyRedactBeforeTruncate]
 behaviors: [provider-error-redact]
 ---
 # provider 的錯誤訊息先遮掉設定裡的秘密與內建規則命中的機密，再截斷
@@ -12,7 +12,7 @@ behaviors: [provider-error-redact]
   - `Headers` 的每個值換成 `[REDACTED]`；值是 `<scheme> <token>`（例如 `Bearer …`）時，至少 8 bytes 的 token 也另外比對；兩者經 Go `%q` 跳脫後的形式也比對。
   - 再套內建遮蔽規則。
 - `APIKey` 或 header 值短於 8 字時不換：那不是可信的秘密（例如 `ollama`、`1`），換掉只會把錯誤訊息弄壞。
-- 截斷照 UTF-16 code unit 算到 500；秘密跨過截斷點時不留半截。
+- 截斷照 UTF-16 code unit 算到 500；秘密跨過截斷點時不留半截。Anthropic 串流裡的 `error` 事件訊息也一樣截到 500 字。
 
 ## 原因
 

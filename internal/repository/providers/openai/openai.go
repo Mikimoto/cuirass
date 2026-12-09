@@ -234,7 +234,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 			detail, note := "", "(不跟隨轉址)"
 			if res.StatusCode >= 400 {
 				// 讀到一半出錯就整段丟掉:斷線切出的半截 key 會短於規則門檻遮不到
-				if b, err := io.ReadAll(res.Body); err == nil {
+				if b, err := io.ReadAll(io.LimitReader(res.Body, repository.MaxErrorBody)); err == nil {
 					detail = string(b)
 				}
 				note = ""

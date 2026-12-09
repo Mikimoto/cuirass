@@ -125,3 +125,62 @@ func TestFetchWithRetry(t *testing.T) {
 		}
 	})
 }
+
+// endless 每次 Read 都填滿 line 的內容,永遠不回 EOF(模擬惡意或壞掉的伺服器);n 記讀了多少 bytes。
+type endless struct {
+	line string
+	off  int
+	n    int64
+}
+
+func (e *endless) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = e.line[e.off]
+		e.off = (e.off + 1) % len(e.line)
+	}
+	e.n += int64(len(p))
+	return len(p), nil
+}
+
+func parseErr(r io.Reader) (events int, err error) {
+	for _, e := range ParseSSE(r) {
+		if e != nil {
+			return events, e
+		}
+		events++
+	}
+	return events, nil
+}
+
+// 審查 M-h:一行超過 MaxSSELine 時回明確的錯誤,不一直長 buffer。
+func TestParseSSELineLimit(t *testing.T) {
+	long := "data: " + strings.Repeat("x", MaxSSELine) + "\n\n"
+	if _, err := parseErr(strings.NewReader(long)); err == nil || !strings.Contains(err.Error(), "SSE 單行超過") {
+		t.Fatal(err)
+	}
+	// 剛好在上限內(含 "data: ")照常解析
+	ok := "data: " + strings.Repeat("x", MaxSSELine-len("data: ")-1) + "\n\n"
+	if n, err := parseErr(strings.NewReader(ok)); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+}
+
+// 審查 M-h:回應總量超過 MaxSSEBytes 時回明確的錯誤並停止讀取(300 MiB 的回應曾把 heap 推過 1 GB)。
+func TestParseSSETotalLimit(t *testing.T) {
+	src := &endless{line: ": " + strings.Repeat("x", 1<<20) + "\n"} // 註解行:不累積 data
+	_, err := parseErr(src)
+	if !errors.Is(err, ErrSSETooLarge) || !strings.Contains(err.Error(), "SSE 回應超過") {
+		t.Fatal(err)
+	}
+	if src.n > MaxSSEBytes+MaxSSELine {
+		t.Fatalf("超過上限後還在讀:%d bytes", src.n)
+	}
+	// 剛好等於上限的回應照常解析
+	exact := strings.Repeat(": "+strings.Repeat("x", 1<<20-3)+"\n", MaxSSEBytes>>20)
+	if len(exact) != MaxSSEBytes {
+		t.Fatal(len(exact))
+	}
+	if _, err := parseErr(strings.NewReader(exact)); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -410,3 +410,24 @@ func TestLocalDialsLoopbackOnly(t *testing.T) {
 		t.Fatalf("%#v", done)
 	}
 }
+
+// 審查 L3:串流裡的 error 事件訊息與其他路徑一樣先遮再截到 500 字(UTF-16),秘密跨截斷點不留半截。
+func TestAnthropicStreamErrorTruncated(t *testing.T) {
+	const key = "sk-abcdefghijklmnopqrstuvwxyz0123"
+	msgText := strings.Repeat("😀", 240) + " " + key + " " + strings.Repeat("x", 900) // key 跨第 500 個 code unit
+	body := `data: {"type":"error","error":{"type":"overloaded_error","message":"` + msgText + `"}}` + "\n\n"
+	client, _ := capture(t, sse(body))
+	_, msg := run(context.Background(), req([]entity.Message{user("x")}, nil), client)
+	eq(t, msg.StopReason, "error")
+	if n := entity.UTF16Len(msg.ErrorMessage); n > 500 {
+		t.Fatalf("錯誤訊息 %d 個 code unit", n)
+	}
+	for _, frag := range []string{"sk-", "abcdefgh", "0123"} {
+		if strings.Contains(msg.ErrorMessage, frag) {
+			t.Fatalf("留下秘密片段 %q:%s", frag, msg.ErrorMessage)
+		}
+	}
+	if !strings.HasPrefix(msg.ErrorMessage, "overloaded_error: 😀") {
+		t.Fatal(msg.ErrorMessage)
+	}
+}

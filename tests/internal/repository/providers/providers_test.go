@@ -246,3 +246,74 @@ func TestProviderErrorRedactsHeaders(t *testing.T) {
 		})
 	}
 }
+
+// countReader 記讀了多少 bytes。
+type countReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// 審查 M-h:HTTP 錯誤本文最多讀 repository.MaxErrorBody(本文是截到 500 字才用,多讀只是吃記憶體)。
+func TestProviderErrorBodyCapped(t *testing.T) {
+	for _, p := range providers() {
+		t.Run(p.name, func(t *testing.T) {
+			body := &countReader{r: io.LimitReader(zeros{}, 10<<20)}
+			h := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 401, Header: http.Header{}, Body: io.NopCloser(body), Request: r}, nil
+			})}
+			msg := done(t, p.mk(h))
+			if msg.StopReason != "error" || !strings.Contains(msg.ErrorMessage, "401") {
+				t.Fatal(msg.StopReason, msg.ErrorMessage)
+			}
+			if body.n > repository.MaxErrorBody {
+				t.Fatalf("錯誤本文讀了 %d bytes", body.n)
+			}
+		})
+	}
+}
+
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'x'
+	}
+	return len(p), nil
+}
+
+// 審查 M-h:200 的串流永遠不結束(或大到吃光記憶體)時,三家都在 repository.MaxSSEBytes 停下並以 error 結束。
+func TestProviderStreamTooLarge(t *testing.T) {
+	for _, p := range providers() {
+		t.Run(p.name, func(t *testing.T) {
+			line := ": " + strings.Repeat("x", 1<<20) + "\n" // 註解行:不累積內容
+			off := 0
+			body := &countReader{r: readerFunc(func(b []byte) (int, error) {
+				for i := range b {
+					b[i] = line[off]
+					off = (off + 1) % len(line)
+				}
+				return len(b), nil
+			})}
+			h := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(body), Request: r}, nil
+			})}
+			msg := done(t, p.mk(h))
+			if msg.StopReason != "error" || !strings.Contains(msg.ErrorMessage, "SSE 回應超過") {
+				t.Fatal(msg.StopReason, msg.ErrorMessage)
+			}
+			if body.n > repository.MaxSSEBytes+repository.MaxSSELine {
+				t.Fatalf("超過上限後還在讀:%d bytes", body.n)
+			}
+		})
+	}
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }

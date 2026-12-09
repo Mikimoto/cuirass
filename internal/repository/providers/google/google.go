@@ -230,7 +230,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 			if res.StatusCode < 200 || res.StatusCode >= 300 {
 				// 讀到一半出錯就整段丟掉
 				detail := ""
-				if b, err := io.ReadAll(res.Body); err == nil {
+				if b, err := io.ReadAll(io.LimitReader(res.Body, repository.MaxErrorBody)); err == nil {
 					detail = string(b)
 				}
 				// 先遮再截:先截可能把秘密切成短於規則門檻的半截

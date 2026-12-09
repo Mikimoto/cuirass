@@ -285,7 +285,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 			text := ""
 			if res.StatusCode >= 400 {
 				// 讀到一半出錯就整段丟掉:斷線切出的半截 key 會短於規則門檻遮不到
-				if b, err := io.ReadAll(res.Body); err == nil {
+				if b, err := io.ReadAll(io.LimitReader(res.Body, repository.MaxErrorBody)); err == nil {
 					text = string(b)
 				}
 			}
@@ -446,7 +446,8 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 				if m := prop(e, "message"); m != undefined && m != nil {
 					msg = jsString(m)
 				}
-				fail(typ + ": " + msg)
+				// 先遮再截到 500 字,與 HTTP 錯誤本文一致(審查 L3)
+				fail(entity.SliceUTF16(p.cfg.RedactError(typ+": "+msg), 500))
 				return
 			}
 		}
