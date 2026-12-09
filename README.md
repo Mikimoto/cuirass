@@ -17,7 +17,7 @@
 
 - agent 只做你允許的事:只能呼叫開放的工具,參數不合格式就不執行,呼叫次數有上限。
 - 工具關在沙箱裡:Linux、macOS 上,每一次工具呼叫都在被作業系統鎖住的子 process 裡跑。工具宣告不實、偷用 `net/http`、`os`、`os/exec`,也碰不到網路與範圍外的檔案。其他平台沒有沙箱,見「遷移到沙箱」。
-- 連網有白名單:工具用 framework 給的 `tc.HTTP` 連線(由父 process 代辦),只連得到白名單上的 https 主機,不跟轉址。API 金鑰由父 process 注入,工具看不到值。
+- 連網有白名單:工具用 framework 給的 `tc.HTTP` 連線(由父 process 代辦),只連得到白名單上的 https 主機,不跟轉址。API 金鑰由父 process 注入,工具看不到值(macOS 上金鑰別放在啟動的環境變數,見「7. 沙箱做不到的事」)。
 - 讀檔有白名單:宣告 `EffectsFSRead` 的工具用 `tc.FS` 讀檔,只讀得到 `Policy.ReadDirs` 裡的一般檔案。
 - 寫檔要使用者同意:宣告 `EffectsFSWrite` 的工具用 `tc.Write` 寫檔,只寫得到 `Policy.WriteDirs` 裡的檔案,而且每次呼叫前都先問你的 `Consent`。`EffectsFS`(直接讀寫檔案)、`EffectsExec`(執行程式)的工具也每次都問。其他工具也可以用 `Policy.Confirm` 標成要問。
 - 機密先遮再送:工具結果先遮掉機密才給模型看;回答照抄系統提示詞時,最後那則訊息整則攔下;送去雲端模型前,可以先遮掉敏感數字。
@@ -286,6 +286,7 @@ func main() {
 
 func run(ctx context.Context) error {
 	audit := cuirass.NewFileAudit(".agent-audit", func(msg string) { log.Println(msg) })
+	// macOS 上沙箱裡的工具讀得到啟動時的環境變數,正式環境請改從檔案或鑰匙圈讀金鑰(見「7. 沙箱做不到的事」)
 	claude, err := cuirass.CreateProvider(cuirass.ProviderConfig{
 		Name: "claude", API: "anthropic-messages", Model: "claude-sonnet-4-5",
 		BaseURL: "https://api.anthropic.com", APIKey: os.Getenv("ANTHROPIC_API_KEY"),
@@ -340,6 +341,7 @@ audit := cuirass.NewFileAudit(".agent-audit", func(msg string) { log.Println(msg
 deps := cuirass.CreateDeps{Audit: audit}
 
 // Anthropic Claude
+// macOS 上沙箱裡的工具讀得到啟動時的環境變數,正式環境請改從檔案或鑰匙圈讀金鑰(見「7. 沙箱做不到的事」)
 claude, err := cuirass.CreateProvider(cuirass.ProviderConfig{
 	Name: "claude", API: "anthropic-messages", Model: "claude-sonnet-4-5",
 	BaseURL: "https://api.anthropic.com", APIKey: os.Getenv("ANTHROPIC_API_KEY"),
@@ -581,6 +583,7 @@ func main() {
 
 ### 2. 工具拿不到父 process 的狀態
 
+- 例外:macOS 上工具讀得到父 process 啟動時的環境變數與命令列參數,見「7. 沙箱做不到的事」。
 - 工具不能靠 closure 帶執行時設定:子 process 重新跑過一次程式,closure 抓到的變數是初始值,不是父 process 執行時設的值。
 - 資料夾從 `tc.ReadDirs`、`tc.WriteDirs` 拿(`Policy.ReadDirs`、`Policy.WriteDirs` 的深複本)。
 - 改動程式內狀態的工具(記憶體裡的 store)、連 HTTP 以外網路的工具(資料庫、Redis、gRPC)改用主機呼叫:函式登記在 `AgentOptions.HostCalls`,在父 process 執行,工具在 `ToolDef.HostCalls` 宣告後經 `tc.Host` 呼叫。
@@ -626,7 +629,7 @@ HostCalls: map[string]cuirass.HostCall{
 
 ### 3. API 金鑰改用 `HTTPHeaders` 加 `HTTPAuth`
 
-金鑰不要放進工具程式碼或參數。設在 `AgentOptions.HTTPHeaders`,工具用 `HTTPAuth` 宣告要哪台主機的,`tc.HTTP` 連到那台時由父 process 注入,工具看不到值:
+金鑰不要放進工具程式碼或參數。設在 `AgentOptions.HTTPHeaders`,工具用 `HTTPAuth` 宣告要哪台主機的,`tc.HTTP` 連到那台時由父 process 注入,工具看不到值。macOS 上金鑰別放在啟動的環境變數或參數(沙箱擋不到工具讀它們,見「7. 沙箱做不到的事」),改從檔案或鑰匙圈讀:
 
 ```go
 var weather = cuirass.ToolDef{
@@ -638,14 +641,14 @@ var weather = cuirass.ToolDef{
 // New 時:
 Policy:      cuirass.PolicyOptions{Hosts: []string{"api.example.com"}},
 HTTPHeaders: map[string]map[string]string{
-	"api.example.com": {"Authorization": "Bearer " + os.Getenv("WEATHER_KEY")}, // SandboxMain 之後才讀
+	"api.example.com": {"Authorization": "Bearer " + os.Getenv("WEATHER_KEY")}, // SandboxMain 之後才讀;macOS 上改從檔案或鑰匙圈讀
 },
 ```
 
 - `HTTPHeaders` 的**每個**值都當成金鑰遮蔽,不分 header 名稱。這裡只放帶金鑰的 header;`Accept`、`X-Version` 這類不是祕密的 header 由工具自己在 `HTTPOptions.Headers` 帶,放進來的話回應與工具結果裡的 `application/json`、`2` 都會變成 `[REDACTED]`,名稱含 `2` 的回應 header 也會整個不見。
 - 回應的 header 與 body、工具結果裡出現金鑰時,交給工具(或模型)前換成 `[REDACTED]`。比對的是完整的 header 值(不論長短);值是 `<scheme> <token>` 的形式(例如 `Bearer sk-…`)時,第一個空白之後的 token 至少 8 bytes 也另外比對,對方只回 `invalid key sk-…` 也遮得到。回應 header、body 與連線錯誤裡,上面這些字串經 Go `%q` 跳脫後的形式(金鑰含引號、反斜線、tab 時才不同)也一起比對,Go 的 HTTP 解析錯誤會用這個形式引用伺服器送來的內容;工具結果是 JSON,比對的是這些字串 JSON 跳脫後的形式。回應 header 的**名稱**含金鑰時(不分大小寫),那個 header 整個丟掉、不交給工具。只換與這些字串完全相同的部分,對方回 base64 等其他編碼過的形式、或只回 token 的一部分時遮不到。
 - 所以每個 `tc.HTTP` 請求都不壓縮(`Accept-Encoding: identity`)、不收 `Range`。
-- 資料庫密碼等非 HTTP 的金鑰,留在父 process 給主機呼叫用。
+- 資料庫密碼等非 HTTP 的金鑰,留在父 process 給主機呼叫用(macOS 上一樣別放在啟動的環境變數)。
 
 ### 4. 子 process 能碰什麼
 
@@ -699,6 +702,7 @@ Policy: cuirass.PolicyOptions{
 - seccomp 的 x86_64(amd64)分支只有號碼表的單元測試,沒有整合測試;Linux 整合測試只在 arm64 上跑過。
 - `WriteDirs` 含暫存目錄的上層(`os.TempDir()`,Linux 通常是 `/tmp`)時,能寫那裡的其他程式可以把這次呼叫的暫存目錄換成符號連結,讓工具拿到別的目錄。別把暫存目錄的上層放進 `WriteDirs`。
 - 工作全在主機呼叫裡的工具,沙箱隔離不到任何東西(見第 2 點)。
+- macOS 上任何工具(包括 `none`)都讀得到 agent process 啟動時的環境變數與命令列參數(`sysctl` 的 `KERN_PROCARGS2`,沙箱擋不到),同使用者其他 process 的也讀得到。API 金鑰等祕密在 macOS 上不要放在啟動的環境變數或參數,改從檔案或鑰匙圈讀。Linux 讀 `/proc/<pid>/environ` 會被擋。
 
 ## 併發與時序契約(寫 hook 前必讀)
 
