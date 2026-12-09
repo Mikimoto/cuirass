@@ -393,3 +393,20 @@ func TestGoogleStreamIncomplete(t *testing.T) {
 		eq(t, msg.StopReason, "toolUse")
 	})
 }
+
+// 審查 M-g 同類:MAX_TOKENS 時帶 functionCall 的回應可能是被截斷的呼叫,以 error 結束,工具不執行。
+func TestGoogleMaxTokensToolCall(t *testing.T) {
+	ctx := context.Background()
+	body := `data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"get_price","args":{}}}]},"finishReason":"MAX_TOKENS"}]}` + "\n\n"
+	client, _ := capture(t, func() *http.Response { return response(200, body, nil) })
+	_, msg := run(ctx, req(), client)
+	eq(t, msg.StopReason, "error")
+	if !strings.Contains(msg.ErrorMessage, "MAX_TOKENS") {
+		t.Fatal(msg.ErrorMessage)
+	}
+	// 對照:沒有 functionCall 的 MAX_TOKENS 照舊 length
+	text := `data: {"candidates":[{"content":{"parts":[{"text":"x"}]},"finishReason":"MAX_TOKENS"}]}` + "\n\n"
+	client, _ = capture(t, func() *http.Response { return response(200, text, nil) })
+	_, msg = run(ctx, req(), client)
+	eq(t, msg.StopReason, "length")
+}

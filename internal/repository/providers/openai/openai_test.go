@@ -375,3 +375,31 @@ func TestOpenAIStreamIncomplete(t *testing.T) {
 		eq(t, m.StopReason, "error")
 	})
 }
+
+// 審查 M-g 同類:finish_reason 是 length 時,參數還是空字串或解不開的工具呼叫是被截斷的,以 error 結束,不以 {} 執行。
+func TestOpenAIToolCallTruncated(t *testing.T) {
+	ctx := context.Background()
+	call := func(args string) string {
+		b, _ := json.Marshal(args)
+		return `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"quote","arguments":` + string(b) + `}}]}}]}` + "\n\n"
+	}
+	finish := func(r string) string {
+		return `data: {"choices":[{"delta":{},"finish_reason":"` + r + `"}]}` + "\n\ndata: [DONE]\n\n"
+	}
+	cases := []struct{ name, body, want string }{
+		{"length + 空參數", call("") + finish("length"), "error"},
+		{"length + 半截參數", call(`{"symbol":"23`) + finish("length"), "error"},
+		{"tool_calls + 空參數:沒有參數的工具照常", call("") + finish("tool_calls"), "toolUse"},
+		{"length + 完整參數", call(`{"symbol":"2330"}`) + finish("length"), "toolUse"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			client, _ := capture(t, sse(c.body))
+			m := done(t, run(ctx, cfg(repository.Compat{}), req(), client))
+			eq(t, m.StopReason, c.want)
+			if c.want == "error" {
+				eq(t, m.Content, []entity.Part{})
+			}
+		})
+	}
+}

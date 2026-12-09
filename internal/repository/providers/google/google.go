@@ -310,6 +310,9 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 			if !finished { // 斷線或被截斷:斷點前的工具呼叫不交出去執行
 				return false, errors.New("串流提前結束(沒有收到 finishReason)")
 			}
+			if calls > 0 && stopReason == "length" { // 可能是被截斷的呼叫,不交出去執行(審查 M-g 同類)
+				return false, errors.New("工具呼叫被 MAX_TOKENS 截斷")
+			}
 			flushText()
 			if calls > 0 && stopReason == "stop" {
 				stopReason = "toolUse"

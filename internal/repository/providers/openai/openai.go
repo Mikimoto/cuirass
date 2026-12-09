@@ -341,6 +341,10 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 				id = fmt.Sprintf("call_%d", i)
 			}
 			args := map[string]any{}
+			if c.args == "" && finish == "length" { // 被 max_tokens 截斷時分不出是不是沒有參數的工具,不以 {} 執行(審查 M-g 同類)
+				fail("工具呼叫被 length 截斷")
+				return
+			}
 			if c.args != "" {
 				// "[1]"、"5" 這種非物件:型別是 map,非物件就當錯誤
 				if err := json.Unmarshal([]byte(c.args), &args); err != nil {
