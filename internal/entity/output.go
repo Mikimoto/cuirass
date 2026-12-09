@@ -450,6 +450,12 @@ func leftoverCuts(s string, relative bool) []int {
 	var cuts []int
 	for i := 0; i < len(s); i++ {
 		c := s[i]
+		// 跳脫的 [ 不會開始定義,不從它開新的掃描:defLabelEnd 會跳過它往後掃,從每個 \[ 都掃一次會變成二次方。
+		// \\ 一起跳過,後面的 [ 才是沒跳脫的。\! 不跳過(被跳脫的 ! 照樣當圖片處理)。
+		if c == '\\' && i+1 < len(s) && (s[i+1] == '[' || s[i+1] == '\\') {
+			i++
+			continue
+		}
 		switch {
 		case c == '!' && i+1 < len(s) && s[i+1] == '[':
 			cuts = append(cuts, i+1)
@@ -472,7 +478,7 @@ func parsedNotHTTPS(s string, p int) bool {
 }
 
 // defLabelEnd:s[i] 是 [ 時找標籤結尾的 ],後面要緊接 :;遇到沒跳脫的 [ 或找不到 → -1。
-// 下一個 [ 會中止掃描,所以各次掃描不重疊,整體線性。
+// 下一個沒跳脫的 [ 會中止掃描,leftoverCuts 也不從跳脫的 [ 開始掃,所以各次掃描不重疊,整體線性。
 func defLabelEnd(s string, i int) int {
 	for j := i + 1; j < len(s); j++ {
 		switch s[j] {

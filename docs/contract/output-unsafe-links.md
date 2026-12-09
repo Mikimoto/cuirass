@@ -29,7 +29,7 @@ behaviors: [output-unsafe-links]
 - 只處理 text part。清理不會改動呼叫端傳入的訊息內容切片。
 - `text_delta` 串流事件在輸出檢查之前就送出，不經過清理。畫面要以最後 `Final: true` 的 `message` 事件內容取代串流文字。
 - 寧可多拿：code span、程式碼區塊裡的同樣寫法也會被改（例如 Rust 的 `vec![1, 2]` 會被當成圖片拿掉、`handlers[name](arg)` 會被當成連結拿掉），其中 HTML 標籤的 `<` 會顯示成字面的 `&lt;`（例如程式碼裡的 `List<String>`）；超過 512 bytes 的相對路徑連結也會被斷開；`[a](&#104;ttps://…)` 這種 entity 寫的 https 會被裸連結那一步當成 `ttps://` 拿掉。
-- 不做：不檢查 https 網址指向哪個網域；不檢查 thinking 與 toolCall 參數裡的連結；不處理 GFM 的 `www.` 自動連結與裸 email。
+- 不做：不檢查 https 網址指向哪個網域；不檢查 thinking 與 toolCall 參數裡的連結；不處理 GFM 的 `www.` 自動連結、裸 email，以及 cmark-gfm 的 `xmpp:` 自動連結。
 
 ## 原因
 

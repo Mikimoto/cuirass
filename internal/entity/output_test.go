@@ -300,6 +300,8 @@ func TestStripUnsafeLinksContainerDef(t *testing.T) {
 		{"[^1]: [x]: //e.example/?d=S", "[^1]: [x] : //e.example/?d=S"},
 		{"Term\n: [x]: http&#58;//e.example/?d=S\n\n[c][x]", "Term\n: [x] : http&#58;//e.example/?d=S\n\n[c][x]"},
 		{"- [ ] [x]: http&#58;//e.example/", "- [ ] [x] : http&#58;//e.example/"},
+		// \\ 是跳脫的反斜線,後面的 [ 沒跳脫,定義照樣生效
+		{`a \\[x]: http&#58;//e.example/`, `a \\[x] : http&#58;//e.example/`},
 		// 安全的定義與一般文字不動
 		{"[^1]: [x]: https://ok.example/ 與 [y]: ./rel", "[^1]: [x]: https://ok.example/ 與 [y]: ./rel"},
 	} {
@@ -838,6 +840,8 @@ func TestOutputAdversarialLinear(t *testing.T) {
 		shape{"strip: xdata: 重複(lookbehind 不中、尾巴很長)", rep("xdata:"), strip, 0},
 		shape{"strip: data: 重複(lookahead 不中)", rep("data: "), strip, 0},
 		shape{"strip: a×n(scheme 不中)", rep("a"), strip, 0},
+		shape{"strip: \\[ 重複(跳脫的 [ 不開新的定義掃描)", rep(`\[`), strip, 0},
+		shape{"strip: a\\[ 重複", rep(`a\[`), strip, 0},
 		shape{"strip: (a 重複(括號不中)", rep("(a"), strip, 0},
 		shape{"strip: http://a 重複(大量命中)", rep("http://a "), strip, 0},
 		shape{"strip: [ 重複", rep("["), strip, 0},
