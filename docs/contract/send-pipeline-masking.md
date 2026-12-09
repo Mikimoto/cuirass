@@ -1,6 +1,6 @@
 ---
 id: send-pipeline-masking
-tests: [TestPrepareRequest, TestMask, TestPublicAPINoDataTaps, TestCollectAPICatchesBypasses, TestTurnLateWritesRaceClean, TestE2EGolden, TestPrepareRequestNoMaskingNoMask, TestMaskUnits, TestNewNumberUnits, TestCollectGetsNormalizedDetails, TestMaskGroupedNumbers, TestMaskToolCallMeta, TestPrepareRequestMasksToolCallMeta, TestPrepareRequestRewriteKeepsToolPairing]
+tests: [TestPrepareRequest, TestMask, TestPublicAPINoDataTaps, TestCollectAPICatchesBypasses, TestTurnLateWritesRaceClean, TestE2EGolden, TestPrepareRequestNoMaskingNoMask, TestMaskUnits, TestNewNumberUnits, TestCollectGetsNormalizedDetails, TestMaskGroupedNumbers, TestMaskToolCallMeta, TestPrepareRequestMasksToolCallMeta, TestPrepareRequestRewriteKeepsToolPairing, TestAdversarialLinearTime]
 behaviors: [single-send-pipeline, remote-masking]
 ---
 # 送進 provider 的請求只走一條送出管線，送 remote 前遮掉 local 輪的敏感數字

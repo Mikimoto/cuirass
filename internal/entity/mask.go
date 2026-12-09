@@ -284,14 +284,15 @@ func maskValue(v any, set *MaskSet, units []NumberUnit) any {
 		return out
 	case map[string]any:
 		// 鍵名也遮。遮完撞名時依原鍵排序加 _2、_3…,結果固定(Go map 沒有順序),值不會互蓋。
+		// next 記每個 base 下一個要試的尾碼:試過被占的不再試,N 個鍵撞同一個 base 也是線性。
 		out := make(map[string]any, len(x))
+		next := map[string]int{}
 		for _, k := range slices.Sorted(maps.Keys(x)) {
 			base := MaskText(k, set, units...)
 			key := base
-			for i := 2; ; i++ {
-				if _, dup := out[key]; !dup {
-					break
-				}
+			for _, dup := out[key]; dup; _, dup = out[key] {
+				i := max(next[base], 2)
+				next[base] = i + 1
 				key = base + "_" + strconv.Itoa(i)
 			}
 			out[key] = maskValue(x[k], set, units)

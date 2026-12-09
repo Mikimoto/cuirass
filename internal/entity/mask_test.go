@@ -201,6 +201,12 @@ func TestMaskToolCallMeta(t *testing.T) {
 			"a" + MASK: 2.0, "a" + MASK + "_2": 1.0, "n": map[string]any{"v" + MASK: "x"},
 		})
 	})
+	t.Run("尾碼不撞原本就有的鍵(原鍵排在後面時換它加尾碼)", func(t *testing.T) {
+		m := call(Local, tc("c", "q", map[string]any{"a1000": 1.0, "a12345": 2.0, "a2024": 3.0, "a" + MASK + "_3": 4.0}))
+		eq(t, MaskMessages([]Message{m}, set, tools, nil)[0].Content[0].Args, map[string]any{
+			"a" + MASK: 1.0, "a" + MASK + "_2": 2.0, "a" + MASK + "_3": 3.0, "a" + MASK + "_3_2": 4.0,
+		})
+	})
 	t.Run("ID 含敏感數字:call 與 result 換成同一個代號;沒命中的 ID 不動", func(t *testing.T) {
 		out := MaskMessages([]Message{
 			call(Local, tc("call_12345", "q", nil), tc("call_9", "q", nil)),
