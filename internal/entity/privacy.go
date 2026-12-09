@@ -34,10 +34,10 @@ func HostIsLoopback(host string) bool {
 var specialSchemes = map[string]bool{"http": true, "https": true}
 
 // ResolvePrivacy 判斷 provider 的隱私等級:明填優先(無法辨識的值當 remote);沒明填時,
-// 有自訂 header(可能是 proxy 的憑證)或非 loopback 一律 remote。
+// 有自訂 header(可能是 proxy 的憑證)、有 API key(loopback 上的可能是轉發到雲端的閘道),或非 loopback 一律 remote(審查 M-j)。
 // override = 明填 local 但 baseURL 不是 loopback(呼叫端應警告)。
 // privacy 用指標區分「沒填」(nil)與「填了空字串」(undefined vs "")。
-func ResolvePrivacy(baseURL string, privacy *Privacy, headers map[string]string) (Privacy, bool) {
+func ResolvePrivacy(baseURL string, privacy *Privacy, headers map[string]string, apiKey string) (Privacy, bool) {
 	loopback := false
 	// 壞 URL 視為非 loopback。Go 的 Hostname() 會拿掉 IPv6 中括號,所以 [::1] 與 ::1 都認得。
 	// port 超出 65535 時 new URL 丟例外,Go 的 url.Parse 照收,要自己擋(ParseUint 的 16 位元上限)。
@@ -55,7 +55,7 @@ func ResolvePrivacy(baseURL string, privacy *Privacy, headers map[string]string)
 		// 明填了但無法辨識(typo、大小寫錯)→ 往安全那邊當 remote,不再看 baseURL
 		return Remote, false
 	}
-	if loopback && len(headers) == 0 {
+	if loopback && len(headers) == 0 && apiKey == "" {
 		return Local, false
 	}
 	return Remote, false

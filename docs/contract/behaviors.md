@@ -84,7 +84,7 @@
 
 ## local provider（local-provider-loopback-only）
 
-- `local-provider-loopback-only`：`Privacy: local` 的 provider 只能連 loopback，`CreateProvider` 與撥號時都檢查；privacy 值無法辨識一律當 remote
+- `local-provider-loopback-only`：`Privacy: local` 的 provider 只能連 loopback，`CreateProvider` 與撥號時都檢查；privacy 值無法辨識一律當 remote；沒明填時有自訂 `Headers` 或 `APIKey` 一律當 remote
 
 ## provider 串流錯誤（provider-stream-error）
 

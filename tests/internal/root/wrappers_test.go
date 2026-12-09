@@ -25,8 +25,8 @@ func TestPureWrappersMatchEntity(t *testing.T) {
 		name      string
 		got, want any
 	}{
-		{"ResolvePrivacy loopback", pair(ResolvePrivacy("http://127.0.0.1:11434", nil, nil)), pair(entity.ResolvePrivacy("http://127.0.0.1:11434", nil, nil))},
-		{"ResolvePrivacy override", pair(ResolvePrivacy("https://api.example.com", &local, nil)), pair(entity.ResolvePrivacy("https://api.example.com", &local, nil))},
+		{"ResolvePrivacy loopback", pair(ResolvePrivacy("http://127.0.0.1:11434", nil, nil, "")), pair(entity.ResolvePrivacy("http://127.0.0.1:11434", nil, nil, ""))},
+		{"ResolvePrivacy override", pair(ResolvePrivacy("https://api.example.com", &local, nil, "")), pair(entity.ResolvePrivacy("https://api.example.com", &local, nil, ""))},
 		{
 			"FilterAuditArgs", FilterAuditArgs(map[string]any{"q": "台積電", "token": "x", "n": 3}, []string{"q", "n"}),
 			entity.FilterAuditArgs(map[string]any{"q": "台積電", "token": "x", "n": 3}, []string{"q", "n"}),
@@ -48,10 +48,10 @@ func TestPureWrappersMatchEntity(t *testing.T) {
 	}
 
 	// 確認輸入真的有觸發行為
-	if p, override := ResolvePrivacy("https://api.example.com", &local, nil); p != Local || !override {
+	if p, override := ResolvePrivacy("https://api.example.com", &local, nil, ""); p != Local || !override {
 		t.Errorf("非 loopback 明填 local 應回 local + override,得到 %v %v", p, override)
 	}
-	if p, _ := ResolvePrivacy("https://api.example.com", nil, nil); p != Remote {
+	if p, _ := ResolvePrivacy("https://api.example.com", nil, nil, ""); p != Remote {
 		t.Errorf("沒明填的非 loopback 應是 remote,得到 %v", p)
 	}
 	if got := FilterAuditArgs(map[string]any{"q": "a", "token": "x"}, []string{"q"}); len(got) != 1 || got["q"] != "a" {
