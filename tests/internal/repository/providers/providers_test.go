@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -317,3 +318,34 @@ func TestProviderStreamTooLarge(t *testing.T) {
 type readerFunc func([]byte) (int, error)
 
 func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+// 審查(驗證 REFUTED):伺服器回顯的常是編碼過的值或去掉頭尾空白的值(送出時頭尾空白會被拿掉)。
+// header 值、Bearer 後的 token、APIKey 的這些形式都要遮:原值去頭尾空白、JSON 的 \/ 跳脫、url.QueryEscape、url.PathEscape。
+func TestProviderErrorRedactsEncodedSecrets(t *testing.T) {
+	headers := map[string]string{
+		"X-Proxy":    "pxyAB&CD/EF+GH=12 ", // 尾端有空白
+		"X-Upstream": "Bearer tokAB/CD+EF=GH&12",
+	}
+	const key = " keyAB/CD+EF=GH&12" // 開頭有空白
+	forms := func(v string) []string {
+		return []string{v, strings.ReplaceAll(v, "/", `\/`), url.QueryEscape(v), url.PathEscape(v)}
+	}
+	var echo []string
+	for _, v := range []string{"pxyAB&CD/EF+GH=12", "tokAB/CD+EF=GH&12", "keyAB/CD+EF=GH&12"} {
+		echo = append(echo, forms(v)...)
+	}
+	body := "rejected: " + strings.Join(echo, " | ")
+	for _, p := range providers() {
+		t.Run(p.name, func(t *testing.T) {
+			msg := done(t, p.mkCfg(clientFor(401, body), func(c *repository.ProviderConfig) { c.Headers, c.APIKey = headers, key }))
+			for _, frag := range []string{"pxyAB", "tokAB", "keyAB"} {
+				if strings.Contains(msg.ErrorMessage, frag) {
+					t.Fatalf("錯誤訊息留下 %q:%s", frag, msg.ErrorMessage)
+				}
+			}
+			if !strings.Contains(msg.ErrorMessage, "rejected") {
+				t.Fatal(msg.ErrorMessage)
+			}
+		})
+	}
+}

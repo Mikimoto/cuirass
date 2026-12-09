@@ -398,7 +398,7 @@ pcc, err := cuirass.CreateProvider(cuirass.ProviderConfig{
 
 幾個要注意的地方:
 
-- **金鑰不要寫死**:用環境變數或 secret manager。provider 的錯誤訊息會先把這把金鑰與 `Headers` 的每個值(8 字以上)遮掉才回傳。
+- **金鑰不要寫死**:用環境變數或 secret manager。provider 的錯誤訊息會先把這把金鑰與 `Headers` 的每個值(8 字以上;含去掉頭尾空白、JSON 與 URL 編碼後的形式)遮掉才回傳。
 - **本機模型是 `local`,雲端是 `remote`**:沒填 `Privacy` 時,loopback 位址(localhost、127.x、::1)而且沒有自訂 `Headers`、沒有 `APIKey` 的算 `local`,其他一律 `remote`(loopback 上要金鑰的服務可能是轉發到雲端的閘道)。本機模型要帶金鑰時,明填 `Privacy: &local`。有設 `Masking` 時,`local` 輪的敏感數字送去 `remote` provider 之前會遮掉。明填 `Privacy: &local` 可以多一道保險:位址不是 loopback 就直接回錯,撥號時也只准連 loopback IP。反過來,本機轉發到雲端的服務(例如 `fm serve` 的 `pcc` 模型)位址是 loopback,要明填 `Privacy: &remote`。
 - **同時接好幾家**:全部放進 `Providers`,`InitialProvider` 指定一開始用哪個(空字串 = 第一個),之後用 `agent.SetProvider("<Name>")` 切換,在輪與輪之間生效;名字找不到時回 `false`。
 
