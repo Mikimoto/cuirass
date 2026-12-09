@@ -174,7 +174,7 @@ go get github.com/Mikimoto/cuirass@vX.Y.Z
 | `mise run release <vX.Y.Z>` | 發版前檢查;預設只印出要做的事,加 `--yes` 才建 tag 與 release |
 | `mise run test:release` | 在暫存 repo 驗證 release 的檢查 |
 
-測試檔都帶 `test` build tag,`tests/internal/root` 裡用到 `testing.go` 的測試另外要 `cuirass_internal_test`。直接跑要用 `go test -tags test,cuirass_internal_test ./...`(少了哪一個都會有測試直接失敗提醒);gopls 要設 `"buildFlags": ["-tags=test,cuirass_internal_test"]`。白箱測試留在 `internal/` 各套件目錄,其餘測試都放 `tests/`:
+測試檔都帶 `test` build tag,`tests/internal/root` 裡用到 `testing.go` 的測試、沙箱套件用到不上鎖測試掛鉤(`internal/repository/sandbox/testing_unix.go`)的測試另外要 `cuirass_internal_test`。直接跑要用 `go test -tags test,cuirass_internal_test ./...`(少了哪一個都會有測試直接失敗提醒);gopls 要設 `"buildFlags": ["-tags=test,cuirass_internal_test"]`。白箱測試留在 `internal/` 各套件目錄,其餘測試都放 `tests/`:
 
 | 目錄 | 放什麼 |
 |---|---|

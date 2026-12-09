@@ -218,3 +218,34 @@ func TestTestTagExportsNoBypass(t *testing.T) {
 		}
 	}
 }
+
+// 驗證 REFUTED(M-k 同類):沙箱的 nolock 測試掛鉤(CUIRASS_SANDBOX_TEST=nolock 時子 process 不上鎖)只能在
+// cuirass_internal_test tag 下存在。只帶 test tag 建置時,sandbox 套件不能有設定 testHooks 的檔。
+func TestTestTagSandboxKeepsLock(t *testing.T) {
+	t.Chdir(repoRoot)
+	for _, goos := range []string{"linux", "darwin"} {
+		ctx := build.Default
+		ctx.GOOS, ctx.BuildTags = goos, []string{"test"}
+		bp, err := ctx.ImportDir("internal/repository/sandbox", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fset := token.NewFileSet()
+		for _, name := range bp.GoFiles {
+			f, err := parser.ParseFile(fset, filepath.Join(bp.Dir, name), nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ast.Inspect(f, func(n ast.Node) bool {
+				if as, ok := n.(*ast.AssignStmt); ok {
+					for _, l := range as.Lhs {
+						if id, ok := l.(*ast.Ident); ok && id.Name == "testHooks" {
+							t.Errorf("%s/%s:只帶 -tags test 就設定 testHooks(nolock 旁路)", goos, name)
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+}

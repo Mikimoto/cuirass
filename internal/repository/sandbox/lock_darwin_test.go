@@ -1,4 +1,4 @@
-//go:build test && darwin
+//go:build test && cuirass_internal_test && darwin
 
 package sandbox
 

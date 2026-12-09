@@ -36,4 +36,4 @@ run = [
 
 [tasks."test:linux-root"]
 description = "以 root 加 CAP_SYS_PTRACE 在 OrbStack 容器跑沙箱測試(驗第一段丟掉 capability;原始碼唯讀掛載)"
-run = "docker run --rm --init --security-opt seccomp=unconfined --user 0 --cap-add SYS_PTRACE -e HOME=/tmp -e GOCACHE=/tmp/gocache -e GOPATH=/tmp/gopath -e GOFLAGS=-buildvcs=false -v \"$PWD\":/src:ro -w /src golang:1.27.4 sh -c 'go test -tags test -race -count=1 ./internal/repository/sandbox'"
+run = "docker run --rm --init --security-opt seccomp=unconfined --user 0 --cap-add SYS_PTRACE -e HOME=/tmp -e GOCACHE=/tmp/gocache -e GOPATH=/tmp/gopath -e GOFLAGS=-buildvcs=false -v \"$PWD\":/src:ro -w /src golang:1.27.4 sh -c 'go test -tags test,cuirass_internal_test -race -count=1 ./internal/repository/sandbox'"
