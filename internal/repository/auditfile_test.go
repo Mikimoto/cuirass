@@ -538,6 +538,29 @@ func TestAuditFileRepairsModeOnOpen(t *testing.T) {
 	}
 }
 
+// audit.log 是稽核目錄外某個檔的 hardlink:不改它的權限、不寫進去(拒寫),目錄外的檔原封不動。
+func TestAuditFileRejectsHardlink(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root 不受權限位元限制")
+	}
+	for _, mode := range []os.FileMode{0o400, 0o600} {
+		base := t.TempDir()
+		dir := filepath.Join(base, "audit")
+		victim := filepath.Join(base, "victim.txt")
+		must(t, os.MkdirAll(dir, 0o700))
+		must(t, os.WriteFile(victim, []byte("SECRET-CONFIG\n"), mode))
+		must(t, os.Chmod(victim, mode))
+		must(t, os.Link(victim, filepath.Join(dir, "audit.log")))
+		if NewFileAudit(dir, func(string) {}).Write(entity.AuditEvent{Kind: "tool", Tool: "x"}) {
+			t.Errorf("mode %o:hardlink 的 audit.log 不該寫得進去", mode)
+		}
+		b, _ := os.ReadFile(victim)
+		if perm(t, victim) != mode || string(b) != "SECRET-CONFIG\n" {
+			t.Errorf("mode %o:目錄外的檔被改了:%o %q", mode, perm(t, victim), b)
+		}
+	}
+}
+
 // 攻擊者(exec 工具)一直把檔案與目錄 chmod 0:攻擊期間與停手之後的每一筆都寫得進去,最後權限收回。
 func TestAuditFileChmodRace(t *testing.T) {
 	if os.Geteuid() == 0 {

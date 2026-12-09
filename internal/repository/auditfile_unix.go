@@ -52,14 +52,20 @@ func openLog(p string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() || !singleLink(st) {
 		f.Close()
 		if err == nil {
-			err = errors.New("audit.log 不是一般檔案")
+			err = errors.New("audit.log 不是只有一個連結的一般檔案")
 		}
 		return nil, err
 	}
 	return f, nil
+}
+
+// singleLink:檔案只有一個 hardlink。audit.log 若是稽核目錄外某個檔的 hardlink,改權限或寫入都會落到目錄外的檔,一律拒絕。
+func singleLink(st fs.FileInfo) bool {
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	return ok && uint64(sys.Nlink) == 1
 }
 
 // replaced:確定路徑(不跟 symlink)上已經不是 f 開著的那個一般檔案。Lstat 的其他錯誤(例如 EACCES)確認不了,當成沒換。
@@ -74,6 +80,7 @@ func replaced(f *os.File, p string) bool {
 
 // repairMode 把被改成不可寫的 audit.log 改回 0600。經 os.Root:Chmod 帶 AT_SYMLINK_NOFOLLOW,symlink 只在稽核目錄裡解析,
 // 檢查之後被換成指向目錄外的 symlink 也改不到目錄外。不是自己的檔,核心回 EPERM。
+// hardlink 數不是 1(可能是目錄外某個檔的 hardlink)就不改:hardlink 就是目錄外那個檔本身,os.Root 擋不住。
 func repairMode(dir string) bool {
 	r, err := os.OpenRoot(dir)
 	if err != nil {
@@ -81,5 +88,5 @@ func repairMode(dir string) bool {
 	}
 	defer r.Close()
 	st, err := r.Lstat("audit.log")
-	return err == nil && st.Mode().IsRegular() && r.Chmod("audit.log", 0o600) == nil
+	return err == nil && st.Mode().IsRegular() && singleLink(st) && r.Chmod("audit.log", 0o600) == nil
 }
