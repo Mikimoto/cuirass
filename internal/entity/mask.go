@@ -312,7 +312,8 @@ const MaskedToolName = "masked_tool"
 //   - local 訊息依角色用欄位白名單重建(struct 本身就是白名單;多餘欄位進不來);ErrorMessage 用 MaskText。
 //   - local toolResult:hideResult(toolName) 回 ok → 整則 content 換成那一行。hideResult 拿到的是原名。
 //   - text、thinking → MaskText;toolCall.Args → maskValue(鍵名也遮)。thinking 也遮:換模型時會被當一般文字送出。
-//   - 工具名稱(toolCall 與 toolResult 一樣處理,Gemini 靠名稱配對):在 tools 裡、MaskText 不改它才留,否則換成 MaskedToolName。
+//   - 工具名稱(toolCall 與 toolResult 一樣處理,Gemini 靠名稱配對):在 tools 裡、MaskText 不改它才留,否則換成 MaskedToolName;
+//     也出現在 remote 訊息的名稱不換。
 //   - tool call ID:含遮蔽集合的數字、或配對的工具名被換掉(Gemini 的 ID 由名稱組成)時,換成 masked_call_N。
 //     同一個 ID 在整個請求裡換成同一個代號,代號不撞請求裡現有的 ID;也出現在 remote 訊息的 ID 不換
 //     (remote 那則照樣原樣送出,換了反而配不起來)。
@@ -320,8 +321,23 @@ const MaskedToolName = "masked_tool"
 //
 // hideResult 可為 nil。它若 panic 會往上傳,由呼叫端(送出管線)當成遮蔽失敗處理。units 轉給 MaskText。
 func MaskMessages(messages []Message, set *MaskSet, tools []string, hideResult func(tool string) (string, bool), units ...NumberUnit) []Message {
+	// 也出現在 remote 訊息的名稱不換:remote 那則原樣送出,換了 call 與 result 的名稱就對不上(Gemini 靠名稱配對)。
+	remoteName := map[string]bool{}
+	for _, m := range messages {
+		if PrivacyOf(m) != Remote {
+			continue
+		}
+		if m.Role == RoleToolResult {
+			remoteName[m.ToolName] = true
+		}
+		for _, p := range m.Content {
+			if p.Type == PartToolCall {
+				remoteName[p.Name] = true
+			}
+		}
+	}
 	name := func(n string) string {
-		if slices.Contains(tools, n) && MaskText(n, set, units...) == n {
+		if remoteName[n] || slices.Contains(tools, n) && MaskText(n, set, units...) == n {
 			return n
 		}
 		return MaskedToolName

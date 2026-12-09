@@ -235,6 +235,17 @@ func TestMaskToolCallMeta(t *testing.T) {
 		out := MaskMessages([]Message{call(Local, tc("c1", "secret", nil))}, NewMaskSet(), nil, nil)
 		eq(t, out[0].Content[0].Name, MaskedToolName)
 	})
+	t.Run("名稱也出現在 remote 訊息時不換(Rewrite 只降級一則時,Gemini 靠名稱配對)", func(t *testing.T) {
+		for _, c := range []struct {
+			name  string
+			tools []string
+			set   *MaskSet
+		}{{"lookup", []string{"other"}, NewMaskSet()}, {"get_2024", tools, set}} {
+			out := MaskMessages([]Message{call(Local, tc(c.name+"-1", c.name, nil)), res(Remote, c.name+"-1", c.name)}, c.set, c.tools, nil)
+			eq(t, []string{out[0].Content[0].Name, out[0].Content[0].ID}, []string{c.name, c.name + "-1"})
+			eq(t, out[1].ToolName, c.name)
+		}
+	})
 	t.Run("ID 也出現在 remote 訊息時不換(remote 那邊照樣原樣送出,換了反而配不起來)", func(t *testing.T) {
 		out := MaskMessages([]Message{call(Remote, tc("call_12345", "q", nil)), res(Local, "call_12345", "q")}, set, tools, nil)
 		eq(t, out[0].Content[0].ID, "call_12345")

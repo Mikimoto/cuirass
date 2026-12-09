@@ -358,3 +358,30 @@ func TestPrepareRequestMasksToolCallMeta(t *testing.T) {
 		t.Fatalf("第二組配對壞了:%s", j)
 	}
 }
+
+// Rewrite 只把一組工具呼叫的其中一則降成 local 時,送出的 call 與 result 名稱、ID 仍要一致(Gemini 靠名稱配對)。
+func TestPrepareRequestRewriteKeepsToolPairing(t *testing.T) {
+	call := entity.Message{Role: entity.RoleAssistant, Privacy: entity.Remote, Ts: 1, Content: []entity.Part{
+		{Type: entity.PartText, Text: "calling"},
+		{Type: entity.PartToolCall, ID: "lookup-1", Name: "lookup", Args: map[string]any{}},
+	}}
+	res := entity.Message{Role: entity.RoleToolResult, Privacy: entity.Remote, Ts: 2, ToolCallID: "lookup-1", ToolName: "lookup",
+		Content: []entity.Part{{Type: entity.PartText, Text: "ok"}}}
+	rw := func(parts []entity.Part, role string) ([]entity.Part, error) {
+		if role == entity.RoleAssistant {
+			parts[0].Text = "calling (edited)"
+		}
+		return parts, nil
+	}
+	r := prepare(t, PrepareInput{
+		Provider: remoteStub, System: "s", MaxTokens: 10, Tools: []ToolSpec{{Name: "other"}},
+		Messages: []entity.Message{call, res}, Rewrite: rw, MaskSet: entity.NewMaskSet(), Audit: &spyAudit{},
+	})
+	if r.Messages[0].Privacy != entity.Local {
+		t.Fatalf("assistant 該被降為 local:%s", jsonOf(t, r.Messages))
+	}
+	c := r.Messages[0].Content[1]
+	if c.Name != r.Messages[1].ToolName || c.ID != r.Messages[1].ToolCallID {
+		t.Fatalf("配對壞了:%s", jsonOf(t, r.Messages))
+	}
+}

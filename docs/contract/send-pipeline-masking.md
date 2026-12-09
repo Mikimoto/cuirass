@@ -1,6 +1,6 @@
 ---
 id: send-pipeline-masking
-tests: [TestPrepareRequest, TestMask, TestPublicAPINoDataTaps, TestCollectAPICatchesBypasses, TestTurnLateWritesRaceClean, TestE2EGolden, TestPrepareRequestNoMaskingNoMask, TestMaskUnits, TestNewNumberUnits, TestCollectGetsNormalizedDetails, TestMaskGroupedNumbers, TestMaskToolCallMeta, TestPrepareRequestMasksToolCallMeta]
+tests: [TestPrepareRequest, TestMask, TestPublicAPINoDataTaps, TestCollectAPICatchesBypasses, TestTurnLateWritesRaceClean, TestE2EGolden, TestPrepareRequestNoMaskingNoMask, TestMaskUnits, TestNewNumberUnits, TestCollectGetsNormalizedDetails, TestMaskGroupedNumbers, TestMaskToolCallMeta, TestPrepareRequestMasksToolCallMeta, TestPrepareRequestRewriteKeepsToolPairing]
 behaviors: [single-send-pipeline, remote-masking]
 ---
 # 送進 provider 的請求只走一條送出管線，送 remote 前遮掉 local 輪的敏感數字
@@ -20,7 +20,7 @@ behaviors: [single-send-pipeline, remote-masking]
 - 工具結果的 `Details` 先做 JSON 正規化（轉成 `map[string]any`、`[]any`、`float64`、`string`、`bool`、`nil`），再交給 `Masking.Collect`；所有平台都一樣，沙箱裡跑與同一個 process 跑的行為一致。`Collect` 拿到的不是工具回的原始 Go 型別。
 - 遮蔽時先呼叫 `Masking.Snapshot`，回傳的數字併進遮蔽集合，再遮：
   - 遮蔽集合裡的數字，在 local 訊息的 text、thinking、toolCall 參數（字串、數字與鍵名）與 `ErrorMessage` 裡換成 `▇▇`。鍵名遮完撞名時，依原鍵名排序，後面的加上 `_2`、`_3`…，值不互蓋。
-  - local 訊息裡的工具名稱（toolCall 的 `Name` 與 toolResult 的 `ToolName`）只有在這次請求宣告的工具裡、而且不含遮蔽集合的數字時才原樣送出，否則換成 `masked_tool`。`Masking.HideResult` 拿到的是原名。
+  - local 訊息裡的工具名稱（toolCall 的 `Name` 與 toolResult 的 `ToolName`）只有在這次請求宣告的工具裡、而且不含遮蔽集合的數字時才原樣送出，否則換成 `masked_tool`。同一個名稱也出現在 remote 訊息時不換：remote 那則照樣原樣送出，換了 call 與 result 的名稱就對不上（Gemini 靠名稱配對）。`Masking.HideResult` 拿到的是原名。
   - local 訊息裡的 tool call ID（toolCall 的 `ID` 與 toolResult 的 `ToolCallID`）含遮蔽集合的數字、或配對的工具名稱被換掉時，換成 `masked_call_N`。同一個 ID 在整個請求裡換成同一個代號，代號不和請求裡現有的 ID 重複，所以 toolCall 與 toolResult 的配對不變。同一個 ID 也出現在 remote 訊息時不換：remote 那則照樣原樣送出，換了反而配不起來。
   - `privacy` 為 remote 的訊息不遮。沒有隱私標記的訊息當 local，會被遮。
   - `Masking.HideResult(tool)` 回 `ok` 時，該工具的 local 結果整則換成它回的那一行。

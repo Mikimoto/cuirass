@@ -816,7 +816,7 @@ agent, err = cuirass.New(cuirass.AgentOptions{ /* … */ Audit: audit, SessionKe
   - `AuditFailure` 不填時,`fs-write` 工具也是 halt。
 - **保證範圍**:
   - 框架送給非 loopback provider 的請求,一定先經過送出管線;公開 API 沒有能看到或改走請求的管道。
-  - 送給 remote 時遮什麼數字由 `Masking` 決定;沒設就不遮數字。local 訊息裡不是這次宣告的工具名稱一律換成 `masked_tool`,tool call ID 跟著換成 `masked_call_N`(配對不變)。`System()` 與 `Ask` 的 system 參數不經遮蔽。
+  - 送給 remote 時遮什麼數字由 `Masking` 決定;沒設就不遮數字。local 訊息裡不是這次宣告的工具名稱換成 `masked_tool`,tool call ID 跟著換成 `masked_call_N`;同一個名稱或 ID 也出現在 remote 訊息時不換,所以 toolCall 與 toolResult 的名稱、ID 仍配得起來。`System()` 與 `Ask` 的 system 參數不經遮蔽。
   - 工具對外連線由 `Policy.Hosts` 與 `Rules` 管(工具拿到的參數可能含 local 輪的內容);開發者自己的程式連網,不在保證內。
 - **連線一律由框架建**:公開 API 沒有注入 `http.Client`、`Transport` 的地方(`CreateDeps` 只有 `Audit`;`AgentOptions` 沒有 `Transport`;`StubOptions` 沒有看請求的 hook)。框架的所有對外連線(工具的 `tc.HTTP`、三家 provider)都**不讀** `HTTPS_PROXY` 等環境變數,傳輸也是全新建立,不複製 `http.DefaultTransport`:別的套件改過全域的 `DialContext`、`TLSClientConfig` 或整個換掉,都不影響框架。目前不支援 proxy。
 - **privacy: local 只給 loopback**:provider 設定明填 `Privacy: local` 但 `BaseURL` 不是 loopback(localhost、127.x、::1)時,`CreateProvider` **回錯**(錯誤訊息含 provider 名稱),並寫一筆 `privacy_override` 稽核。local provider 撥號時還會再檢查一次實際連到的 IP:不是 loopback 就拒絕(例如 `localhost` 被解析成外部位址)。`privacy` 明填了 `"local"`、`"remote"` 以外的值(打錯字、大小寫不對、`null`)一律當 remote,也寫一筆 `privacy_override` 稽核。
