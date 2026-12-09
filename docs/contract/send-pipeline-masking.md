@@ -1,6 +1,6 @@
 ---
 id: send-pipeline-masking
-tests: [TestPrepareRequest, TestMask, TestPublicAPINoDataTaps, TestCollectAPICatchesBypasses, TestTurnLateWritesRaceClean, TestE2EGolden, TestPrepareRequestNoMaskingNoMask, TestMaskUnits, TestNewNumberUnits, TestCollectGetsNormalizedDetails]
+tests: [TestPrepareRequest, TestMask, TestPublicAPINoDataTaps, TestCollectAPICatchesBypasses, TestTurnLateWritesRaceClean, TestE2EGolden, TestPrepareRequestNoMaskingNoMask, TestMaskUnits, TestNewNumberUnits, TestCollectGetsNormalizedDetails, TestMaskGroupedNumbers]
 behaviors: [single-send-pipeline, remote-masking]
 ---
 # 送進 provider 的請求只走一條送出管線，送 remote 前遮掉 local 輪的敏感數字
@@ -24,6 +24,8 @@ behaviors: [single-send-pipeline, remote-masking]
   - `Masking.HideResult(tool)` 回 `ok` 時，該工具的 local 結果整則換成它回的那一行。
   - local 訊息用欄位白名單重建，多餘欄位不外帶。無法辨識的 part 與 role 丟掉。
   - 命中不看格式：千分位、全形數字、小數取整後的值都會遮。個位整數只在集合裡剛好有它時才遮。
+  - 接在 `.` 或「數字,」後面的數字（`v.1234`、`5,1234`）照樣比對。
+  - 用 `.`、`,`、`'`、`’`、`_`、空白（含 U+00A0、U+2009、U+202F）接起來的一整串數字（`1.234.567,89`、`1 234 567`、`1'234'567`、`1_234_567`），先整串比對：去掉分隔符號後的整數，或把最後一個 `.`、`,` 當小數點的值，任一個命中集合，整串換成一個 `▇▇`。整串沒命中時，各段數字照一般規則比對。寧可多遮：例如集合有 `35` 時，`3.5` 也會被遮。
   - 帶倍數的寫法也遮：數字後面直接接，或隔同一行的空白接 `K`、`M`、`B`（大小寫都算，後面不能再接英文字母）、`AgentOptions.NumberUnits` 註冊的單位（整段英文字母等於 `Name`）、`萬`、`億`、`千元`，以及 `十`、`百`、`千` 接 `萬` 或 `億`（例如「5千萬」）。註冊了同名的 `K`、`M`、`B` 時，自訂倍數與內建倍數都試，註冊不會讓原本會遮的數字不遮。換算後的值命中集合，或集合裡的數字除以倍數後照數字本體的位數比對得上（同 `output-number-verify` 的單位尺度比對），數字本體就換成 `▇▇`。
   - NumberVerifier 對得上集合的數字（用同一份單位，含內建單位另試除以 1000、`%` 另試比率），遮蔽一定遮。
 - 遮蔽任何一步失敗（`Snapshot` 回 error 或 panic、`HideResult` panic、遮蔽本身 panic），fail-closed：丟掉所有 local 訊息，只送 remote 訊息，並寫一筆 `Kind == "mask_fallback"` 的稽核。稽核寫不進去（含 panic）也照樣不送未遮的內容。

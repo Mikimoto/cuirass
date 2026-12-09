@@ -75,38 +75,30 @@ func hit(n float64, known []float64, isInt bool) bool {
 
 // ExtractNumbers 刻意略過的(output guard 要少誤報,這裡要多遮):黏英文字(TWD600、600USD、1000shares)、
 // K/M/B 後綴(450K、1.05M)、日期/序號裡的數字、個位整數。另跑一輪。
-// 原式:/(?<![\d.])(?<!\d,)(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?!\d)(?:([KkMmBb])(?![A-Za-z]))?/g
+// 不照原式的 lookbehind (?<![\d.])(?<!\d,):接在「.」或「數字,」後面的數字(v.1234、5,1234)也要比對,寧可多遮。
+// 掃描點一定落在非數字字元上(la 組吃掉的是非數字),本體開頭前面不會是數字,所以不需要 lookbehind。
 // 後綴是可選的、而且後綴字母不是數字,不影響本體怎麼停,所以在 Go 裡手動接。
-var looseRule = newLookRule(`(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?P<la>[^\d]|\z)`, func(s string, i int) bool {
-	r, w, ok := prevRune(s, i)
-	if !ok {
+var looseRule = newLookRule(`(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?P<la>[^\d]|\z)`, nil, nil)
+
+// groupRule:用分隔符號接起來的一整串數字(1.234.567,89、1 234 567、1'234'567、1_234_567)。
+var groupRule = regexp.MustCompile(`\d+(?:[.,'’_ \x{a0}\x{2009}\x{202f}]\d+)+`)
+
+// groupHit:整串去掉分隔符號後的整數,以及把最後一個 . 或 , 當小數點的值,任一個命中就算。
+// ponytail: 只試整串,不試子區間(子區間是二次方);各段數字由後面幾輪各自比對。
+func groupHit(run string, known []float64) bool {
+	digits := func(s string) string {
+		return strings.Map(func(r rune) rune {
+			if isDigit(r) {
+				return r
+			}
+			return -1
+		}, s)
+	}
+	if hit(JSNumber(digits(run)), known, true) {
 		return true
 	}
-	if isDigit(r) || r == '.' {
-		return false
-	}
-	if r == ',' {
-		return notDigitBefore(s, i-w)
-	}
-	return true
-}, isDigit)
-
-func init() { looseRule.skipAt = skipDigitCommaRun }
-
-// skipDigitCommaRun:looseRule 的 lookbehind 在 start 不成立時,整段「數字,或前一字元是數字的逗號」都跳過。
-// 這段裡每個位置的前一字元都是數字、或是「前面是數字」的逗號,lookbehind 一定不成立,跳過不會漏遮。
-// 只跳數字的話,12345,234,234,… 每個 ,234 都會讓 RE2 從那裡把整串逗號數字再掃一次 → 二次方。
-// 「,,」的第二個逗號前面不是數字,停在那裡:它後面的數字 lookbehind 成立,要照常比對。
-func skipDigitCommaRun(s string, i int) int {
-	for i < len(s) {
-		c := s[i]
-		if isDigit(rune(c)) || c == ',' && i > 0 && isDigit(rune(s[i-1])) {
-			i++
-			continue
-		}
-		break
-	}
-	return i
+	i := strings.LastIndexAny(run, ".,")
+	return i >= 0 && hit(JSNumber(digits(run[:i])+"."+digits(run[i+1:])), known, false)
 }
 
 var suffixMult = map[byte]float64{'k': 1e3, 'K': 1e3, 'm': 1e6, 'M': 1e6, 'b': 1e9, 'B': 1e9}
@@ -180,15 +172,26 @@ func MaskText(text string, set *MaskSet, units ...NumberUnit) string {
 	for _, u := range units {
 		custom[u.Name] = u.Mult
 	}
+	// 分組數字先整串比對:先跑的話,後面幾輪只遮到其中一段,其他段會留下來。
 	var spans []span
+	h := Half(text)
+	idx := runeIndexer{s: h}
+	for _, m := range groupRule.FindAllStringIndex(h, -1) {
+		if groupHit(h[m[0]:m[1]], known) {
+			at := idx.index(m[0])
+			spans = append(spans, span{at, idx.index(m[1]) - at})
+		}
+	}
+	text = string(spliceAll([]rune(text), spans))
+	spans = spans[:0]
 	for _, t := range ExtractNumbers(text, units...) {
 		if tokenMatches(t, known, units) {
 			spans = append(spans, span{t.Index, utf8.RuneCountInString(t.Raw)})
 		}
 	}
 	out := spliceAll([]rune(text), spans)
-	h := Half(string(out))
-	idx := runeIndexer{s: h}
+	h = Half(string(out))
+	idx = runeIndexer{s: h}
 	spans = spans[:0]
 	looseRule.each(h, func(m []int) {
 		digits := h[m[2]:m[3]]

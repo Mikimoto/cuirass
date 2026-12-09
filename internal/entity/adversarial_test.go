@@ -51,6 +51,9 @@ func TestAdversarialLinearTime(t *testing.T) {
 		{"mask: 換行+ 1. 重複", func(n int) string { return rep("\n 1.", n) }, mask},
 		{"mask: 1000 加換行重複(大量 token)", func(n int) string { return rep("1000\n", n) }, mask},
 		{"mask: 全形數字×n", func(n int) string { return rep("１", n) }, mask},
+		{"mask: 1 重複(空白分組整串)", func(n int) string { return rep("1 ", n) }, mask},
+		{"mask: 1.2, 重複(分組整串與小數點)", func(n int) string { return rep("1.2,", n) }, mask},
+		{"mask: 1'_ 重複", func(n int) string { return rep("1'2_", n) }, mask},
 		{"mask: 1×n+K", func(n int) string { return rep("1", n) + "K" }, mask},
 	}
 	for _, s := range shapes {

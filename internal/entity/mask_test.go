@@ -181,6 +181,40 @@ func TestMask(t *testing.T) {
 	})
 }
 
+// 接在 . 或「數字,」後面的數字、歐式／空白／撇號／底線分組的數字也要遮;一般文字不受影響。
+func TestMaskGroupedNumbers(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		set  []float64
+		want string
+	}{
+		{"版本 v.1234 號", []float64{1234}, "版本 v." + MASK + " 號"},
+		{"5,1234 股", []float64{1234}, "5," + MASK + " 股"},
+		{"12345,234 元", []float64{234}, "12345," + MASK + " 元"},
+		{"v.1234USD", []float64{1234}, "v." + MASK + "USD"},
+		{"5,1234USD", []float64{1234}, "5," + MASK + "USD"},
+		{"12345,234USD", []float64{234}, "12345," + MASK + "USD"},
+		{"金額 1.234.567,89 歐元", []float64{1234567.89}, "金額 " + MASK + " 歐元"},
+		{"金額 1.234.567 歐元", []float64{1234567}, "金額 " + MASK + " 歐元"},
+		{"金額 1,5 歐元", []float64{1.5}, "金額 " + MASK + " 歐元"},
+		{"金額 1,234 5 歐元", []float64{1.2345}, "金額 " + MASK + " 歐元"},
+		{"持有 1 234 567 股", []float64{1234567}, "持有 " + MASK + " 股"},
+		{"持有 1\u00a0234\u202f567 股", []float64{1234567}, "持有 " + MASK + " 股"},
+		{"CHF 1'234'567.50", []float64{1234567.5}, "CHF " + MASK},
+		{"CHF 1’234’567", []float64{1234567}, "CHF " + MASK},
+		{"n = 1_234_567", []float64{1234567}, "n = " + MASK},
+		{"持有 １ ２３４ ５６７ 股", []float64{1234567}, "持有 " + MASK + " 股"},
+		// 整串命中優先:不先被拆成幾段遮,留下其他段
+		{"持有 1 234 567 股", []float64{1234567, 234}, "持有 " + MASK + " 股"},
+		// 一般文字照舊
+		{"第 3 章 1.2 節,共 45 頁,2026-08-23", []float64{999}, "第 3 章 1.2 節,共 45 頁,2026-08-23"},
+	} {
+		if got := MaskText(c.in, NewMaskSet(c.set...)); got != c.want {
+			t.Errorf("%q\n got: %q\nwant: %q", c.in, got, c.want)
+		}
+	}
+}
+
 // Go 才有的:Args 裡放了 JSON 以外的型別(struct、func)也不能漏遮。
 func TestMaskValueUnknownTypes(t *testing.T) {
 	m := msg(RoleAssistant, Local, []Part{{Type: PartToolCall, ID: "c", Name: "q", Args: map[string]any{
