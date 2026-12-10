@@ -184,3 +184,28 @@ func TestParseSSETotalLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Copilot PR #24:跨過上限的那次讀取裡有完整的結束事件([DONE])時,不能先交出事件再報錯:
+// provider 遇到 [DONE] 就離開迴圈,收不到大小錯誤,會當成正常結束。
+func TestParseSSEOverLimitChunkNotDelivered(t *testing.T) {
+	line := ": " + strings.Repeat("x", 1<<20-3) + "\n"
+	rest := MaxSSEBytes - 5 - (MaxSSEBytes-5)/(1<<20)*(1<<20)
+	filler := strings.Repeat(line, (MaxSSEBytes-5)/(1<<20)) + ": " + strings.Repeat("x", rest-3) + "\n"
+	if len(filler) != MaxSSEBytes-5 {
+		t.Fatal(len(filler))
+	}
+	src := io.MultiReader(strings.NewReader(filler), strings.NewReader("data: x\n\ndata: [DONE]\n\n"))
+	var gotErr error
+	for ev, err := range ParseSSE(src) {
+		if err != nil {
+			gotErr = err
+			break
+		}
+		if ev.Data != "" {
+			t.Fatalf("超過上限的那次讀取交出了事件 %q", ev.Data)
+		}
+	}
+	if !errors.Is(gotErr, ErrSSETooLarge) {
+		t.Fatal(gotErr)
+	}
+}

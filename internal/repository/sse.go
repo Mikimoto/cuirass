@@ -60,7 +60,7 @@ func splitLines(data []byte, atEOF bool) (int, []byte, error) {
 	return 0, nil, nil // 落單的 \r 在尾端:等更多資料
 }
 
-// capReader 讀超過 max bytes 時回 ErrSSETooLarge。不用 io.LimitReader:那會默默回 EOF,看起來像串流正常結束。
+// capReader 讀超過 max bytes 時回 ErrSSETooLarge,跨過上限的那次讀取一個 byte 都不交出。不用 io.LimitReader:那會默默回 EOF,看起來像串流正常結束。
 type capReader struct {
 	r    io.Reader
 	read int64
@@ -70,7 +70,7 @@ type capReader struct {
 func (c *capReader) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
 	if c.read += int64(n); c.read > c.max {
-		return n, ErrSSETooLarge
+		return 0, ErrSSETooLarge // 這次讀到的不交出去:裡面的結束事件會讓呼叫端先離開迴圈、收不到大小錯誤
 	}
 	return n, err
 }

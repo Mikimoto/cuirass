@@ -1,6 +1,6 @@
 ---
 id: provider-response-limits
-tests: [TestParseSSELineLimit, TestParseSSETotalLimit, TestProviderErrorBodyCapped, TestProviderStreamTooLarge]
+tests: [TestParseSSELineLimit, TestParseSSETotalLimit, TestParseSSEOverLimitChunkNotDelivered, TestProviderErrorBodyCapped, TestProviderStreamTooLarge]
 behaviors: [provider-response-limits]
 ---
 # provider 回應的讀取量有上限，超過就以 error 結束
@@ -9,7 +9,7 @@ behaviors: [provider-response-limits]
 
 - HTTP 錯誤回應（4xx、5xx）的本文最多讀 64 KiB，之後的內容不讀。錯誤訊息照舊先遮再截到 500 字。
 - 串流（SSE）一行最多約 8 MiB，超過時這則回覆以 `error` 結束，`ErrorMessage` 含 `SSE 單行超過`。
-- 一則串流回應最多讀 64 MiB，超過時停止讀取，這則回覆以 `error` 結束，`ErrorMessage` 含 `SSE 回應超過`。不當成正常結束。
+- 一則串流回應最多讀 64 MiB，超過時停止讀取，這則回覆以 `error` 結束，`ErrorMessage` 含 `SSE 回應超過`。不當成正常結束。跨過上限的那次讀取一個 byte 都不交出，裡面完整的事件（包括 `[DONE]` 這類結束事件）不會先送出再報錯。
 - 三家 provider（`anthropic-messages`、`openai-completions`、`google-generative-ai`）行為相同。
 
 ## 原因
