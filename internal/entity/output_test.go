@@ -329,32 +329,33 @@ func TestStripUnsafeLinksBareAfterCut(t *testing.T) {
 	}
 }
 
-// Copilot PR #21:512 bytes 的窗口量的是網址,不是後面整段訊息:短的相對路徑定義後面接長段落不能被斷開。
-// 窗口被填充字元或沒寫完的協定、entity 塞滿時仍算危險。
-func TestStripUnsafeLinksWindowIsURL(t *testing.T) {
+// Copilot PR #21:窗口切在 entity、反斜線跳脫中間時判斷不準,所以窗口被切掉又沒證明是 https 一律斷開。
+// 代價是短的相對路徑定義後面接長段落也被斷開(寧可多拿,契約已寫明)。
+func TestStripUnsafeLinksCutWindow(t *testing.T) {
 	long := "\n\n" + strings.Repeat("一般段落 ", 200)
-	for _, in := range []string{
-		"[read][r]\n\n[r]: ./guide" + long,
-		"[read][r]\n\n[r]: page?x=1&y=2" + long,
-	} {
-		if got := StripUnsafeLinks(in); got != in {
-			t.Errorf("StripUnsafeLinks(%q...)\n  = %q...", in[:30], got[:40])
-		}
-	}
-	// 填充把 javascript&#58; 推到窗口邊界上:照樣斷開
 	pad := strings.Repeat("&#32;", 100) // 500 bytes
 	for _, in := range []string{
 		"[r]: " + pad + "javascript&#58;x" + long,
 		"x](" + pad + "javascript&#58;x y)" + long,
 		"[r]: " + pad + "javasc" + strings.Repeat("r", 20) + "ipt:x",
-		// 窗口切在 hex entity 第一位之後:Go 會把 &#x3 解成控制字元,不能靠解碼後的 & 判斷(審查 PR #21 challenger)
+		// 窗口切在 hex entity 第一位之後:Go 會把 &#x3 解成控制字元(審查 PR #21 challenger)
 		"[r]: <" + strings.Repeat("\t", 498) + "javascript&#x3a;alert(1)>\n\n[x][r]",
 		"[r]: <" + strings.Repeat("\x01", 498) + "javascript&#x3a;alert(1)>\n\n[x][r]",
 		"[r]: <\x01\x01\x01" + strings.Repeat("&#32;", 99) + "javascript&#x3a;alert(1)>\n\n[x][r]",
+		// 窗口切在反斜線跳脫中間:javascript\: 的 \ 是最後一個 byte(審查 PR #21 challenger)
+		"[r]: <" + strings.Repeat("\x01", 501) + "javascript\\:alert(1)>\n\n[x][r]",
+		"[r]: " + strings.Repeat("\x01", 501) + "javascript\\:alert(1)\n\n[x][r]",
+		// 短的相對路徑後面接長段落:也斷開
+		"[read][r]\n\n[r]: ./guide" + long,
 	} {
-		if got := StripUnsafeLinks(in); got == in {
-			t.Errorf("窗口邊界上的危險網址沒斷開:%q...", in[:20])
+		got := StripUnsafeLinks(in)
+		if got == in || leftoverCuts(got, false) != nil {
+			t.Errorf("窗口被切掉的定義或連結沒斷開:%q...", in[:20])
 		}
+	}
+	// 短的相對路徑後面沒有長段落:不動
+	if in := "[read][r]\n\n[r]: ./guide"; StripUnsafeLinks(in) != in {
+		t.Errorf("短的相對路徑定義被改了:%q", StripUnsafeLinks(in))
 	}
 }
 

@@ -384,18 +384,14 @@ const targetWindow = 512
 // unsafeTarget:rest 是 ]( 或 ]: 後面的文字。跳過空白與 >(引用區塊的續行)、一個 <,解碼開頭一段後:
 // 是 https:// → 安全;// 開頭(各種斜線)或有協定 → 危險;其他(相對路徑、一般文字)→ 不動。
 // 照瀏覽器解析網址的方式去掉開頭的控制字元與空白、刪掉 tab 與換行。
-// 網址超過窗口而窗口裡判斷不出來 → 危險:開頭塞滿會被去掉的填充字元(entity 空白、控制字元)時,窗口裡看不到協定。
+// rest(網址加上後面整段訊息)超過窗口又沒證明是 https → 一律危險:開頭塞滿會被去掉的填充字元(entity 空白、控制字元)時,
+// 窗口裡看不到協定;窗口切在 entity、反斜線跳脫中間也判斷不準。代價是短的相對路徑後面接長段落也會被斷開(寧可多拿)。
 func unsafeTarget(rest string) bool {
 	rest = strings.TrimLeftFunc(rest, func(r rune) bool { return r == '>' || IsJSSpace(r) })
 	rest = strings.TrimPrefix(rest, "<")
 	cut := len(rest) > targetWindow
 	if cut {
 		rest = rest[:targetWindow]
-		// 結尾可能是被切斷的 entity:Go 會把 &#x3 這種沒寫完的數字 entity 解成控制字元,解碼後看不出來,
-		// 所以解碼前就從那個 & 切掉,讓下面的協定掃描走到窗口結尾、當成判斷不出來。
-		if k := strings.LastIndexByte(rest, '&'); k >= len(rest)-entityTail && !strings.Contains(rest[k:], ";") {
-			rest = rest[:k]
-		}
 	}
 	d := strings.Map(func(r rune) rune {
 		if r == '\t' || r == '\n' || r == '\r' {
@@ -404,16 +400,14 @@ func unsafeTarget(rest string) bool {
 		return r
 	}, decodeDest(rest))
 	d = strings.TrimLeft(d, "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x0b\x0c\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f ")
-	// 窗口被切掉(後面還有字)時,只在窗口裡判斷不出來才算危險:整段都是填充、或協定還沒寫完(含上面切掉的 entity)。
-	// 窗口裡已經判斷得出來的(相對路徑、一般文字)照常不動,後面接長段落不影響。
 	switch {
 	case isHTTPS(d):
 		return false
+	case cut:
+		return true
 	case len(d) >= 2 && (d[0] == '/' || d[0] == '\\') && (d[1] == '/' || d[1] == '\\'):
 		return true
-	case d == "":
-		return cut
-	case !isASCIILetter(d[0]):
+	case d == "" || !isASCIILetter(d[0]):
 		return false
 	}
 	for i := 1; i < len(d); i++ {
@@ -424,11 +418,8 @@ func unsafeTarget(rest string) bool {
 			return false
 		}
 	}
-	return cut
+	return false
 }
-
-// entityTail:窗口結尾這麼多 bytes 內、後面沒有 ; 的 & 可能是被切斷的 entity(CommonMark 最長的數字 entity &#x00003A; 也在範圍內)。
-const entityTail = 12
 
 // breakLeftovers 在三種地方插一個空白,其他不動:
 //   - 每個 ![ → ! [:CommonMark 的圖片一定是 ! 緊接 [。
