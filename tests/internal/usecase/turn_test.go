@@ -1496,6 +1496,33 @@ func TestTurnLeakInThinkingAndError(t *testing.T) {
 }
 
 // 外洩比對涵蓋工具名稱與參數鍵名(巢狀的 map 也收):藏在這兩處一樣整則攔下,工具不執行。
+// Copilot PR #22:鍵名與工具名稱插在片段之間會打斷連續片段,只串內容與值的版本也要比對。
+// 系統指令拆成兩段(各自短於 LeakMin),分別放進兩個參數值、或夾著一個沒參數的工具呼叫的兩段文字。
+func TestTurnLeakSplitAcrossKeysAndToolName(t *testing.T) {
+	rs := []rune(turnSystem)
+	a, b := string(rs[:13]), string(rs[13:26])
+	cases := map[string][]entity.Part{
+		"兩個參數值之間夾鍵名":  {textPart("好"), {Type: entity.PartToolCall, ID: "c1", Name: "t", Args: map[string]any{"a": a, "b": b}}},
+		"兩段文字之間夾工具名稱": {textPart(a), {Type: entity.PartToolCall, ID: "c1", Name: "t", Args: map[string]any{}}, textPart(b)},
+	}
+	for name, parts := range cases {
+		t.Run(name, func(t *testing.T) {
+			var calls []map[string]any
+			tool := echoTool(&calls)
+			p := scripted([][]entity.Part{parts, {textPart("完")}}, entity.Local, nil)
+			h := newTurnH(turnOpts{provider: p, tool: &tool})
+			out := h.run(t, nil, userMsg("hi", entity.Local))
+			eqStrs(t, h.rec.ends(), []string{"blocked"})
+			if len(calls) != 0 {
+				t.Fatalf("工具不該執行:%v", calls)
+			}
+			if !slices.Contains(h.rec.kinds(), "output_block") || lastText(out.Messages) != "(已攔下:回答含系統指令內容)" {
+				t.Fatalf("%v %q", h.rec.kinds(), lastText(out.Messages))
+			}
+		})
+	}
+}
+
 func TestTurnLeakInToolNameAndKeys(t *testing.T) {
 	cases := map[string]entity.Part{
 		"工具名稱": {Type: entity.PartToolCall, ID: "c1", Name: turnSystem, Args: map[string]any{"q": "x"}},

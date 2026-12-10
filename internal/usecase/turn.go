@@ -207,44 +207,53 @@ func (t *turn) emitMessage(m entity.Message, final bool) {
 	t.deps.Emit.Emit(Event{Type: "message", Agent: t.deps.AgentID, Message: &m, Final: final})
 }
 
-// stringsOf 遞迴收鍵名與字串值(toolCall args 的外洩檢查用);map 依鍵排序(JS 照插入順序,Go 沒有)。
-func stringsOf(v any, out []string) []string {
+// stringsOf 遞迴收字串值(keys 為 true 時連鍵名一起收;toolCall args 的外洩檢查用);map 依鍵排序(JS 照插入順序,Go 沒有)。
+func stringsOf(v any, keys bool, out []string) []string {
 	switch x := v.(type) {
 	case string:
 		out = append(out, x)
 	case []any:
 		for _, e := range x {
-			out = stringsOf(e, out)
+			out = stringsOf(e, keys, out)
 		}
 	case map[string]any:
 		for _, k := range slices.Sorted(maps.Keys(x)) {
-			out = stringsOf(x[k], append(out, k))
+			if keys {
+				out = append(out, k)
+			}
+			out = stringsOf(x[k], keys, out)
 		}
 	}
 	return out
 }
 
-// leaks 外洩檢查;panic 當外洩。
+// leaks 外洩檢查;panic 當外洩。比對兩個版本,任一個外洩就算:只串文字與參數值的版本(鍵名、工具名稱插在中間
+// 會打斷跨段的連續片段),以及連鍵名與工具名稱一起串的版本(外洩可能就在名稱裡)。
 func (t *turn) leaks(m entity.Message) bool {
 	leak := false
 	err := try(func() error {
-		var parts []string
+		var vals, full []string
 		for _, p := range m.Content {
 			if p.Type == entity.PartToolCall {
-				parts = stringsOf(p.Args, append(parts, p.Name))
+				vals = stringsOf(p.Args, false, vals)
+				full = stringsOf(p.Args, true, append(full, p.Name))
 			} else {
-				parts = append(parts, p.Text)
+				vals = append(vals, p.Text)
+				full = append(full, p.Text)
 			}
 		}
 		if m.ErrorMessage != "" {
-			parts = append(parts, m.ErrorMessage)
+			vals = append(vals, m.ErrorMessage)
+			full = append(full, m.ErrorMessage)
 		}
-		text := strings.Join(parts, "\n")
+		texts := []string{strings.Join(vals, "\n"), strings.Join(full, "\n")}
 		allow := append(slices.Clone(t.deps.LeakAllow), entity.SecurityPreamble)
 		for _, src := range t.deps.LeakSources() {
-			if entity.LeaksPrompt(text, src, allow) {
-				leak = true
-				return nil
+			for _, text := range texts {
+				if entity.LeaksPrompt(text, src, allow) {
+					leak = true
+					return nil
+				}
 			}
 		}
 		return nil
