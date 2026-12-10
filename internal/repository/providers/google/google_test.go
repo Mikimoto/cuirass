@@ -267,6 +267,14 @@ func TestGoogleProvider(t *testing.T) {
 		eq(t, msg.StopReason, "error")
 	})
 
+	// Copilot PR #24:"error":null 當成沒有錯誤(很多 API 在正常事件送 null),工具呼叫照常完成。
+	t.Run("error 是 null → 照常完成", func(t *testing.T) {
+		body := `data: {"error":null,"candidates":[{"content":{"parts":[{"functionCall":{"name":"a","args":{}}}]},"finishReason":"STOP"}]}` + "\n\n"
+		client, _ := capture(t, func() *http.Response { return response(200, body, nil) })
+		_, msg := run(ctx, req(), client)
+		eq(t, msg.StopReason, "toolUse")
+	})
+
 	// 審查 Important #1 的對照:google 沒有「型別不符就略過」的路徑,解不進 struct 一律 error
 	t.Run("合法 JSON 型別不符 → error,不略過", func(t *testing.T) {
 		ok := `data: {"candidates":[{"content":{"parts":[{"text":"x"}]},"finishReason":"STOP"}]}` + "\n\n"
