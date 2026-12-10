@@ -31,17 +31,8 @@ type ProviderConfig struct {
 // minSecretLen:短於這個長度的 API key、header 值不當秘密換掉:那不是可信的秘密(例如 "ollama"、"1"),換掉只會把錯誤訊息弄壞(審查 m8)。
 const minSecretLen = 8
 
-// RedactKey 先把設定的 API key 本身換掉(它不一定符合任何遮蔽規則,例如自架服務的 key),再照規則遮。
-// 要在截斷前呼叫。key 短於 minSecretLen 不換。
-func RedactKey(s, key string) string {
-	if len(key) >= minSecretLen {
-		s = strings.ReplaceAll(s, key, "[REDACTED:api-key]")
-	}
-	return entity.Redact(s)
-}
-
 // secretForms 回 v 要比對的所有形式:原值、去頭尾空白(送出時頭尾空白會被拿掉,伺服器回顯的是去掉後的值)、
-// "<scheme> <token>" 的 token,各自再加上伺服器常回顯的編碼形式(Go %q、JSON 的 \/、url.QueryEscape、url.PathEscape)。
+// "<scheme> <token>" 的 token,各自再加上伺服器常回顯的編碼形式(Go %q、encoding/json 預設跳脫、JSON 的 \/、url.QueryEscape、url.PathEscape)。
 // 去頭尾空白後短於 minSecretLen 回 nil;token 也要至少 minSecretLen。
 func secretForms(v string) []string {
 	t := strings.TrimSpace(v)
@@ -56,14 +47,20 @@ func secretForms(v string) []string {
 	}
 	var out []string
 	for _, b := range bases {
-		out = append(out, b, entity.GoQuoted(b), strings.ReplaceAll(b, "/", `\/`), url.QueryEscape(b), url.PathEscape(b))
+		out = append(out, b, entity.GoQuoted(b), jsonEscaped(b), strings.ReplaceAll(b, "/", `\/`), url.QueryEscape(b), url.PathEscape(b))
 	}
 	return out
 }
 
+// jsonEscaped 是 encoding/json 預設的字串跳脫(& < > 換成 \u0026 等)去掉外層引號:Go 寫的伺服器常這樣回顯。
+func jsonEscaped(v string) string {
+	b, _ := json.Marshal(v) // 字串一定編得出來
+	return string(b[1 : len(b)-1])
+}
+
 // ReadErrorBody 讀 HTTP 錯誤本文(不做成 ProviderConfig 的方法:ProviderConfig 是公開型別,公開 API 不能多出收 Reader 的方法),最多 MaxErrorBody bytes;讀到一半出錯回空字串(斷線切出的半截 key 會短於規則門檻遮不到)。
 // 超過上限被切掉時,切點上可能是半截秘密:前面的內容遮完可能縮到 500 字內(整段私鑰換成一個標記、重複的秘密合併),
-// 半截就落在留下的範圍裡。所以去掉結尾那串不含空白的字,再去掉跟任何秘密形式開頭相同的結尾(秘密本身含空白時)。
+// 半截就落在留下的範圍裡。所以去掉結尾那串不含空白的字,再反覆去掉跟任何秘密形式開頭相同的結尾(秘密本身含空白時),直到結尾不再變。
 // 呼叫端之後照舊 RedactError 再截斷。
 func ReadErrorBody(c ProviderConfig, r io.Reader) string {
 	b, err := io.ReadAll(io.LimitReader(r, MaxErrorBody))
@@ -79,31 +76,33 @@ func ReadErrorBody(c ProviderConfig, r io.Reader) string {
 		forms = append(forms, secretForms(v)...)
 	}
 	forms = append(forms, secretForms(c.APIKey)...)
-	for _, f := range forms {
-		for k := len(f) - 1; k > 0; k-- {
-			if strings.HasSuffix(s, f[:k]) {
-				s = s[:len(s)-k]
-				break
+	// 重複到結尾不再變:去掉一個形式的開頭之後,前面完整秘密的後半可能變成新的結尾(s 只會變短,一定會停)。
+	for changed := true; changed; {
+		changed = false
+		for _, f := range forms {
+			for k := len(f) - 1; k > 0; k-- {
+				if strings.HasSuffix(s, f[:k]) {
+					s, changed = s[:len(s)-k], true
+					break
+				}
 			}
 		}
 	}
 	return s
 }
 
-// RedactError 遮 provider 錯誤訊息:先把每個 Headers 值(可能是 proxy 的憑證,伺服器會在錯誤本文回顯)與 APIKey
-// 的 secretForms 換成 [REDACTED],再照 RedactKey 換 API key 原值([REDACTED:api-key])與套規則。
+// RedactError 遮 provider 錯誤訊息:每個 Headers 值(可能是 proxy 的憑證,伺服器會在錯誤本文回顯)與 APIKey 的
+// secretForms 都當成秘密,經 entity.RedactWith 在原文上取命中範圍的聯集一次換成 [REDACTED],內建規則也在原文上跑:
+// 先換掉一個秘密的話,包含它的另一個秘密(header 是 APIKey 的一段)與規則(header 值是 JSON 鍵名 password)會比對不到。
 // 要在截斷前呼叫,否則半截秘密短於門檻遮不到。去頭尾空白後短於 minSecretLen 的值不換(審查 M-i)。
 func (c ProviderConfig) RedactError(s string) string {
 	var vals []string
 	for _, v := range c.Headers {
 		vals = append(vals, secretForms(v)...)
 	}
-	for _, f := range secretForms(c.APIKey) {
-		if f != c.APIKey { // 原值留給 RedactKey,保留 [REDACTED:api-key] 標記
-			vals = append(vals, f)
-		}
-	}
-	return RedactKey(entity.SecretReplacer(vals).Replace(s), c.APIKey)
+	vals = append(vals, secretForms(c.APIKey)...)
+	out, _ := entity.RedactWith(s, entity.SecretReplacer(vals))
+	return out
 }
 
 // UnmarshalJSON:privacy 以外的欄位照 encoding/json 預設解碼(欄位名不分大小寫,camelCase 鍵照樣對得上)。

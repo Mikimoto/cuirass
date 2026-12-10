@@ -1,6 +1,6 @@
 ---
 id: provider-error-redact
-tests: [TestProviderErrorRedactsHeaders, TestProviderErrorRedactsEncodedSecrets, TestAnthropicStreamErrorTruncated, TestProviderErrorBodyRedactsConfiguredKey, TestProviderErrorBodyRedactBeforeTruncate, TestProviderErrorTruncatedSecret]
+tests: [TestProviderErrorRedactsHeaders, TestProviderErrorRedactsEncodedSecrets, TestAnthropicStreamErrorTruncated, TestProviderErrorBodyRedactsConfiguredKey, TestProviderErrorBodyRedactBeforeTruncate, TestProviderErrorTruncatedSecret, TestProviderErrorRedactsJSONEscapedSecret, TestProviderErrorRedactsOverlappingSecrets, TestProviderErrorTruncatedSecretRepeat]
 behaviors: [provider-error-redact]
 ---
 # provider 的錯誤訊息先遮掉設定裡的秘密與內建規則命中的機密，再截斷
@@ -8,13 +8,12 @@ behaviors: [provider-error-redact]
 ## 義務
 
 - 三家 provider（`anthropic-messages`、`openai-completions`、`google-generative-ai`）回傳的 `ErrorMessage`，不論來自 HTTP 錯誤本文、串流裡的錯誤事件或連線錯誤，都先遮蔽再截斷：
-  - `APIKey` 本身換成 `[REDACTED:api-key]`。
-  - `Headers` 的每個值換成 `[REDACTED]`；值是 `<scheme> <token>`（例如 `Bearer …`）時，至少 8 bytes 的 token 也另外比對。
-  - `APIKey` 與每個 header 值（含 token）去掉頭尾空白後的形式也比對（送出時頭尾空白會被拿掉，伺服器回顯的是去掉後的值）；這些字串經 Go `%q` 跳脫、JSON 把 `/` 跳脫成 `\/`、`url.QueryEscape`、`url.PathEscape` 後的形式也比對，換成 `[REDACTED]`。
-  - 再套內建遮蔽規則。
+  - `APIKey` 與 `Headers` 的每個值換成 `[REDACTED]`；值是 `<scheme> <token>`（例如 `Bearer …`）時，至少 8 bytes 的 token 也另外比對。
+  - `APIKey` 與每個 header 值（含 token）去掉頭尾空白後的形式也比對（送出時頭尾空白會被拿掉，伺服器回顯的是去掉後的值）；這些字串經 Go `%q` 跳脫、`encoding/json` 預設跳脫（`&`、`<`、`>` 換成 `\u0026` 等）、JSON 把 `/` 跳脫成 `\/`、`url.QueryEscape`、`url.PathEscape` 後的形式也比對，換成 `[REDACTED]`。
+  - 這些秘密的命中範圍與內建遮蔽規則都在原文上比對，命中範圍取聯集後一次換掉：先換掉一個秘密的話，包含它的另一個秘密（header 值是 `APIKey` 的一段）或規則（header 值剛好是 JSON 鍵名 `password`）會比對不到，留下前後片段或值。
 - `APIKey` 或 header 值（去掉頭尾空白後）短於 8 字時不換：那不是可信的秘密（例如 `ollama`、`1`），換掉只會把錯誤訊息弄壞。
 - 截斷照 UTF-16 code unit 算到 500；秘密跨過截斷點時不留半截。Anthropic 串流裡的 `error` 事件訊息也一樣截到 500 字。
-- HTTP 錯誤本文最多讀 64 KiB；讀滿上限時（可能被切掉），先去掉結尾那串不含空白的字，再去掉跟任何 `APIKey`、header 值形式開頭相同的結尾，才遮蔽。前面的內容遮完可能縮到 500 字內（整段私鑰換成一個標記、重複的秘密合併），切點上的半截秘密會落在留下的範圍裡。這只涵蓋設定裡的秘密；內建規則命中的機密在切點被切開時不保證遮到（例如引號包住、值裡有空白的 `PASSWORD="…"` 少了收尾引號就對不到規則；沒被切的本文少了收尾引號同樣遮不到）。讀滿上限、整段沒有空白的本文會被去成空字串，錯誤訊息只留狀態碼。
+- HTTP 錯誤本文最多讀 64 KiB；讀滿上限時（可能被切掉），先去掉結尾那串不含空白的字，再反覆去掉跟任何 `APIKey`、header 值形式開頭相同的結尾，直到結尾不再變（去掉一個的開頭之後，前面完整秘密的後半可能變成新的結尾），才遮蔽。前面的內容遮完可能縮到 500 字內（整段私鑰換成一個標記、重複的秘密合併），切點上的半截秘密會落在留下的範圍裡。這只涵蓋設定裡的秘密；內建規則命中的機密在切點被切開時不保證遮到（例如引號包住、值裡有空白的 `PASSWORD="…"` 少了收尾引號就對不到規則；沒被切的本文少了收尾引號同樣遮不到）。讀滿上限、整段沒有空白的本文會被去成空字串，錯誤訊息只留狀態碼。
 - 串流裡不認得的 `stop_reason`、`finish_reason` 寫進錯誤訊息時也先遮再截。
 
 ## 原因

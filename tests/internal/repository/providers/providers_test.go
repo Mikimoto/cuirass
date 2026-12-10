@@ -5,6 +5,7 @@ package providers_test
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -350,6 +351,70 @@ func TestProviderErrorTruncatedSecret(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Copilot PR #24:encoding/json 預設把 & < > 跳脫成 \u0026 等,伺服器用 json.Marshal 回顯時也要遮到。
+func TestProviderErrorRedactsJSONEscapedSecret(t *testing.T) {
+	const hdr, key = "pxyAB&CD<1234>", "keyAB&CD<5678>"
+	b, _ := json.Marshal(map[string]string{"message": "invalid " + hdr + " / " + key})
+	for _, p := range providers() {
+		t.Run(p.name, func(t *testing.T) {
+			msg := done(t, p.mkCfg(clientFor(401, string(b)), func(c *repository.ProviderConfig) {
+				c.Headers, c.APIKey = map[string]string{"X-Proxy": hdr}, key
+			}))
+			for _, frag := range []string{"pxyAB", "keyAB"} {
+				if strings.Contains(msg.ErrorMessage, frag) {
+					t.Fatalf("錯誤訊息留下 %q:%s", frag, msg.ErrorMessage)
+				}
+			}
+		})
+	}
+}
+
+// Copilot PR #24:秘密互相重疊時(header 是 APIKey 的一段、header 值是 JSON 鍵名)不能先換掉一個,
+// 讓另一個或內建規則比對不到。
+func TestProviderErrorRedactsOverlappingSecrets(t *testing.T) {
+	for _, c := range []struct {
+		name, hdr, key, body string
+		frags                []string
+	}{
+		{"header 在 key 裡面", "proxy-secret", "prefix-proxy-secret-suffix", "bad key prefix-proxy-secret-suffix end", []string{"prefix-", "-suffix"}},
+		{"header 是 JSON 鍵名", "password", "k", `{"password":"hunter2hunter2"}`, []string{"hunter2"}},
+	} {
+		for _, p := range providers() {
+			t.Run(c.name+"/"+p.name, func(t *testing.T) {
+				msg := done(t, p.mkCfg(clientFor(401, c.body), func(cfg *repository.ProviderConfig) {
+					cfg.Headers, cfg.APIKey = map[string]string{"X-Proxy": c.hdr}, c.key
+				}))
+				for _, frag := range c.frags {
+					if strings.Contains(msg.ErrorMessage, frag) {
+						t.Fatalf("錯誤訊息留下 %q:%s", frag, msg.ErrorMessage)
+					}
+				}
+			})
+		}
+	}
+}
+
+// Copilot PR #24:切點去尾要重複到結尾不再變:先去掉 APIKey 開頭時,前面完整的 header 後半可能變成新的結尾。
+func TestProviderErrorTruncatedSecretRepeat(t *testing.T) {
+	const hdr, key = "sensitiveprefix sensitiveend", "sensitiveend fullmore"
+	head, end := "-----BEGIN PRIVATE KEY-----\n", "\n-----END PRIVATE KEY-----\nreceived "
+	tail := hdr + " fullm"
+	n := repository.MaxErrorBody - len(head) - len(end) - len(tail)
+	body := head + strings.Repeat("A", n) + end + tail + "ore and more"
+	for _, p := range providers() {
+		t.Run(p.name, func(t *testing.T) {
+			msg := done(t, p.mkCfg(clientFor(401, body), func(c *repository.ProviderConfig) {
+				c.Headers, c.APIKey = map[string]string{"X-Proxy": hdr}, key
+			}))
+			for _, frag := range []string{"sensitivep", "sensitivee"} {
+				if strings.Contains(msg.ErrorMessage, frag) {
+					t.Fatalf("錯誤訊息留下 %q:%s", frag, msg.ErrorMessage)
+				}
+			}
+		})
 	}
 }
 
