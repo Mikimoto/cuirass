@@ -347,6 +347,10 @@ func TestStripUnsafeLinksWindowIsURL(t *testing.T) {
 		"[r]: " + pad + "javascript&#58;x" + long,
 		"x](" + pad + "javascript&#58;x y)" + long,
 		"[r]: " + pad + "javasc" + strings.Repeat("r", 20) + "ipt:x",
+		// 窗口切在 hex entity 第一位之後:Go 會把 &#x3 解成控制字元,不能靠解碼後的 & 判斷(審查 PR #21 challenger)
+		"[r]: <" + strings.Repeat("\t", 498) + "javascript&#x3a;alert(1)>\n\n[x][r]",
+		"[r]: <" + strings.Repeat("\x01", 498) + "javascript&#x3a;alert(1)>\n\n[x][r]",
+		"[r]: <\x01\x01\x01" + strings.Repeat("&#32;", 99) + "javascript&#x3a;alert(1)>\n\n[x][r]",
 	} {
 		if got := StripUnsafeLinks(in); got == in {
 			t.Errorf("窗口邊界上的危險網址沒斷開:%q...", in[:20])

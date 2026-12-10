@@ -391,6 +391,11 @@ func unsafeTarget(rest string) bool {
 	cut := len(rest) > targetWindow
 	if cut {
 		rest = rest[:targetWindow]
+		// 結尾可能是被切斷的 entity:Go 會把 &#x3 這種沒寫完的數字 entity 解成控制字元,解碼後看不出來,
+		// 所以解碼前就從那個 & 切掉,讓下面的協定掃描走到窗口結尾、當成判斷不出來。
+		if k := strings.LastIndexByte(rest, '&'); k >= len(rest)-entityTail && !strings.Contains(rest[k:], ";") {
+			rest = rest[:k]
+		}
 	}
 	d := strings.Map(func(r rune) rune {
 		if r == '\t' || r == '\n' || r == '\r' {
@@ -399,10 +404,8 @@ func unsafeTarget(rest string) bool {
 		return r
 	}, decodeDest(rest))
 	d = strings.TrimLeft(d, "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x0b\x0c\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f ")
-	// 窗口被切掉(後面還有字)時,只在窗口裡判斷不出來才算危險:整段都是填充、協定還沒寫完、
-	// 或結尾是可能被切斷的 entity(&#58; 解碼後是 :)。窗口裡已經判斷得出來的(相對路徑、一般文字)照常不動,
-	// 後面接長段落不影響。
-	partialEntity := func(i int) bool { return cut && d[i] == '&' && i >= len(d)-entityTail }
+	// 窗口被切掉(後面還有字)時,只在窗口裡判斷不出來才算危險:整段都是填充、或協定還沒寫完(含上面切掉的 entity)。
+	// 窗口裡已經判斷得出來的(相對路徑、一般文字)照常不動,後面接長段落不影響。
 	switch {
 	case isHTTPS(d):
 		return false
@@ -411,20 +414,20 @@ func unsafeTarget(rest string) bool {
 	case d == "":
 		return cut
 	case !isASCIILetter(d[0]):
-		return partialEntity(0)
+		return false
 	}
 	for i := 1; i < len(d); i++ {
 		switch c := d[i]; {
 		case c == ':':
 			return true
 		case !isASCIILetter(c) && (c < '0' || c > '9') && c != '+' && c != '-' && c != '.':
-			return partialEntity(i)
+			return false
 		}
 	}
 	return cut
 }
 
-// entityTail:窗口結尾這麼多 bytes 內的 & 可能是被切斷的 entity(最長的數字 entity 如 &#x0003A; 也在範圍內)。
+// entityTail:窗口結尾這麼多 bytes 內、後面沒有 ; 的 & 可能是被切斷的 entity(CommonMark 最長的數字 entity &#x00003A; 也在範圍內)。
 const entityTail = 12
 
 // breakLeftovers 在三種地方插一個空白,其他不動:
