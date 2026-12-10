@@ -101,8 +101,8 @@ func isASCIILetterRune(r rune) bool { return r < utf8.RuneSelf && isASCIILetter(
 // 步驟:整理 markdown 圖片與行內連結(stripInline)→ HTML 圖片 → autolink → 裸連結(stripBare)→ 補洞(breakLeftovers)
 // → 再清一次裸連結 → 再補一次洞 → 其他 HTML 標籤的 < 換成 &lt;(escapeHTMLTags)。
 // 前四步負責好讀的輸出;補洞只插空白,保證結果沒有 ![、沒有指向其他協定的 ]( 與參考式定義,
-// 前面幾步漏掉的寫法、或移除標記跟後文拼出來的新語法都在這裡斷開。換 &lt; 放最後:補洞插的空白會切開 https autolink,
-// 要以最後的文字判斷;&lt; 不含方括號,不會拼出新的連結或圖片。寧可多拿,不可少拿。
+// 前面幾步漏掉的寫法、或移除標記跟後文拼出來的新語法都在這裡斷開。換 &lt; 放最後:要以補洞後的最後文字判斷
+// 哪些 < 是 <https://…>(到第一個 > 為止,可以有空白,不含 <);&lt; 不含方括號,不會拼出新的連結或圖片。寧可多拿,不可少拿。
 func StripUnsafeLinks(text string) string {
 	s := stripInline(text)
 	s = stripHTMLImages(s)

@@ -193,7 +193,8 @@ func (t *turn) write(e entity.AuditEvent) {
 // stripMessageLinks 對每個 text part 跑 StripUnsafeLinks;Content 複製一份,不改呼叫端的切片。
 // 畫面與紀錄常把 text part 直接串起來(TextOf),! 與 [x] 分在兩個 part 會拼回圖片或連結:
 // 串起來的文字再清一次會變的話,把全部文字併進第一個 text part、清理後的整段放那裡,其他 text part 拿掉
-// (工具呼叫等其他 part 照原順序留著)。一般訊息清一次就穩定,不會被併。
+// (工具呼叫等其他 part 照原順序留著,原本在工具呼叫後面的文字會移到前面)。串起來再清不變的訊息不會被併;
+// 看起來普通的訊息也可能被併(例如 ! 結尾接 [ 開頭,或連結長度上限從串起來的文字算),寧可多拿。
 func stripMessageLinks(m entity.Message) entity.Message {
 	content := make([]entity.Part, len(m.Content))
 	first := -1
