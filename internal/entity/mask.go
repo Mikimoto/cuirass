@@ -85,10 +85,18 @@ var looseRule = newLookRule(`(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?P<la>
 // groupRule:用分隔符號接起來的一整串數字(1.234.567,89、1 234 567、1'234'567、1_234_567)。
 var groupRule = regexp.MustCompile(`\d+(?:[.,'’_ \x{a0}\x{2009}\x{202f}]\d+)+`)
 
-// groupHit:整串去掉分隔符號後的整數,以及把最後一個 . 或 , 當小數點的值,任一個命中就算。
-func groupHit(run string, known []float64) bool {
+// groupHit:整串去掉分隔符號後的整數,以及把最後一個 . 或 , 當小數點的值,任一個命中就算;mults 是整串後面的單位倍數。
+func groupHit(run string, known, mults []float64) bool {
 	i := strings.LastIndexAny(run, ".,")
-	return hit(JSNumber(onlyDigits(run)), known, true) || i >= 0 && hit(JSNumber(onlyDigits(run[:i])+"."+onlyDigits(run[i+1:])), known, false)
+	return hitUnit(onlyDigits(run), true, known, mults) || i >= 0 && hitUnit(onlyDigits(run[:i])+"."+onlyDigits(run[i+1:]), false, known, mults)
+}
+
+// hitUnit:digits(只有數字與一個小數點)本身命中,或乘上 mults 任一個倍數後命中(跟寬鬆規則的單位比對一樣)。
+func hitUnit(digits string, isInt bool, known, mults []float64) bool {
+	base := JSNumber(digits)
+	return hit(base, known, isInt) || slices.ContainsFunc(mults, func(m float64) bool {
+		return Matches(base*m, known) || matchesScaled(NumToken{Raw: digits, Base: base}, m, known)
+	})
 }
 
 func onlyDigits(s string) string {
@@ -103,13 +111,14 @@ func onlyDigits(s string) string {
 // maxGroups:分組子串最多幾段(6 段 = 10^18,超過 float64 能精確表示的範圍,再長的只剩整串比對)。
 const maxGroups = 6
 
-// groupSpans 回傳 run 裡要遮的位置(相對 run 的 byte 區間,遞增、不重疊)。
+// groupSpans 回傳 run 裡要遮的位置(相對 run 的 byte 區間,遞增、不重疊)。mults 是 run 後面的單位倍數(unitAfter),
+// 只有整串與接到最後一段的子串緊接著單位,才照倍數比對。
 // 整串命中 → 整串。否則從每一段開始,試格式正確的分組子串:第一段 1–3 位、後面每段剛好 3 位、分隔符號一致,
 // 可再接一個不同於分組符號的 . 或 , 與小數段;單一段接 . 或 , 與小數段也算。每個起點取命中的最長那個,各起點的範圍取聯集。
 // 整串會把隔一個分隔符號的鄰近數字也接進來(Q3 1 234 567、1.234.567,89 1.000,00),只比整串會漏。
 // ponytail: 每個起點最多延伸 maxGroups 段,總量線性;更長的分組數字只靠整串比對。
-func groupSpans(run string, known []float64) [][2]int {
-	if groupHit(run, known) {
+func groupSpans(run string, known, mults []float64) [][2]int {
+	if groupHit(run, known, mults) {
 		return [][2]int{{0, len(run)}}
 	}
 	// groupRule 保證「一段數字、一個分隔符號」交錯
@@ -129,6 +138,12 @@ func groupSpans(run string, known []float64) [][2]int {
 		i = j + w
 	}
 	seg := func(i int) string { return run[gs[i][0]:gs[i][1]] }
+	tailMults := func(e int) []float64 { // 只有接到最後一段的子串後面緊接著單位
+		if e == len(gs)-1 {
+			return mults
+		}
+		return nil
+	}
 	var out [][2]int
 	for s := 0; s < len(gs); s++ {
 		last := -1 // 從 s 開始、命中的最長子串的最後一段
@@ -139,12 +154,12 @@ func groupSpans(run string, known []float64) [][2]int {
 					break
 				}
 				digits += seg(e)
-				if hit(JSNumber(digits), known, true) {
+				if hitUnit(digits, true, known, tailMults(e)) {
 					last = e
 				}
 			}
 			if d := e < len(seps) && (seps[e] == '.' || seps[e] == ','); d && (e == s || seps[e] != seps[s]) &&
-				hit(JSNumber(digits+"."+seg(e+1)), known, false) {
+				hitUnit(digits+"."+seg(e+1), false, known, tailMults(e+1)) {
 				last = e + 1
 			}
 		}
@@ -255,7 +270,7 @@ func MaskText(text string, set *MaskSet, units ...NumberUnit) string {
 	h := string(hr)
 	idx := runeIndexer{s: h}
 	for _, m := range groupRule.FindAllStringIndex(h, -1) {
-		for _, g := range groupSpans(h[m[0]:m[1]], known) {
+		for _, g := range groupSpans(h[m[0]:m[1]], known, unitAfter(h[m[1]:], custom)) {
 			at := idx.index(m[0] + g[0])
 			spans = append(spans, span{at, idx.index(m[0]+g[1]) - at})
 		}
