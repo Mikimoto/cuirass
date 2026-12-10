@@ -372,6 +372,24 @@ func TestProviderErrorRedactsJSONEscapedSecret(t *testing.T) {
 	}
 }
 
+// Copilot PR #24:PHP json_encode 預設同時跳脫 " 與 /(不跳脫 & < >),組合形式也要遮到。
+func TestProviderErrorRedactsCombinedEscape(t *testing.T) {
+	const hdr, key = `proxyAB"CD/EF`, `keyA&B"C/D<12>`
+	body := `{"message":"invalid proxyAB\"CD\/EF and keyA&B\"C\/D<12>"}`
+	for _, p := range providers() {
+		t.Run(p.name, func(t *testing.T) {
+			msg := done(t, p.mkCfg(clientFor(401, body), func(c *repository.ProviderConfig) {
+				c.Headers, c.APIKey = map[string]string{"X-Proxy": hdr}, key
+			}))
+			for _, frag := range []string{"proxyAB", "keyA&B"} {
+				if strings.Contains(msg.ErrorMessage, frag) {
+					t.Fatalf("錯誤訊息留下 %q:%s", frag, msg.ErrorMessage)
+				}
+			}
+		})
+	}
+}
+
 // Copilot PR #24:秘密互相重疊時(header 是 APIKey 的一段、header 值是 JSON 鍵名)不能先換掉一個,
 // 讓另一個或內建規則比對不到。
 func TestProviderErrorRedactsOverlappingSecrets(t *testing.T) {

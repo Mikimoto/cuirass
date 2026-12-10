@@ -32,7 +32,7 @@ type ProviderConfig struct {
 const minSecretLen = 8
 
 // secretForms 回 v 要比對的所有形式:原值、去頭尾空白(送出時頭尾空白會被拿掉,伺服器回顯的是去掉後的值)、
-// "<scheme> <token>" 的 token,各自再加上伺服器常回顯的編碼形式(Go %q、encoding/json 預設跳脫、JSON 的 \/、url.QueryEscape、url.PathEscape)。
+// "<scheme> <token>" 的 token,各自再加上伺服器常回顯的編碼形式(Go %q、encoding/json 預設跳脫與不跳脫 & < > 的 JSON 跳脫、JSON 的 \/(單獨或跟 JSON 跳脫一起,PHP json_encode 預設兩個都做)、url.QueryEscape、url.PathEscape)。
 // 去頭尾空白後短於 minSecretLen 回 nil;token 也要至少 minSecretLen。
 func secretForms(v string) []string {
 	t := strings.TrimSpace(v)
@@ -47,7 +47,9 @@ func secretForms(v string) []string {
 	}
 	var out []string
 	for _, b := range bases {
-		out = append(out, b, entity.GoQuoted(b), jsonEscaped(b), strings.ReplaceAll(b, "/", `\/`), url.QueryEscape(b), url.PathEscape(b))
+		je, jp := jsonEscaped(b), jsonPlain(b)
+		slash := func(v string) string { return strings.ReplaceAll(v, "/", `\/`) }
+		out = append(out, b, entity.GoQuoted(b), je, jp, slash(b), slash(je), slash(jp), url.QueryEscape(b), url.PathEscape(b))
 	}
 	return out
 }
@@ -56,6 +58,16 @@ func secretForms(v string) []string {
 func jsonEscaped(v string) string {
 	b, _ := json.Marshal(v) // 字串一定編得出來
 	return string(b[1 : len(b)-1])
+}
+
+// jsonPlain 是不跳脫 & < > 的 JSON 字串跳脫(多數語言的 JSON 編碼器,例如 PHP json_encode、JS JSON.stringify)去掉外層引號。
+func jsonPlain(v string) string {
+	var b strings.Builder
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	_ = e.Encode(v) // 字串一定編得出來
+	t := strings.TrimSuffix(b.String(), "\n")
+	return t[1 : len(t)-1]
 }
 
 // ReadErrorBody 讀 HTTP 錯誤本文(不做成 ProviderConfig 的方法:ProviderConfig 是公開型別,公開 API 不能多出收 Reader 的方法),最多 MaxErrorBody bytes;讀到一半出錯回空字串(斷線切出的半截 key 會短於規則門檻遮不到)。
