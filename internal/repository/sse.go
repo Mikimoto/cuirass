@@ -65,11 +65,13 @@ type capReader struct {
 	r    io.Reader
 	read int64
 	max  int64
+	over bool // 已超過上限:Scanner 讀到錯誤後還會把緩衝裡留著的行(例如等 \n 的 \r)吐出來,呼叫端要先檢查
 }
 
 func (c *capReader) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
 	if c.read += int64(n); c.read > c.max {
+		c.over = true
 		return 0, ErrSSETooLarge // 這次讀到的不交出去:裡面的結束事件會讓呼叫端先離開迴圈、收不到大小錯誤
 	}
 	return n, err
@@ -79,7 +81,8 @@ func (c *capReader) Read(p []byte) (int, error) {
 // 單行超過 MaxSSELine、總量超過 MaxSSEBytes 都當讀取錯誤(審查 M-h)。
 func ParseSSE(r io.Reader) iter.Seq2[SseEvent, error] {
 	return func(yield func(SseEvent, error) bool) {
-		sc := bufio.NewScanner(&capReader{r: r, max: MaxSSEBytes})
+		cr := &capReader{r: r, max: MaxSSEBytes}
+		sc := bufio.NewScanner(cr)
 		// Scanner 的上限含行尾:多留 2 bytes 給 \r\n,MaxSSELine 只算內容
 		sc.Buffer(make([]byte, 64*1024), MaxSSELine+2)
 		sc.Split(splitLines)
@@ -92,6 +95,9 @@ func ParseSSE(r io.Reader) iter.Seq2[SseEvent, error] {
 		}
 		first := true
 		for sc.Scan() {
+			if cr.over { // 超過上限後吐出的行不處理,直接報錯(結尾 [DONE]\r\r 的 \r 會在這時被當成空行)
+				break
+			}
 			line := sc.Text()
 			if first {
 				line = strings.TrimPrefix(line, "\xef\xbb\xbf") // TextDecoder 會去掉開頭的 BOM

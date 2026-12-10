@@ -209,3 +209,28 @@ func TestParseSSEOverLimitChunkNotDelivered(t *testing.T) {
 		t.Fatal(gotErr)
 	}
 }
+
+// Copilot PR #24:前 64 MiB 剛好以 data: [DONE]\r\r 結尾、下一次讀取才超過上限時,Scanner 讀到錯誤後
+// 會把留著等 \n 的 \r 當成空行吐出來,[DONE] 不能在大小錯誤之前交出去。
+func TestParseSSEOverLimitTrailingCR(t *testing.T) {
+	tail := "data: [DONE]\r\r"
+	n := MaxSSEBytes - len(tail)
+	line := ": " + strings.Repeat("x", 1<<20-3) + "\n"
+	full := n / len(line)
+	filler := strings.Repeat(line, full) + ": " + strings.Repeat("x", n-full*len(line)-3) + "\n"
+	if len(filler)+len(tail) != MaxSSEBytes {
+		t.Fatal(len(filler) + len(tail))
+	}
+	src := io.MultiReader(strings.NewReader(filler+tail), strings.NewReader("data: more\n\n"))
+	var gotErr error
+	for ev, err := range ParseSSE(src) {
+		if err != nil {
+			gotErr = err
+			break
+		}
+		t.Fatalf("超過上限前交出了事件 %q", ev.Data)
+	}
+	if !errors.Is(gotErr, ErrSSETooLarge) {
+		t.Fatal(gotErr)
+	}
+}
