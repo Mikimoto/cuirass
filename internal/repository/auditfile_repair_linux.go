@@ -1,7 +1,6 @@
 package repository
 
 import (
-	"os"
 	"strconv"
 	"syscall"
 )
@@ -13,7 +12,7 @@ const oPath = 0x200000
 // symlink 不跟),對這個 handle fstat 確認是只有一個 hardlink 的一般檔案,再經 /proc/self/fd 對同一個 inode chmod:
 // 檢查與改權限是同一個檔,中間被換成目錄外某個檔的 hardlink 或 symlink 也改不到。沒有 /proc 就不修(稽核照規則 warn)。
 func repairMode(dir string) bool {
-	r, err := os.OpenRoot(dir)
+	r, err := openDirRoot(dir) // 先以 O_DIRECTORY|O_NONBLOCK 開資料夾:被換成 FIFO 也不會卡住(這時拿著稽核鎖)
 	if err != nil {
 		return false
 	}
