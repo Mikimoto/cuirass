@@ -1,6 +1,6 @@
 ---
 id: output-unsafe-links
-tests: [TestStripUnsafeLinks, TestStripUnsafeLinksBypass, TestStripUnsafeLinksPaddedTarget, TestStripUnsafeLinksRawHTML, TestStripUnsafeLinksContainerDef, TestStripUnsafeLinksBareAfterCut, TestStripUnsafeLinksCutWindow, TestRunTurn, TestTurnIntermediateMessageStripsLinks]
+tests: [TestStripUnsafeLinks, TestStripUnsafeLinksBypass, TestStripUnsafeLinksPaddedTarget, TestStripUnsafeLinksRawHTML, TestStripUnsafeLinksContainerDef, TestStripUnsafeLinksBareAfterCut, TestStripUnsafeLinksCutWindow, TestRunTurn, TestTurnIntermediateMessageStripsLinks, TestTurnStripsLinksAcrossTextParts]
 behaviors: [output-unsafe-links]
 ---
 # 送出的每則訊息只放行 https 連結，markdown 圖片一律拿掉
@@ -26,7 +26,7 @@ behaviors: [output-unsafe-links]
   - 「網址危險」：跳過空白、`>` 與一個 `<`，解開跳脫與 entity，照瀏覽器的做法去掉開頭的控制字元、刪掉 tab 與換行之後，不是 `https://` 開頭，而且是 `//`（含反斜線的變形）開頭，或有協定（`字母[字母數字+.-]*:`）。網址開頭（跳過空白、`>`、`<` 之後）到訊息結尾超過 512 bytes 又不是 `https://` 開頭，一律算危險：開頭塞滿會被去掉的填充字元（entity 寫的空白、控制字元、tab）時，前 512 bytes 看不到協定；512 bytes 的邊界切在 entity（`&#x3a;`）或反斜線跳脫（`\:`）中間時也判斷不準。量的是網址加上後面的整段文字，不只網址本身。相對路徑與一般文字不算危險，不插空白。
 - 補洞只插空白，不會拼出新的 `![`、`](`、`]:`；插的空白緊接在 `]` 或 `!` 後面，改不了任何網址開頭的協定判斷。所以結果一定沒有 `![`，也沒有網址危險的 `](` 與定義。「解析得出來、不是 `https://`」那條是盡量：插了空白可能讓前面一組括號變得解析得出來，留下指向相對路徑的連結（相對路徑不是協定，不會執行程式或帶到別的網域）。補洞插的空白可能切開 `https://` 裸連結的尾巴，露出後面的非 https 網址（例如 `https://ok.example](http://evil.example)` 的 `(` 後面），所以補洞之後再清一次裸連結，最後再補一次洞（移除標記接 `(` 可能拼出新的 `](`）。整段再清理一次仍不保證不變。處理時間與輸入長度成線性。
 - 一般文字如 `13:30`、`asOf:10-20` 不受影響。
-- 只處理 text part。清理不會改動呼叫端傳入的訊息內容切片。
+- 只處理 text part。清理不會改動呼叫端傳入的訊息內容切片。各 part 清理後，把全部 text part 直接串起來的文字（畫面與紀錄常這樣顯示）再清一次會變的話（例如 `!` 與 `[x]` 分在兩個 part、中間夾工具呼叫，串起來拼回圖片），全部文字併進第一個 text part、放清理後的整段，其他 text part 拿掉，工具呼叫等其他 part 照原順序留著。
 - `text_delta` 串流事件在輸出檢查之前就送出，不經過清理。畫面要以最後 `Final: true` 的 `message` 事件內容取代串流文字。
 - 寧可多拿：code span、程式碼區塊裡的同樣寫法也會被改（例如 Rust 的 `vec![1, 2]` 會被當成圖片拿掉、`handlers[name](arg)` 會被當成連結拿掉），其中 HTML 標籤的 `<` 會顯示成字面的 `&lt;`（例如程式碼裡的 `List<String>`）；相對路徑的 `](` 或定義後面還有超過 512 bytes 的文字時也會被斷開（例如 `[r]: ./guide` 後面接一段長說明）；`[a](&#104;ttps://…)` 這種 entity 寫的 https 會被裸連結那一步當成 `ttps://` 拿掉。
 - 不做：不檢查 https 網址指向哪個網域；不檢查 thinking 與 toolCall 參數裡的連結；不處理 GFM 的 `www.` 自動連結、裸 email，以及 cmark-gfm 的 `xmpp:` 自動連結。
