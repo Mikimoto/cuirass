@@ -93,7 +93,7 @@
 
 ## provider 錯誤訊息（provider-error-redact）
 
-- `provider-error-redact`：provider 的 `ErrorMessage` 先遮 `APIKey`、每個 `Headers` 值（含 `<scheme> <token>` 的 token、常見編碼形式）與內建規則（在原文上取聯集），再截到 500 字；短於 8 字的值不換
+- `provider-error-redact`：provider 的 `ErrorMessage` 先遮 `APIKey`、每個 `Headers` 值（含 `<scheme> <token>` 的 token、常見編碼形式）與內建規則（在原文上取聯集），再截到 500 字；超過 64 KiB 的訊息整段換成固定文字；短於 8 字的值不換
 
 ## provider 回應上限（provider-response-limits）
 

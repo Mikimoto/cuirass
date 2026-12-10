@@ -9,9 +9,9 @@ behaviors: [provider-stream-error, provider-stream-incomplete]
 
 - OpenAI 相容 provider 的串流 chunk 帶頂層 `error`，或 `finish_reason` 是 `"error"` 時：
   - 回覆的 `StopReason` 是 `"error"`，不是 `"stop"`。
-  - `ErrorMessage` 用 `error.message`；沒有就用 `error`。訊息先遮 API key，再截到 500 字。
+  - `ErrorMessage` 用 `error.message`；沒有就用 `error`。訊息先遮 API key，再截到 500 字（訊息超過 64 KiB 時不遮，整段換成固定文字 `provider 錯誤訊息過長,已略過`，見 `provider-error-redact`）。
   - 這則回覆不帶已收到的文字與工具呼叫，工具不執行。
-- Google provider 的串流 chunk 帶頂層 `error` 物件時同樣以 `"error"` 結束，`ErrorMessage` 是 `<status>: <message>`（沒有 status 用 `error`），先遮再截到 500 字。`error` 不是物件也不是 `null` 時也以 `"error"` 結束；`"error":null` 當成沒有錯誤（很多 API 在正常事件送 `null`）。
+- Google provider 的串流 chunk 帶頂層 `error` 物件時同樣以 `"error"` 結束，`ErrorMessage` 是 `<status>: <message>`（沒有 status 用 `error`），先遮再截到 500 字（訊息超過 64 KiB 時不遮，整段換成固定文字 `provider 錯誤訊息過長,已略過`，見 `provider-error-redact`）。`error` 不是物件也不是 `null` 時也以 `"error"` 結束；`"error":null` 當成沒有錯誤（很多 API 在正常事件送 `null`）。
 - 串流不完整時以 `"error"` 結束，`ErrorMessage` 含 `串流提前結束`：
   - OpenAI 相容：沒收到非空的 `finish_reason`，也沒收到 `data: [DONE]`。只收到其中一個（有些相容服務只送一個）照常完成。這則回覆不帶已收到的文字與工具呼叫。
   - Google：沒收到 `finishReason`。
