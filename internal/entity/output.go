@@ -99,7 +99,7 @@ func isASCIILetterRune(r rune) bool { return r < utf8.RuneSelf && isASCIILetter(
 // markdown 圖片(各種 CommonMark 寫法與 HTML 的 <img>)不論協定一律換成「文字 [圖片已移除]」。
 //
 // 步驟:整理 markdown 圖片與行內連結(stripInline)→ HTML 圖片 → autolink → 裸連結(stripBare)→ 補洞(breakLeftovers)
-// → 其他 HTML 標籤的 < 換成 &lt;(escapeHTMLTags)。
+// → 再清一次裸連結 → 再補一次洞 → 其他 HTML 標籤的 < 換成 &lt;(escapeHTMLTags)。
 // 前四步負責好讀的輸出;補洞只插空白,保證結果沒有 ![、沒有指向其他協定的 ]( 與參考式定義,
 // 前面幾步漏掉的寫法、或移除標記跟後文拼出來的新語法都在這裡斷開。換 &lt; 放最後:補洞插的空白會切開 https autolink,
 // 要以最後的文字判斷;&lt; 不含方括號,不會拼出新的連結或圖片。寧可多拿,不可少拿。
@@ -108,6 +108,9 @@ func StripUnsafeLinks(text string) string {
 	s = stripHTMLImages(s)
 	s = stripAutolinks(s)
 	s = stripBare(s)
+	// 補洞插的空白可能切開 https 裸連結的尾巴,露出後面的 http://(GFM 會自動連結):再清一次裸連結。
+	// 移除標記接 ( 可能拼出新的 ](,所以最後再補一次洞。兩步都線性。
+	s = stripBare(breakLeftovers(s))
 	return escapeHTMLTags(breakLeftovers(s))
 }
 
@@ -381,7 +384,7 @@ const targetWindow = 512
 // unsafeTarget:rest 是 ]( 或 ]: 後面的文字。跳過空白與 >(引用區塊的續行)、一個 <,解碼開頭一段後:
 // 是 https:// → 安全;// 開頭(各種斜線)或有協定 → 危險;其他(相對路徑、一般文字)→ 不動。
 // 照瀏覽器解析網址的方式去掉開頭的控制字元與空白、刪掉 tab 與換行。
-// 網址超過窗口又沒證明是 https → 一律危險:開頭塞滿會被去掉的填充字元(entity 空白、控制字元)時,窗口裡看不到協定。
+// 網址超過窗口而窗口裡判斷不出來 → 危險:開頭塞滿會被去掉的填充字元(entity 空白、控制字元)時,窗口裡看不到協定。
 func unsafeTarget(rest string) bool {
 	rest = strings.TrimLeftFunc(rest, func(r rune) bool { return r == '>' || IsJSSpace(r) })
 	rest = strings.TrimPrefix(rest, "<")
@@ -396,26 +399,33 @@ func unsafeTarget(rest string) bool {
 		return r
 	}, decodeDest(rest))
 	d = strings.TrimLeft(d, "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x0b\x0c\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f ")
+	// 窗口被切掉(後面還有字)時,只在窗口裡判斷不出來才算危險:整段都是填充、協定還沒寫完、
+	// 或結尾是可能被切斷的 entity(&#58; 解碼後是 :)。窗口裡已經判斷得出來的(相對路徑、一般文字)照常不動,
+	// 後面接長段落不影響。
+	partialEntity := func(i int) bool { return cut && d[i] == '&' && i >= len(d)-entityTail }
 	switch {
 	case isHTTPS(d):
 		return false
-	case cut:
-		return true
 	case len(d) >= 2 && (d[0] == '/' || d[0] == '\\') && (d[1] == '/' || d[1] == '\\'):
 		return true
-	case d == "" || !isASCIILetter(d[0]):
-		return false
+	case d == "":
+		return cut
+	case !isASCIILetter(d[0]):
+		return partialEntity(0)
 	}
 	for i := 1; i < len(d); i++ {
 		switch c := d[i]; {
 		case c == ':':
 			return true
 		case !isASCIILetter(c) && (c < '0' || c > '9') && c != '+' && c != '-' && c != '.':
-			return false
+			return partialEntity(i)
 		}
 	}
-	return false
+	return cut
 }
+
+// entityTail:窗口結尾這麼多 bytes 內的 & 可能是被切斷的 entity(最長的數字 entity 如 &#x0003A; 也在範圍內)。
+const entityTail = 12
 
 // breakLeftovers 在三種地方插一個空白,其他不動:
 //   - 每個 ![ → ! [:CommonMark 的圖片一定是 ! 緊接 [。

@@ -311,6 +311,49 @@ func TestStripUnsafeLinksContainerDef(t *testing.T) {
 	}
 }
 
+// Copilot PR #21:補洞插的空白切開 https 裸連結的尾巴時,括號後露出的 http:// 會被 GFM 自動連結;
+// 補洞之後要再清一次裸連結。
+func TestStripUnsafeLinksBareAfterCut(t *testing.T) {
+	for _, in := range []string{
+		"https://ok.example](http://evil.example)",
+		"https://a.b](https://c.d](http://evil.example)",
+		"http://a(javascript:alert(1)",
+	} {
+		got := StripUnsafeLinks(in)
+		if strings.Contains(got, "http://") || strings.Contains(got, "javascript:") || leftoverCuts(got, false) != nil {
+			t.Errorf("StripUnsafeLinks(%q) = %q", in, got)
+		}
+	}
+	if got := StripUnsafeLinks("https://ok.example](http://evil.example)"); got != "https://ok.example] ([連結已移除])" {
+		t.Errorf("got %q", got)
+	}
+}
+
+// Copilot PR #21:512 bytes 的窗口量的是網址,不是後面整段訊息:短的相對路徑定義後面接長段落不能被斷開。
+// 窗口被填充字元或沒寫完的協定、entity 塞滿時仍算危險。
+func TestStripUnsafeLinksWindowIsURL(t *testing.T) {
+	long := "\n\n" + strings.Repeat("一般段落 ", 200)
+	for _, in := range []string{
+		"[read][r]\n\n[r]: ./guide" + long,
+		"[read][r]\n\n[r]: page?x=1&y=2" + long,
+	} {
+		if got := StripUnsafeLinks(in); got != in {
+			t.Errorf("StripUnsafeLinks(%q...)\n  = %q...", in[:30], got[:40])
+		}
+	}
+	// 填充把 javascript&#58; 推到窗口邊界上:照樣斷開
+	pad := strings.Repeat("&#32;", 100) // 500 bytes
+	for _, in := range []string{
+		"[r]: " + pad + "javascript&#58;x" + long,
+		"x](" + pad + "javascript&#58;x y)" + long,
+		"[r]: " + pad + "javasc" + strings.Repeat("r", 20) + "ipt:x",
+	} {
+		if got := StripUnsafeLinks(in); got == in {
+			t.Errorf("窗口邊界上的危險網址沒斷開:%q...", in[:20])
+		}
+	}
+}
+
 // 審查 M2:只認 <img 的黑名單擋不住其他會自動載入的 HTML(poster、srcset、data、background、style 的 url() 等)。
 // 改成把每個 HTML 標籤開頭的 <(後面接 ASCII 字母、/、!、?)換成 &lt;,畫面當文字顯示;https 的 autolink 與一般的 < 不動。
 func TestStripUnsafeLinksRawHTML(t *testing.T) {
