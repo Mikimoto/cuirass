@@ -7,7 +7,7 @@ package repository
 // 中間 audit.log 被換成目錄外某個檔的 hardlink(要有稽核目錄的寫入權)時,那個檔的權限可能被改;開檔時再檢查一次,不會寫進去。
 // macOS 的沙箱 profile 本來就擋工具 chmod,工具改不出要修的 0 權限。
 func repairMode(dir string) bool {
-	r, err := openDirRoot(dir) // 先以 O_DIRECTORY|O_NONBLOCK 開資料夾:被換成 FIFO 也不會卡住(這時拿著稽核鎖)
+	r, err := openDirRoot(dir) // 先以 O_DIRECTORY|O_NONBLOCK 開資料夾再從 fd 路徑開 root:被換成 FIFO 不會卡住(這時拿著稽核鎖);沒有 fd 路徑時退回照名稱開,兩次開啟之間被換掉仍會卡住
 	if err != nil {
 		return false
 	}
