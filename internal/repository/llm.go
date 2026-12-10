@@ -70,10 +70,16 @@ func jsonPlain(v string) string {
 	return t[1 : len(t)-1]
 }
 
+// maxTrimPasses:ReadErrorBody 去尾最多幾輪。真正的半截秘密鏈只要幾輪。
+const maxTrimPasses = 64
+
+// ErrorTooLong:錯誤訊息超過 MaxErrorBody 時 RedactError 回的固定文字。
+const ErrorTooLong = "provider 錯誤訊息過長,已略過"
+
 // ReadErrorBody 讀 HTTP 錯誤本文(不做成 ProviderConfig 的方法:ProviderConfig 是公開型別,公開 API 不能多出收 Reader 的方法),最多 MaxErrorBody bytes;讀到一半出錯回空字串(斷線切出的半截 key 會短於規則門檻遮不到)。
 // 超過上限被切掉時,切點上可能是半截秘密:前面的內容遮完可能縮到 500 字內(整段私鑰換成一個標記、重複的秘密合併),
 // 半截就落在留下的範圍裡。所以去掉結尾那串不含空白的字,再反覆去掉跟任何秘密形式開頭相同的結尾(秘密本身含空白時),直到結尾不再變。
-// 呼叫端之後照舊 RedactError 再截斷。
+// 去尾的輪數超過 maxTrimPasses 時整段捨棄、回空字串。呼叫端之後照舊 RedactError 再截斷。
 func ReadErrorBody(c ProviderConfig, r io.Reader) string {
 	b, err := io.ReadAll(io.LimitReader(r, MaxErrorBody))
 	if err != nil {
@@ -89,7 +95,12 @@ func ReadErrorBody(c ProviderConfig, r io.Reader) string {
 	}
 	forms = append(forms, secretForms(c.APIKey)...)
 	// 重複到結尾不再變:去掉一個形式的開頭之後,前面完整秘密的後半可能變成新的結尾(s 只會變短,一定會停)。
-	for changed := true; changed; {
+	// 輪數有上限:秘密是前導空白加長 token、本文全是空白時每輪只去 1、2 個 byte,會跑上萬輪;
+	// 超過上限整段捨棄(空字串不會留半截秘密,錯誤訊息只留狀態碼)。
+	for pass, changed := 0, true; changed; pass++ {
+		if pass >= maxTrimPasses {
+			return ""
+		}
 		changed = false
 		for _, f := range forms {
 			for k := len(f) - 1; k > 0; k-- {
@@ -107,7 +118,11 @@ func ReadErrorBody(c ProviderConfig, r io.Reader) string {
 // secretForms 都當成秘密,經 entity.RedactWith 在原文上取命中範圍的聯集一次換成 [REDACTED],內建規則也在原文上跑:
 // 先換掉一個秘密的話,包含它的另一個秘密(header 是 APIKey 的一段)與規則(header 值是 JSON 鍵名 password)會比對不到。
 // 要在截斷前呼叫,否則半截秘密短於門檻遮不到。去頭尾空白後短於 minSecretLen 的值不換(審查 M-i)。
+// 超過 MaxErrorBody 的訊息不遮,直接回 ErrorTooLong(SSE 錯誤訊息可接近 8 MiB,遮蔽的配置量是輸入的上百倍)。
 func (c ProviderConfig) RedactError(s string) string {
+	if len(s) > MaxErrorBody { // 遮蔽每個輸入 byte 要配置約 100 bytes;換成固定文字不留原文,不會留半截秘密(呼叫端本來就截到 500 字)
+		return ErrorTooLong
+	}
 	var vals []string
 	for _, v := range c.Headers {
 		vals = append(vals, secretForms(v)...)

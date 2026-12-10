@@ -1,6 +1,6 @@
 ---
 id: provider-error-redact
-tests: [TestProviderErrorRedactsHeaders, TestProviderErrorRedactsEncodedSecrets, TestAnthropicStreamErrorTruncated, TestProviderErrorBodyRedactsConfiguredKey, TestProviderErrorBodyRedactBeforeTruncate, TestProviderErrorTruncatedSecret, TestProviderErrorRedactsJSONEscapedSecret, TestProviderErrorRedactsOverlappingSecrets, TestProviderErrorTruncatedSecretRepeat, TestProviderErrorRedactsCombinedEscape]
+tests: [TestProviderErrorRedactsHeaders, TestProviderErrorRedactsEncodedSecrets, TestAnthropicStreamErrorTruncated, TestProviderErrorBodyRedactsConfiguredKey, TestProviderErrorBodyRedactBeforeTruncate, TestProviderErrorTruncatedSecret, TestProviderErrorRedactsJSONEscapedSecret, TestProviderErrorRedactsOverlappingSecrets, TestProviderErrorTruncatedSecretRepeat, TestProviderErrorRedactsCombinedEscape, TestReadErrorBodyTrimBounded, TestRedactErrorTooLong]
 behaviors: [provider-error-redact]
 ---
 # provider 的錯誤訊息先遮掉設定裡的秘密與內建規則命中的機密，再截斷
@@ -13,7 +13,8 @@ behaviors: [provider-error-redact]
   - 這些秘密的命中範圍與內建遮蔽規則都在原文上比對，命中範圍取聯集後一次換掉：先換掉一個秘密的話，包含它的另一個秘密（header 值是 `APIKey` 的一段）或規則（header 值剛好是 JSON 鍵名 `password`）會比對不到，留下前後片段或值。
 - `APIKey` 或 header 值（去掉頭尾空白後）短於 8 字時不換：那不是可信的秘密（例如 `ollama`、`1`），換掉只會把錯誤訊息弄壞。
 - 截斷照 UTF-16 code unit 算到 500；秘密跨過截斷點時不留半截。Anthropic 串流裡的 `error` 事件訊息也一樣截到 500 字。
-- HTTP 錯誤本文最多讀 64 KiB；讀滿上限時（可能被切掉），先去掉結尾那串不含空白的字，再反覆去掉跟任何 `APIKey`、header 值形式開頭相同的結尾，直到結尾不再變（去掉一個的開頭之後，前面完整秘密的後半可能變成新的結尾），才遮蔽。前面的內容遮完可能縮到 500 字內（整段私鑰換成一個標記、重複的秘密合併），切點上的半截秘密會落在留下的範圍裡。這只涵蓋設定裡的秘密；內建規則命中的機密在切點被切開時不保證遮到（例如引號包住、值裡有空白的 `PASSWORD="…"` 少了收尾引號就對不到規則；沒被切的本文少了收尾引號同樣遮不到）。讀滿上限、整段沒有空白的本文會被去成空字串，錯誤訊息只留狀態碼。
+- HTTP 錯誤本文最多讀 64 KiB；讀滿上限時（可能被切掉），先去掉結尾那串不含空白的字，再反覆去掉跟任何 `APIKey`、header 值形式開頭相同的結尾，直到結尾不再變（去掉一個的開頭之後，前面完整秘密的後半可能變成新的結尾），才遮蔽。前面的內容遮完可能縮到 500 字內（整段私鑰換成一個標記、重複的秘密合併），切點上的半截秘密會落在留下的範圍裡。這只涵蓋設定裡的秘密；內建規則命中的機密在切點被切開時不保證遮到（例如引號包住、值裡有空白的 `PASSWORD="…"` 少了收尾引號就對不到規則；沒被切的本文少了收尾引號同樣遮不到）。讀滿上限、整段沒有空白的本文會被去成空字串，錯誤訊息只留狀態碼。去尾最多 64 輪（真正的半截秘密鏈只要幾輪），超過時整段捨棄、錯誤訊息只留狀態碼：秘密是前導空白加長 token、本文全是空白時每輪只去 1、2 個 byte，否則會跑上萬輪。
+- 要遮的錯誤訊息超過 64 KiB 時（串流的錯誤事件可接近 8 MiB）不遮，整段換成固定文字 `provider 錯誤訊息過長,已略過`：遮蔽配置的記憶體是輸入的上百倍；換成固定文字不留原文，不會留下半截秘密。
 - 串流裡不認得的 `stop_reason`、`finish_reason` 寫進錯誤訊息時也先遮再截。
 
 ## 原因

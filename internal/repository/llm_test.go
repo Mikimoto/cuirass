@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Mikimoto/cuirass/internal/entity"
 )
@@ -282,5 +283,38 @@ func TestProviderConfigAPIKeyCaseVariant(t *testing.T) {
 	b, _ := json.Marshal(ProviderConfig{APIKey: "k"})
 	if !strings.Contains(string(b), `"apiKey":"k"`) {
 		t.Fatal("Marshal 要寫 apiKey 鍵:", string(b))
+	}
+}
+
+// Copilot PR #24 第三輪:去尾的輪數有上限。header 是前導空白加 4 KiB token、本文是 64 KiB 空白時,
+// 每輪只去 1、2 個 byte,原本要跑上萬輪;超過上限整段捨棄回空字串(不會留半截秘密)。
+func TestReadErrorBodyTrimBounded(t *testing.T) {
+	c := ProviderConfig{Headers: map[string]string{"X-Proxy": " " + strings.Repeat("t", 4096)}}
+	start := time.Now()
+	got := ReadErrorBody(c, strings.NewReader(strings.Repeat(" ", MaxErrorBody)))
+	if d := time.Since(start); got != "" || d > 200*time.Millisecond {
+		t.Fatalf("got %d bytes in %v", len(got), d)
+	}
+	// 幾輪就穩定的一般情況照舊去尾
+	c = ProviderConfig{Headers: map[string]string{"X-Proxy": "sensitiveprefix sensitiveend"}, APIKey: "sensitiveend fullmore"}
+	tail := " sensitiveprefix sensitiveend fullm"
+	body := strings.Repeat("a ", (MaxErrorBody-100)/2)
+	body += strings.Repeat("b", MaxErrorBody-len(body)-len(tail)) + tail
+	if got := ReadErrorBody(c, strings.NewReader(body+"ore")); got == "" || strings.Contains(got, "sensitive") {
+		t.Fatalf("got %q", got[max(0, len(got)-40):])
+	}
+}
+
+// Copilot PR #24 第三輪:超過 MaxErrorBody 的錯誤訊息遮蔽時每個輸入 byte 要配置約 100 bytes,
+// 換成固定文字、不留原文;剛好在上限內照常遮。
+func TestRedactErrorTooLong(t *testing.T) {
+	c := ProviderConfig{APIKey: "secret-key-12345"}
+	long := strings.Repeat("x", 8<<20) + c.APIKey
+	if got := c.RedactError(long); got != ErrorTooLong {
+		t.Fatalf("got %d bytes", len(got))
+	}
+	edge := strings.Repeat("x", MaxErrorBody-len(c.APIKey)) + c.APIKey
+	if got := c.RedactError(edge); strings.Contains(got, c.APIKey) || !strings.HasSuffix(got, "[REDACTED]") {
+		t.Fatalf("got ...%q", got[len(got)-30:])
 	}
 }
