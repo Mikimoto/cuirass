@@ -4,6 +4,7 @@ package repository
 
 import (
 	"encoding/json"
+	"io"
 	"log"
 	"math"
 	"os"
@@ -606,5 +607,41 @@ func TestAuditFileChmodRace(t *testing.T) {
 	}
 	if perm(t, dir) != 0o700 || perm(t, p) != 0o600 {
 		t.Fatal(perm(t, dir), perm(t, p))
+	}
+}
+
+// 審查 PR #23:重用的 handle 要有明確的關閉方式。sink 實作 io.Closer;Close 之後 Write 回 false 並 warn、不重開檔;重複 Close 回 nil。
+func TestAuditFileClose(t *testing.T) {
+	dir := t.TempDir()
+	var warns []string
+	a := NewFileAudit(dir, func(m string) { warns = append(warns, m) })
+	c, ok := a.(io.Closer)
+	if !ok {
+		t.Fatal("NewFileAudit 回傳的 sink 沒有實作 io.Closer")
+	}
+	if !a.Write(entity.AuditEvent{Kind: "tool", Tool: "a"}) {
+		t.Fatal("第一筆寫入失敗")
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if a.(*fileAudit).f != nil {
+		t.Fatal("Close 之後 handle 沒有釋放")
+	}
+	if a.Write(entity.AuditEvent{Kind: "tool", Tool: "b"}) {
+		t.Fatal("Close 之後 Write 不該成功")
+	}
+	if len(warns) != 1 || !strings.Contains(warns[0], "已關閉") {
+		t.Fatalf("Close 之後的寫入要 warn:%q", warns)
+	}
+	if a.(*fileAudit).f != nil || len(logLines(t, dir)) != 1 {
+		t.Fatal("Close 之後不該重新開檔或寫入", logLines(t, dir))
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal("重複 Close:", err)
+	}
+	// 沒寫過就 Close 也沒事
+	if err := NewFileAudit(t.TempDir(), func(string) {}).(io.Closer).Close(); err != nil {
+		t.Fatal(err)
 	}
 }

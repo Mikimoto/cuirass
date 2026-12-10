@@ -3,6 +3,7 @@ package repository
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -38,6 +39,7 @@ type fileAudit struct {
 	mu     sync.Mutex
 	warned bool
 	f      *os.File
+	closed bool
 }
 
 // NewFileAudit 建立寫檔的稽核。warn 為 nil 時寫到標準 log(stderr):稽核寫不進去不能沒有聲音。
@@ -69,6 +71,9 @@ func (a *fileAudit) write(e entity.AuditEvent) (msg string, ok bool) {
 			msg, ok = a.fail(fmt.Errorf("%v", r)), false
 		}
 	}()
+	if a.closed {
+		return a.fail(errors.New("sink 已關閉")), false
+	}
 	line, err := encodeRecord(e)
 	if err == nil {
 		a.f, err = appendLog(a.dir, a.f, line)
@@ -78,6 +83,20 @@ func (a *fileAudit) write(e entity.AuditEvent) (msg string, ok bool) {
 	}
 	a.warned = false
 	return "", true
+}
+
+// Close 關掉重用的 handle(實作 io.Closer,呼叫端以型別斷言取得)。之後的 Write 一律失敗並 warn,不重新開檔;
+// 重複呼叫回 nil。Agent.Dispose 不呼叫它:sink 可能被多個 agent 共用,由建立它的呼叫端負責關閉。
+func (a *fileAudit) Close() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.closed = true
+	if a.f == nil {
+		return nil
+	}
+	err := a.f.Close()
+	a.f = nil
+	return err
 }
 
 // fail 只在連續失敗的第一次回傳 warn 訊息(呼叫端持鎖)。
