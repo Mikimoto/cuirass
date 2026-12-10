@@ -1495,7 +1495,6 @@ func TestTurnLeakInThinkingAndError(t *testing.T) {
 	}
 }
 
-// 外洩比對涵蓋工具名稱與參數鍵名(巢狀的 map 也收):藏在這兩處一樣整則攔下,工具不執行。
 // Copilot PR #22:鍵名與工具名稱插在片段之間會打斷連續片段,只串內容與值的版本也要比對。
 // 系統指令拆成兩段(各自短於 LeakMin),分別放進兩個參數值、或夾著一個沒參數的工具呼叫的兩段文字。
 func TestTurnLeakSplitAcrossKeysAndToolName(t *testing.T) {
@@ -1523,6 +1522,7 @@ func TestTurnLeakSplitAcrossKeysAndToolName(t *testing.T) {
 	}
 }
 
+// 外洩比對涵蓋工具名稱與參數鍵名(巢狀的 map 也收):藏在這兩處一樣整則攔下,工具不執行。
 func TestTurnLeakInToolNameAndKeys(t *testing.T) {
 	cases := map[string]entity.Part{
 		"工具名稱": {Type: entity.PartToolCall, ID: "c1", Name: turnSystem, Args: map[string]any{"q": "x"}},
