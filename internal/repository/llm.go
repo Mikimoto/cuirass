@@ -60,7 +60,7 @@ func jsonEscaped(v string) string {
 	return string(b[1 : len(b)-1])
 }
 
-// jsonPlain 是不跳脫 & < > 的 JSON 字串跳脫(多數語言的 JSON 編碼器,例如 PHP json_encode、JS JSON.stringify)去掉外層引號。
+// jsonPlain 是不跳脫 & < > 的 JSON 字串跳脫(多數語言的 JSON 編碼器,例如 JS JSON.stringify;PHP json_encode 另外跳脫 /,由呼叫端再換)去掉外層引號。
 func jsonPlain(v string) string {
 	var b strings.Builder
 	e := json.NewEncoder(&b)

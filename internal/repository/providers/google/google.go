@@ -150,7 +150,7 @@ type chunk struct {
 		PromptTokenCount     float64 `json:"promptTokenCount"`
 		CandidatesTokenCount float64 `json:"candidatesTokenCount"`
 	} `json:"usageMetadata"`
-	// Error:HTTP 200 的串流裡也可能回報錯誤。不是物件 → 解碼失敗 → error(審查 M-f)
+	// Error:HTTP 200 的串流裡也可能回報錯誤。不是物件也不是 null → 解碼失敗 → error(審查 M-f);null 解成 nil,當成沒有錯誤。
 	Error *struct {
 		Message string `json:"message"`
 		Status  string `json:"status"`
