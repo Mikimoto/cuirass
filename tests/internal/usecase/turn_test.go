@@ -1503,6 +1503,8 @@ func TestTurnLeakSplitAcrossKeysAndToolName(t *testing.T) {
 	cases := map[string][]entity.Part{
 		"兩個參數值之間夾鍵名":  {textPart("好"), {Type: entity.PartToolCall, ID: "c1", Name: "t", Args: map[string]any{"a": a, "b": b}}},
 		"兩段文字之間夾工具名稱": {textPart(a), {Type: entity.PartToolCall, ID: "c1", Name: "t", Args: map[string]any{}}, textPart(b)},
+		// Copilot PR #22 第二輪:拆在兩個鍵名,參數值夾在中間。鍵名照字典序排,前面的數字比對時會被去掉,只用來固定順序。
+		"兩個鍵名之間夾參數值": {textPart("好"), {Type: entity.PartToolCall, ID: "c1", Name: "t", Args: map[string]any{"0" + a: "x", "1" + b: "y"}}},
 	}
 	for name, parts := range cases {
 		t.Run(name, func(t *testing.T) {

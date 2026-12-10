@@ -207,36 +207,46 @@ func (t *turn) emitMessage(m entity.Message, final bool) {
 	t.deps.Emit.Emit(Event{Type: "message", Agent: t.deps.AgentID, Message: &m, Final: final})
 }
 
-// stringsOf 遞迴收字串值(keys 為 true 時連鍵名一起收;toolCall args 的外洩檢查用);map 依鍵排序(JS 照插入順序,Go 沒有)。
-func stringsOf(v any, keys bool, out []string) []string {
+// 收哪些字串(toolCall args 的外洩檢查用)。
+const (
+	collectVals = 1 << iota // 字串值
+	collectKeys             // 鍵名
+)
+
+// stringsOf 遞迴收字串值與(或)鍵名,what 是 collectVals、collectKeys 的組合;map 依鍵排序(JS 照插入順序,Go 沒有)。
+func stringsOf(v any, what int, out []string) []string {
 	switch x := v.(type) {
 	case string:
-		out = append(out, x)
+		if what&collectVals != 0 {
+			out = append(out, x)
+		}
 	case []any:
 		for _, e := range x {
-			out = stringsOf(e, keys, out)
+			out = stringsOf(e, what, out)
 		}
 	case map[string]any:
 		for _, k := range slices.Sorted(maps.Keys(x)) {
-			if keys {
+			if what&collectKeys != 0 {
 				out = append(out, k)
 			}
-			out = stringsOf(x[k], keys, out)
+			out = stringsOf(x[k], what, out)
 		}
 	}
 	return out
 }
 
-// leaks 外洩檢查;panic 當外洩。比對兩個版本,任一個外洩就算:只串文字與參數值的版本(鍵名、工具名稱插在中間
-// 會打斷跨段的連續片段),以及連鍵名與工具名稱一起串的版本(外洩可能就在名稱裡)。
+// leaks 外洩檢查;panic 當外洩。比對三個版本,任一個外洩就算:只串文字與參數值的版本(鍵名、工具名稱插在中間
+// 會打斷跨段的連續片段)、只串工具名稱與鍵名的版本(拆在幾個鍵名時參數值會插在中間),以及全部一起串的版本
+// (外洩可能就在名稱裡)。拆在鍵名與參數值之間、中間又夾著別的參數值的寫法不在範圍內(契約已寫明)。
 func (t *turn) leaks(m entity.Message) bool {
 	leak := false
 	err := try(func() error {
-		var vals, full []string
+		var vals, names, full []string
 		for _, p := range m.Content {
 			if p.Type == entity.PartToolCall {
-				vals = stringsOf(p.Args, false, vals)
-				full = stringsOf(p.Args, true, append(full, p.Name))
+				vals = stringsOf(p.Args, collectVals, vals)
+				names = stringsOf(p.Args, collectKeys, append(names, p.Name))
+				full = stringsOf(p.Args, collectVals|collectKeys, append(full, p.Name))
 			} else {
 				vals = append(vals, p.Text)
 				full = append(full, p.Text)
@@ -246,7 +256,7 @@ func (t *turn) leaks(m entity.Message) bool {
 			vals = append(vals, m.ErrorMessage)
 			full = append(full, m.ErrorMessage)
 		}
-		texts := []string{strings.Join(vals, "\n"), strings.Join(full, "\n")}
+		texts := []string{strings.Join(vals, "\n"), strings.Join(names, "\n"), strings.Join(full, "\n")}
 		allow := append(slices.Clone(t.deps.LeakAllow), entity.SecurityPreamble)
 		for _, src := range t.deps.LeakSources() {
 			for _, text := range texts {
