@@ -247,10 +247,12 @@ func MaskText(text string, set *MaskSet, units ...NumberUnit) string {
 	for _, u := range units {
 		custom[u.Name] = u.Mult
 	}
-	// 分組數字(整串,再分組子串)、數字 token 與寬鬆規則都在同一份原文上比對,命中範圍取聯集後一次換掉:
-	// 分組子串先換掉的話,整串帶倍數的金額(1,234,567,890K,由寬鬆規則比對)就比對不到,尾段會留下來。
+	// 每一輪都在兩份文字上比對,命中範圍取聯集後一次換掉:
+	//   - 原文:分組子串先換掉的話,整串帶倍數的金額(1,234,567,890K,由寬鬆規則比對)就比對不到,尾段會留下來。
+	//   - 前面幾輪命中的字逐字換成 ▇ 的文字(字數不變,位置對得上):48,711K 的 48 換掉後,711K 才是獨立的數字。
 	var spans []span
-	h := Half(text)
+	tr, hr := []rune(text), []rune(Half(text))
+	h := string(hr)
 	idx := runeIndexer{s: h}
 	for _, m := range groupRule.FindAllStringIndex(h, -1) {
 		for _, g := range groupSpans(h[m[0]:m[1]], known) {
@@ -258,23 +260,38 @@ func MaskText(text string, set *MaskSet, units ...NumberUnit) string {
 			spans = append(spans, span{at, idx.index(m[0]+g[1]) - at})
 		}
 	}
-	for _, t := range ExtractNumbers(text, units...) {
-		if tokenMatches(t, known, units) {
-			spans = append(spans, span{t.Index, utf8.RuneCountInString(t.Raw)})
+	for _, src := range []string{text, blankSpans(tr, spans)} {
+		for _, t := range ExtractNumbers(src, units...) {
+			if tokenMatches(t, known, units) {
+				spans = append(spans, span{t.Index, utf8.RuneCountInString(t.Raw)})
+			}
 		}
 	}
-	idx = runeIndexer{s: h} // 只能往前走,寬鬆規則從頭再掃一次要重建
-	looseRule.each(h, func(m []int) {
-		digits := h[m[2]:m[3]]
-		base := JSNumber(strings.ReplaceAll(digits, ",", ""))
-		scaled := func(mult float64) bool {
-			return Matches(base*mult, known) || matchesScaled(NumToken{Raw: digits, Base: base}, mult, known)
-		}
-		if hit(base, known, !strings.Contains(digits, ".")) || slices.ContainsFunc(unitAfter(h[m[1]:], custom), scaled) {
-			spans = append(spans, span{idx.index(m[0]), len(digits)})
-		}
-	})
+	for _, src := range []string{h, blankSpans(hr, spans)} {
+		idx := runeIndexer{s: src} // 只能往前走,每份文字各建一個
+		looseRule.each(src, func(m []int) {
+			digits := src[m[2]:m[3]]
+			base := JSNumber(strings.ReplaceAll(digits, ",", ""))
+			scaled := func(mult float64) bool {
+				return Matches(base*mult, known) || matchesScaled(NumToken{Raw: digits, Base: base}, mult, known)
+			}
+			if hit(base, known, !strings.Contains(digits, ".")) || slices.ContainsFunc(unitAfter(src[m[1]:], custom), scaled) {
+				spans = append(spans, span{idx.index(m[0]), utf8.RuneCountInString(digits)})
+			}
+		})
+	}
 	return string(spliceAll([]rune(text), unionSpans(spans)))
+}
+
+// blankSpans 把 spans 範圍內的字逐字換成 ▇(不是數字,字數不變),讓後面的比對看到換掉之後的邊界。
+func blankSpans(rs []rune, spans []span) string {
+	out := slices.Clone(rs)
+	for _, sp := range spans {
+		for i := sp.at; i < sp.at+sp.n && i < len(out); i++ {
+			out[i] = '▇'
+		}
+	}
+	return string(out)
 }
 
 // maskValue:toolCall args 裡的字串與鍵名 MaskText,命中的數字換成 MASK 字串(歷史訊息,不再驗 schema)。
