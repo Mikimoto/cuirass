@@ -347,12 +347,13 @@ func stripAutolinks(s string) string {
 	})
 }
 
-// httpsAutolink:stripAutolinks 之後留下的 autolink 只會是 <https://…>。
-var httpsAutolink = regexp.MustCompile(`^<` + asciiCI("https") + `://[^\x00-\x20<>]*>`)
+// httpsAutolink:stripAutolinks 之後留下的 <https://…>:autolink,或角括號裡的連結目的地(可以有空白)。
+// <https: 開頭的一定不是 HTML 標籤(標籤名稱不能有 :),所以空白也放行;到第一個 > 為止,不含 <、換行與 NUL。
+var httpsAutolink = regexp.MustCompile(`^<` + asciiCI("https") + `://[^\x00\r\n<>]*>`)
 
 // escapeHTMLTags 把每個 HTML 標籤、註解、宣告、處理指令開頭的 <(後面接 ASCII 字母、/、!、?)換成 &lt;,
 // 畫面當文字顯示,不會渲染成元素。會自動載入的不只 <img>(<video poster>、srcset、<object data>、background、
-// style 的 url() …),列黑名單列不完,所以原始 HTML 一律不渲染。https 的 autolink 不動;a < b 這類一般的 < 不動。
+// style 的 url() …),列黑名單列不完,所以原始 HTML 一律不渲染。https 的 autolink 與角括號連結目的地(<https://…>,可以有空白)不動;a < b 這類一般的 < 不動。
 // code span 與程式碼區塊裡的 < 也會被換,那裡會顯示成字面的 &lt;(寧可多換)。
 func escapeHTMLTags(s string) string {
 	var b strings.Builder

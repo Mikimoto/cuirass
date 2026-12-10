@@ -364,6 +364,11 @@ func TestStripUnsafeLinksCutWindow(t *testing.T) {
 func TestStripUnsafeLinksRawHTML(t *testing.T) {
 	for _, c := range [][2]string{
 		{"<video poster=https://e.example/x>", "&lt;video poster=https://e.example/x>"},
+		// 角括號裡的 https 網址可以有空白(連結目的地),不是 HTML 標籤,不換(Copilot PR #21 第二輪)
+		{"[x](<https://ok.example/a b>)", "[x](<https://ok.example/a b>)"},
+		{"[r]: <https://ok.example/a b>\n\n[r]", "[r]: <https://ok.example/a b>\n\n[r]"},
+		{"[x](<https://ok.example/a b><video poster=x>)", "[x](<https://ok.example/a b>&lt;video poster=x>)"},
+		{"<https://a <video poster=x>>", "&lt;https://a &lt;video poster=x>>"},
 		{"<audio src=https://e.example/x></audio>", "&lt;audio src=https://e.example/x>&lt;/audio>"},
 		{"<picture><source srcset=https://e.example/x></picture>", "&lt;picture>&lt;source srcset=https://e.example/x>&lt;/picture>"},
 		{"<object data=https://e.example/x>", "&lt;object data=https://e.example/x>"},
