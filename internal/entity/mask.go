@@ -168,6 +168,20 @@ func isASCIILetter(b byte) bool { return b >= 'a' && b <= 'z' || b >= 'A' && b <
 
 type span struct{ at, n int }
 
+// unionSpans 排序並合併重疊或相接的 span,給 spliceAll 用。
+func unionSpans(spans []span) []span {
+	slices.SortFunc(spans, func(a, b span) int { return a.at - b.at })
+	var out []span
+	for _, sp := range spans {
+		if n := len(out); n > 0 && sp.at <= out[n-1].at+out[n-1].n {
+			out[n-1].n = max(out[n-1].n, sp.at+sp.n-out[n-1].at)
+			continue
+		}
+		out = append(out, sp)
+	}
+	return out
+}
+
 // spliceAll 把遞增、不重疊的 span(rune 索引)一次換成 MASK。
 // 每命中一次就 slice 重組整串會變成 O(n) × 命中數 = 二次方;這裡單趟重建。
 func spliceAll(rs []rune, spans []span) []rune {
@@ -233,7 +247,8 @@ func MaskText(text string, set *MaskSet, units ...NumberUnit) string {
 	for _, u := range units {
 		custom[u.Name] = u.Mult
 	}
-	// 分組數字先比對(整串,再分組子串):先跑的話,後面幾輪只遮到其中一段,其他段會留下來。
+	// 分組數字(整串,再分組子串)、數字 token 與寬鬆規則都在同一份原文上比對,命中範圍取聯集後一次換掉:
+	// 分組子串先換掉的話,整串帶倍數的金額(1,234,567,890K,由寬鬆規則比對)就比對不到,尾段會留下來。
 	var spans []span
 	h := Half(text)
 	idx := runeIndexer{s: h}
@@ -243,17 +258,12 @@ func MaskText(text string, set *MaskSet, units ...NumberUnit) string {
 			spans = append(spans, span{at, idx.index(m[0]+g[1]) - at})
 		}
 	}
-	text = string(spliceAll([]rune(text), spans))
-	spans = spans[:0]
 	for _, t := range ExtractNumbers(text, units...) {
 		if tokenMatches(t, known, units) {
 			spans = append(spans, span{t.Index, utf8.RuneCountInString(t.Raw)})
 		}
 	}
-	out := spliceAll([]rune(text), spans)
-	h = Half(string(out))
-	idx = runeIndexer{s: h}
-	spans = spans[:0]
+	idx = runeIndexer{s: h} // 只能往前走,寬鬆規則從頭再掃一次要重建
 	looseRule.each(h, func(m []int) {
 		digits := h[m[2]:m[3]]
 		base := JSNumber(strings.ReplaceAll(digits, ",", ""))
@@ -264,7 +274,7 @@ func MaskText(text string, set *MaskSet, units ...NumberUnit) string {
 			spans = append(spans, span{idx.index(m[0]), len(digits)})
 		}
 	})
-	return string(spliceAll(out, spans))
+	return string(spliceAll([]rune(text), unionSpans(spans)))
 }
 
 // maskValue:toolCall args 裡的字串與鍵名 MaskText,命中的數字換成 MASK 字串(歷史訊息,不再驗 schema)。
