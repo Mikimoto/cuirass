@@ -1,4 +1,4 @@
-// 終端機對話 agent:讀一行、問模型、印回答。遮蔽、外洩檢查、連結清理、沙箱、稽核都由 cuirass 做。
+// 終端機對話 agent:讀一行、問模型、印回答。工具白名單、沙箱、連結清理、提示詞外洩攔截由 cuirass 自動做。
 //
 //	go run ./example/chatagent                      # 離線,stub provider 照劇本回答
 //	ANTHROPIC_API_KEY=... go run ./example/chatagent # 真的 Claude
