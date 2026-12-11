@@ -136,8 +136,9 @@ type chunk struct {
 		Content *struct {
 			Parts []struct {
 				FunctionCall *struct {
-					Name string         `json:"name"`
-					Args map[string]any `json:"args"`
+					Name string `json:"name"`
+					// Args 用 RawMessage 才分得出沒送(len 0 → {})和 "args":null(error)
+					Args json.RawMessage `json:"args"`
 				} `json:"functionCall"`
 				Text             any `json:"text"`
 				Thought          any `json:"thought"`
@@ -270,9 +271,15 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 					for _, part := range c.Content.Parts {
 						if fc := part.FunctionCall; fc != nil {
 							flushText()
-							args := fc.Args
-							if args == nil {
-								args = map[string]any{}
+							args := map[string]any{}
+							if len(fc.Args) > 0 {
+								// "args":null 解成 nil map:不能當 {} 交給工具(必填欄位會被略過)
+								if err := json.Unmarshal(fc.Args, &args); err != nil {
+									return false, errors.New("工具呼叫參數不是 JSON 物件")
+								}
+								if args == nil {
+									return false, errors.New("工具呼叫參數是 null")
+								}
 							}
 							sig, _ := part.ThoughtSignature.(string)
 							content = append(content, entity.Part{Type: entity.PartToolCall, ID: fmt.Sprintf("%s-%d", fc.Name, calls), Name: fc.Name, Args: args, Signature: sig})

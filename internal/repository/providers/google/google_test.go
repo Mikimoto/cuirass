@@ -418,3 +418,37 @@ func TestGoogleMaxTokensToolCall(t *testing.T) {
 	_, msg = run(ctx, req(), client)
 	eq(t, msg.StopReason, "length")
 }
+
+// Copilot PR #24:明確的 "args":null 以 error 結束、不帶工具呼叫(必填欄位不能以 {} 略過);
+// 沒送 args 或 args 是 {} 照常當成空物件。
+func TestGoogleToolCallNullArgs(t *testing.T) {
+	ctx := context.Background()
+	run1 := func(fc string) *entity.Message {
+		body := `data: {"candidates":[{"content":{"parts":[{"functionCall":` + fc + `}]},"finishReason":"STOP"}]}` + "\n\n"
+		client, _ := capture(t, func() *http.Response { return response(200, body, nil) })
+		_, msg := run(ctx, req(), client)
+		return msg
+	}
+	t.Run("args 是 null → error,沒有工具呼叫", func(t *testing.T) {
+		msg := run1(`{"name":"a","args":null}`)
+		eq(t, msg.StopReason, "error")
+		if !strings.Contains(msg.ErrorMessage, "工具呼叫參數是 null") {
+			t.Fatal(msg.ErrorMessage)
+		}
+		for _, p := range msg.Content {
+			if p.Type == entity.PartToolCall {
+				t.Fatalf("不應帶工具呼叫:%+v", p)
+			}
+		}
+	})
+	for name, fc := range map[string]string{
+		"沒送 args → {}":   `{"name":"a"}`,
+		"args 是 {} → {}": `{"name":"a","args":{}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			msg := run1(fc)
+			eq(t, msg.StopReason, "toolUse")
+			eq(t, msg.Content, []entity.Part{{Type: entity.PartToolCall, ID: "a-0", Name: "a", Args: map[string]any{}}})
+		})
+	}
+}

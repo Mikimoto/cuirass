@@ -1,6 +1,6 @@
 ---
 id: provider-stream-error
-tests: [TestOpenAIStreamError, TestGoogleProvider, TestOpenAIStreamIncomplete, TestGoogleStreamIncomplete, TestAnthropicToolCallTruncated, TestOpenAIToolCallTruncated, TestGoogleMaxTokensToolCall, TestAnthropicUnknownStopReasonToolCall, TestOpenAIUnknownFinishToolCall]
+tests: [TestOpenAIStreamError, TestGoogleProvider, TestOpenAIStreamIncomplete, TestGoogleStreamIncomplete, TestAnthropicToolCallTruncated, TestOpenAIToolCallTruncated, TestGoogleMaxTokensToolCall, TestAnthropicUnknownStopReasonToolCall, TestOpenAIUnknownFinishToolCall, TestGoogleToolCallNullArgs]
 behaviors: [provider-stream-error, provider-stream-incomplete]
 ---
 # provider 在串流中途回報錯誤或串流不完整時，這則回覆以 error 結束，不當成正常回答
@@ -19,7 +19,7 @@ behaviors: [provider-stream-error, provider-stream-incomplete]
 - 帶工具呼叫的回覆，結束原因不在認得的清單裡時以 `"error"` 結束，工具不執行：
   - Anthropic：`stop_reason` 不是 `end_turn`、`stop_sequence`、`tool_use`、`max_tokens`（例如 `model_context_window_exceeded`、`refusal`）。沒有工具呼叫時照舊當 `stop`。
   - OpenAI 相容：`finish_reason` 不是 `stop`、`tool_calls`、`function_call`、`length`（例如 `content_filter`）。只送 `[DONE]` 沒有 `finish_reason` 的照常；`stop` 加工具呼叫（相容服務常這樣送）照常。
-- Google：`finishReason` 是 `MAX_TOKENS` 而回應帶 `functionCall` 時，以 `"error"` 結束（`工具呼叫被 MAX_TOKENS 截斷`）。
+- Google：`finishReason` 是 `MAX_TOKENS` 而回應帶 `functionCall` 時，以 `"error"` 結束（`工具呼叫被 MAX_TOKENS 截斷`）。`functionCall` 明確帶 `"args": null` 時以 `"error"` 結束（`工具呼叫參數是 null`），不帶工具呼叫；沒送 `args` 或 `args` 是 `{}` 照常當成空物件。
 - Anthropic 的 `tool_use` 區塊：
   - 累積的參數 JSON 解不開或不是物件時，以 `"error"` 結束（`工具呼叫的參數不完整或不是 JSON 物件`），不再留空物件交給工具。
   - `stop_reason` 是 `max_tokens`，而 `tool_use` 區塊還沒結束、或結束時沒收到任何參數時，以 `"error"` 結束（`工具呼叫被 max_tokens 截斷`）。
