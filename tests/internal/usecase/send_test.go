@@ -326,3 +326,62 @@ func TestPrepareRequestNoMaskingNoMask(t *testing.T) {
 		t.Fatalf("system 不經遮蔽,應原樣:%q", r.System)
 	}
 }
+
+// local 模型吐出的工具呼叫:參數鍵名、tool call ID、工具名稱裡的敏感數字都不能原樣送到 remote,
+// 而且 tool_use 與 tool_result 的配對(ID、名稱)要對得上。
+func TestPrepareRequestMasksToolCallMeta(t *testing.T) {
+	call := entity.Message{Role: entity.RoleAssistant, Privacy: entity.Local, Ts: 1, Content: []entity.Part{
+		{Type: entity.PartToolCall, ID: "call_12345", Name: "q", Args: map[string]any{"acct_12345": "x"}},
+		{Type: entity.PartToolCall, ID: "c2", Name: "leak_98765", Args: map[string]any{}},
+	}}
+	res := func(id, name string) entity.Message {
+		return entity.Message{Role: entity.RoleToolResult, Privacy: entity.Local, Ts: 1, ToolCallID: id, ToolName: name,
+			Content: []entity.Part{{Type: entity.PartText, Text: "ok"}}}
+	}
+	r := prepare(t, PrepareInput{
+		Provider: remoteStub, System: "s", MaxTokens: 100, Tools: []ToolSpec{{Name: "q"}},
+		Messages: []entity.Message{call, res("call_12345", "q"), res("c2", "leak_98765")},
+		MaskSet:  entity.NewMaskSet(12345, 98765),
+		Audit:    &spyAudit{},
+	})
+	j := jsonOf(t, r.Messages)
+	for _, s := range []string{"12345", "98765"} {
+		if strings.Contains(j, s) {
+			t.Fatalf("%s 原樣送出:%s", s, j)
+		}
+	}
+	c1, c2 := r.Messages[0].Content[0], r.Messages[0].Content[1]
+	if c1.Name != "q" || r.Messages[1].ToolName != "q" || c1.ID != r.Messages[1].ToolCallID {
+		t.Fatalf("第一組配對壞了:%s", j)
+	}
+	if c2.Name != r.Messages[2].ToolName || c2.ID != r.Messages[2].ToolCallID || c1.ID == c2.ID {
+		t.Fatalf("第二組配對壞了:%s", j)
+	}
+}
+
+// Rewrite 只把一組工具呼叫的其中一則降成 local 時,送出的 call 與 result 名稱、ID 仍要一致(Gemini 靠名稱配對)。
+func TestPrepareRequestRewriteKeepsToolPairing(t *testing.T) {
+	call := entity.Message{Role: entity.RoleAssistant, Privacy: entity.Remote, Ts: 1, Content: []entity.Part{
+		{Type: entity.PartText, Text: "calling"},
+		{Type: entity.PartToolCall, ID: "lookup-1", Name: "lookup", Args: map[string]any{}},
+	}}
+	res := entity.Message{Role: entity.RoleToolResult, Privacy: entity.Remote, Ts: 2, ToolCallID: "lookup-1", ToolName: "lookup",
+		Content: []entity.Part{{Type: entity.PartText, Text: "ok"}}}
+	rw := func(parts []entity.Part, role string) ([]entity.Part, error) {
+		if role == entity.RoleAssistant {
+			parts[0].Text = "calling (edited)"
+		}
+		return parts, nil
+	}
+	r := prepare(t, PrepareInput{
+		Provider: remoteStub, System: "s", MaxTokens: 10, Tools: []ToolSpec{{Name: "other"}},
+		Messages: []entity.Message{call, res}, Rewrite: rw, MaskSet: entity.NewMaskSet(), Audit: &spyAudit{},
+	})
+	if r.Messages[0].Privacy != entity.Local {
+		t.Fatalf("assistant 該被降為 local:%s", jsonOf(t, r.Messages))
+	}
+	c := r.Messages[0].Content[1]
+	if c.Name != r.Messages[1].ToolName || c.ID != r.Messages[1].ToolCallID {
+		t.Fatalf("配對壞了:%s", jsonOf(t, r.Messages))
+	}
+}

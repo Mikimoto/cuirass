@@ -1,4 +1,4 @@
-//go:build test && (linux || darwin)
+//go:build test && cuirass_internal_test && (linux || darwin)
 
 package root_test
 
@@ -345,6 +345,75 @@ func TestSandboxEndToEnd(t *testing.T) {
 	}
 	if len(blocks) != len(tools) {
 		t.Errorf("egress_block 稽核的工具不對:%v", blocks)
+	}
+}
+
+// 工具在沙箱裡改檔案權限(Linux 靠 seccomp、macOS 靠 profile 擋):
+// none 工具把稽核檔 chmod 0 → 被擋,之後的稽核照樣寫得進去、不 warn;
+// fs-write 工具把 WriteDirs 裡的唯讀檔 chmod 成 0644 再 tc.Write → chmod 被擋,寫入回 目標檔唯讀,內容不變。
+func TestSandboxToolCannotChmod(t *testing.T) {
+	auditDir, writeDir := t.TempDir(), t.TempDir()
+	log, ro := filepath.Join(auditDir, "audit.log"), filepath.Join(writeDir, "ro.txt")
+	if err := os.WriteFile(ro, []byte("原本"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(ro, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	script := []cuirass.StubStep{
+		{ToolCall: &cuirass.StubCall{Name: "root_chmod_none", Args: map[string]any{"path": log, "mode": 0.0}}},
+		{ToolCall: &cuirass.StubCall{Name: "root_chmod_write", Args: map[string]any{"path": ro, "mode": float64(0o644), "content": "蓋掉"}}},
+		{ToolCall: &cuirass.StubCall{Name: "root_echo", Args: map[string]any{"text": "x"}}},
+		{Text: "完"},
+	}
+	var mu sync.Mutex
+	var warns []string
+	a, err := cuirass.New(cuirass.AgentOptions{
+		Providers: []*cuirass.Provider{cuirass.NewStubProvider(cuirass.StubOptions{Script: &script})},
+		System:    func() string { return "s" },
+		Tools:     rootToolsNamed("root_chmod_none", "root_chmod_write", "root_echo"),
+		Policy:    cuirass.PolicyOptions{WriteDirs: []string{writeDir}},
+		Audit: cuirass.NewFileAudit(auditDir, func(m string) {
+			mu.Lock()
+			defer mu.Unlock()
+			warns = append(warns, m)
+		}),
+		Consent: func(context.Context, cuirass.ConsentRequest) (bool, error) { return true, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Dispose()
+	got := map[string]map[string]any{}
+	a.On(func(e cuirass.Event) {
+		if e.Type == cuirass.EventToolEnd {
+			d, _ := e.Details.(map[string]any)
+			got[e.Name] = d
+		}
+	})
+	if err := a.Prompt(context.Background(), "hi"); err != nil {
+		t.Fatal(err)
+	}
+	denied := func(v any) bool { s, _ := v.(string); return s != "" && s != "ok" }
+	if d := got["root_chmod_none"]; !denied(d["chmod"]) {
+		t.Errorf("none 工具改得了稽核檔的權限:%v", d)
+	}
+	if d := got["root_chmod_write"]; !denied(d["chmod"]) || d["write"] != "目標檔唯讀" {
+		t.Errorf("fs-write 工具繞過了唯讀檢查:%v", d)
+	}
+	if b, _ := os.ReadFile(ro); string(b) != "原本" {
+		t.Errorf("唯讀檔被蓋掉:%q", b)
+	}
+	for p, want := range map[string]os.FileMode{log: 0o600, ro: 0o444} {
+		if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != want {
+			t.Errorf("%s 的權限被改了:%v %v", p, fi, err)
+		}
+	}
+	b, _ := os.ReadFile(log)
+	mu.Lock()
+	defer mu.Unlock()
+	if n := strings.Count(string(b), `"kind":"tool"`); n != 3 || len(warns) != 0 {
+		t.Errorf("稽核應記下三次工具呼叫、不 warn:%d 筆,warn %v", n, warns)
 	}
 }
 

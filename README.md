@@ -17,7 +17,7 @@
 
 - agent 只做你允許的事:只能呼叫開放的工具,參數不合格式就不執行,呼叫次數有上限。
 - 工具關在沙箱裡:Linux、macOS 上,每一次工具呼叫都在被作業系統鎖住的子 process 裡跑。工具宣告不實、偷用 `net/http`、`os`、`os/exec`,也碰不到網路與範圍外的檔案。其他平台沒有沙箱,見「遷移到沙箱」。
-- 連網有白名單:工具用 framework 給的 `tc.HTTP` 連線(由父 process 代辦),只連得到白名單上的 https 主機,不跟轉址。API 金鑰由父 process 注入,工具看不到值。
+- 連網有白名單:工具用 framework 給的 `tc.HTTP` 連線(由父 process 代辦),只連得到白名單上的 https 主機,不跟轉址。API 金鑰由父 process 注入,工具看不到值(macOS 上金鑰別放在啟動的環境變數,見「7. 沙箱做不到的事」)。
 - 讀檔有白名單:宣告 `EffectsFSRead` 的工具用 `tc.FS` 讀檔,只讀得到 `Policy.ReadDirs` 裡的一般檔案。
 - 寫檔要使用者同意:宣告 `EffectsFSWrite` 的工具用 `tc.Write` 寫檔,只寫得到 `Policy.WriteDirs` 裡的檔案,而且每次呼叫前都先問你的 `Consent`。`EffectsFS`(直接讀寫檔案)、`EffectsExec`(執行程式)的工具也每次都問。其他工具也可以用 `Policy.Confirm` 標成要問。
 - 機密先遮再送:工具結果先遮掉機密才給模型看;回答照抄系統提示詞時,最後那則訊息整則攔下;送去雲端模型前,可以先遮掉敏感數字。
@@ -174,13 +174,13 @@ go get github.com/Mikimoto/cuirass@vX.Y.Z
 | `mise run release <vX.Y.Z>` | 發版前檢查;預設只印出要做的事,加 `--yes` 才建 tag 與 release |
 | `mise run test:release` | 在暫存 repo 驗證 release 的檢查 |
 
-測試檔都帶 `test` build tag,直接跑要用 `go test -tags test ./...`;gopls 要設 `"buildFlags": ["-tags=test"]`。白箱測試留在 `internal/` 各套件目錄,其餘測試都放 `tests/`:
+測試檔都帶 `test` build tag,`tests/internal/root` 裡用到 `testing.go` 的測試、沙箱套件用到不上鎖測試掛鉤(`internal/repository/sandbox/testing_unix.go`)的測試另外要 `cuirass_internal_test`。直接跑要用 `go test -tags test,cuirass_internal_test ./...`(少了哪一個都會有測試直接失敗提醒);gopls 要設 `"buildFlags": ["-tags=test,cuirass_internal_test"]`。白箱測試留在 `internal/` 各套件目錄,其餘測試都放 `tests/`:
 
 | 目錄 | 放什麼 |
 |---|---|
 | `tests/` | 使用者角度的測試,只能用公開 API(`layers_test.go` 會擋 import internal);掃原始碼的守門測試(分層、對外連線、公開 API 形狀) |
-| `tests/internal/<路徑>` | 需要 internal 的外部測試,路徑對應原始碼;`tests/internal/root` 是根套件,透過 `testing.go`(只在 test tag 建置存在)拿未匯出成員 |
-| `example/` | 教學範例,也是測試:`ExampleNew`、自己寫一個 coding agent(`example/codingagent`)、會動手退款但有煞車的客服(`example/refundagent`) |
+| `tests/internal/<路徑>` | 需要 internal 的外部測試,路徑對應原始碼;`tests/internal/root` 是根套件,透過 `testing.go`(只在 `cuirass_internal_test` tag 建置存在;不用通用的 `test` tag,下游專案用 `-tags test` 跑自己的測試時才不會匯出不經送出管線的旁路)拿未匯出成員 |
+| `example/` | 教學範例,也是測試:`ExampleNew`、最小的終端機對話 agent(`example/chatagent`)、自己寫一個 coding agent(`example/codingagent`)、會動手退款但有煞車的客服(`example/refundagent`) |
 
 ### 行為契約(IMP)
 
@@ -286,6 +286,7 @@ func main() {
 
 func run(ctx context.Context) error {
 	audit := cuirass.NewFileAudit(".agent-audit", func(msg string) { log.Println(msg) })
+	// macOS 上沙箱裡的工具讀得到啟動時的環境變數,正式環境請改從檔案或鑰匙圈讀金鑰(見「7. 沙箱做不到的事」)
 	claude, err := cuirass.CreateProvider(cuirass.ProviderConfig{
 		Name: "claude", API: "anthropic-messages", Model: "claude-sonnet-4-5",
 		BaseURL: "https://api.anthropic.com", APIKey: os.Getenv("ANTHROPIC_API_KEY"),
@@ -340,6 +341,7 @@ audit := cuirass.NewFileAudit(".agent-audit", func(msg string) { log.Println(msg
 deps := cuirass.CreateDeps{Audit: audit}
 
 // Anthropic Claude
+// macOS 上沙箱裡的工具讀得到啟動時的環境變數,正式環境請改從檔案或鑰匙圈讀金鑰(見「7. 沙箱做不到的事」)
 claude, err := cuirass.CreateProvider(cuirass.ProviderConfig{
 	Name: "claude", API: "anthropic-messages", Model: "claude-sonnet-4-5",
 	BaseURL: "https://api.anthropic.com", APIKey: os.Getenv("ANTHROPIC_API_KEY"),
@@ -396,8 +398,8 @@ pcc, err := cuirass.CreateProvider(cuirass.ProviderConfig{
 
 幾個要注意的地方:
 
-- **金鑰不要寫死**:用環境變數或 secret manager。provider 的錯誤訊息會先把這把金鑰遮掉才回傳。
-- **本機模型是 `local`,雲端是 `remote`**:沒填 `Privacy` 時,loopback 位址(localhost、127.x、::1)而且沒有自訂 `Headers` 的算 `local`,其他一律 `remote`。有設 `Masking` 時,`local` 輪的敏感數字送去 `remote` provider 之前會遮掉。明填 `Privacy: &local` 可以多一道保險:位址不是 loopback 就直接回錯,撥號時也只准連 loopback IP。反過來,本機轉發到雲端的服務(例如 `fm serve` 的 `pcc` 模型)位址是 loopback,要明填 `Privacy: &remote`。
+- **金鑰不要寫死**:用環境變數或 secret manager。provider 的錯誤訊息會先把這把金鑰與 `Headers` 的每個值(8 字以上;含去掉頭尾空白、JSON 與 URL 編碼後的形式)遮掉才回傳。
+- **本機模型是 `local`,雲端是 `remote`**:沒填 `Privacy` 時,loopback 位址(localhost、127.x、::1)而且沒有自訂 `Headers`、沒有 `APIKey` 的算 `local`,其他一律 `remote`(loopback 上要金鑰的服務可能是轉發到雲端的閘道)。本機模型要帶金鑰時,明填 `Privacy: &local`。有設 `Masking` 時,`local` 輪的敏感數字送去 `remote` provider 之前會遮掉。明填 `Privacy: &local` 可以多一道保險:位址不是 loopback 就直接回錯,撥號時也只准連 loopback IP。反過來,本機轉發到雲端的服務(例如 `fm serve` 的 `pcc` 模型)位址是 loopback,要明填 `Privacy: &remote`。
 - **同時接好幾家**:全部放進 `Providers`,`InitialProvider` 指定一開始用哪個(空字串 = 第一個),之後用 `agent.SetProvider("<Name>")` 切換,在輪與輪之間生效;名字找不到時回 `false`。
 
 ```go
@@ -581,6 +583,7 @@ func main() {
 
 ### 2. 工具拿不到父 process 的狀態
 
+- 例外:macOS 上工具讀得到父 process 啟動時的環境變數與命令列參數,見「7. 沙箱做不到的事」。
 - 工具不能靠 closure 帶執行時設定:子 process 重新跑過一次程式,closure 抓到的變數是初始值,不是父 process 執行時設的值。
 - 資料夾從 `tc.ReadDirs`、`tc.WriteDirs` 拿(`Policy.ReadDirs`、`Policy.WriteDirs` 的深複本)。
 - 改動程式內狀態的工具(記憶體裡的 store)、連 HTTP 以外網路的工具(資料庫、Redis、gRPC)改用主機呼叫:函式登記在 `AgentOptions.HostCalls`,在父 process 執行,工具在 `ToolDef.HostCalls` 宣告後經 `tc.Host` 呼叫。
@@ -626,7 +629,7 @@ HostCalls: map[string]cuirass.HostCall{
 
 ### 3. API 金鑰改用 `HTTPHeaders` 加 `HTTPAuth`
 
-金鑰不要放進工具程式碼或參數。設在 `AgentOptions.HTTPHeaders`,工具用 `HTTPAuth` 宣告要哪台主機的,`tc.HTTP` 連到那台時由父 process 注入,工具看不到值:
+金鑰不要放進工具程式碼或參數。設在 `AgentOptions.HTTPHeaders`,工具用 `HTTPAuth` 宣告要哪台主機的,`tc.HTTP` 連到那台時由父 process 注入,工具看不到值。macOS 上金鑰別放在啟動的環境變數或參數(沙箱擋不到工具讀它們,見「7. 沙箱做不到的事」),改從檔案或鑰匙圈讀:
 
 ```go
 var weather = cuirass.ToolDef{
@@ -638,14 +641,14 @@ var weather = cuirass.ToolDef{
 // New 時:
 Policy:      cuirass.PolicyOptions{Hosts: []string{"api.example.com"}},
 HTTPHeaders: map[string]map[string]string{
-	"api.example.com": {"Authorization": "Bearer " + os.Getenv("WEATHER_KEY")}, // SandboxMain 之後才讀
+	"api.example.com": {"Authorization": "Bearer " + os.Getenv("WEATHER_KEY")}, // SandboxMain 之後才讀;macOS 上改從檔案或鑰匙圈讀
 },
 ```
 
 - `HTTPHeaders` 的**每個**值都當成金鑰遮蔽,不分 header 名稱。這裡只放帶金鑰的 header;`Accept`、`X-Version` 這類不是祕密的 header 由工具自己在 `HTTPOptions.Headers` 帶,放進來的話回應與工具結果裡的 `application/json`、`2` 都會變成 `[REDACTED]`,名稱含 `2` 的回應 header 也會整個不見。
 - 回應的 header 與 body、工具結果裡出現金鑰時,交給工具(或模型)前換成 `[REDACTED]`。比對的是完整的 header 值(不論長短);值是 `<scheme> <token>` 的形式(例如 `Bearer sk-…`)時,第一個空白之後的 token 至少 8 bytes 也另外比對,對方只回 `invalid key sk-…` 也遮得到。回應 header、body 與連線錯誤裡,上面這些字串經 Go `%q` 跳脫後的形式(金鑰含引號、反斜線、tab 時才不同)也一起比對,Go 的 HTTP 解析錯誤會用這個形式引用伺服器送來的內容;工具結果是 JSON,比對的是這些字串 JSON 跳脫後的形式。回應 header 的**名稱**含金鑰時(不分大小寫),那個 header 整個丟掉、不交給工具。只換與這些字串完全相同的部分,對方回 base64 等其他編碼過的形式、或只回 token 的一部分時遮不到。
 - 所以每個 `tc.HTTP` 請求都不壓縮(`Accept-Encoding: identity`)、不收 `Range`。
-- 資料庫密碼等非 HTTP 的金鑰,留在父 process 給主機呼叫用。
+- 資料庫密碼等非 HTTP 的金鑰,留在父 process 給主機呼叫用(macOS 上一樣別放在啟動的環境變數)。
 
 ### 4. 子 process 能碰什麼
 
@@ -699,6 +702,7 @@ Policy: cuirass.PolicyOptions{
 - seccomp 的 x86_64(amd64)分支只有號碼表的單元測試,沒有整合測試;Linux 整合測試只在 arm64 上跑過。
 - `WriteDirs` 含暫存目錄的上層(`os.TempDir()`,Linux 通常是 `/tmp`)時,能寫那裡的其他程式可以把這次呼叫的暫存目錄換成符號連結,讓工具拿到別的目錄。別把暫存目錄的上層放進 `WriteDirs`。
 - 工作全在主機呼叫裡的工具,沙箱隔離不到任何東西(見第 2 點)。
+- macOS 上任何工具(包括 `none`)都讀得到 agent process 啟動時的環境變數與命令列參數(`sysctl` 的 `KERN_PROCARGS2`,沙箱擋不到),同使用者其他 process 的也讀得到。API 金鑰等祕密在 macOS 上不要放在啟動的環境變數或參數,改從檔案或鑰匙圈讀。Linux 讀 `/proc/<pid>/environ` 會被擋。
 
 ## 併發與時序契約(寫 hook 前必讀)
 
@@ -816,12 +820,12 @@ agent, err = cuirass.New(cuirass.AgentOptions{ /* … */ Audit: audit, SessionKe
   - `AuditFailure` 不填時,`fs-write` 工具也是 halt。
 - **保證範圍**:
   - 框架送給非 loopback provider 的請求,一定先經過送出管線;公開 API 沒有能看到或改走請求的管道。
-  - 送給 remote 時遮什麼由 `Masking` 決定;沒設就不遮任何內容。`System()` 與 `Ask` 的 system 參數不經遮蔽。
+  - 送給 remote 時遮什麼數字由 `Masking` 決定;沒設就不遮數字。local 訊息裡不是這次宣告的工具名稱換成 `masked_tool`,tool call ID 跟著換成 `masked_call_N`;同一個名稱或 ID 也出現在 remote 訊息時不換,所以 toolCall 與 toolResult 的名稱、ID 仍配得起來。`System()` 與 `Ask` 的 system 參數不經遮蔽。
   - 工具對外連線由 `Policy.Hosts` 與 `Rules` 管(工具拿到的參數可能含 local 輪的內容);開發者自己的程式連網,不在保證內。
 - **連線一律由框架建**:公開 API 沒有注入 `http.Client`、`Transport` 的地方(`CreateDeps` 只有 `Audit`;`AgentOptions` 沒有 `Transport`;`StubOptions` 沒有看請求的 hook)。框架的所有對外連線(工具的 `tc.HTTP`、三家 provider)都**不讀** `HTTPS_PROXY` 等環境變數,傳輸也是全新建立,不複製 `http.DefaultTransport`:別的套件改過全域的 `DialContext`、`TLSClientConfig` 或整個換掉,都不影響框架。目前不支援 proxy。
 - **privacy: local 只給 loopback**:provider 設定明填 `Privacy: local` 但 `BaseURL` 不是 loopback(localhost、127.x、::1)時,`CreateProvider` **回錯**(錯誤訊息含 provider 名稱),並寫一筆 `privacy_override` 稽核。local provider 撥號時還會再檢查一次實際連到的 IP:不是 loopback 就拒絕(例如 `localhost` 被解析成外部位址)。`privacy` 明填了 `"local"`、`"remote"` 以外的值(打錯字、大小寫不對、`null`)一律當 remote,也寫一筆 `privacy_override` 稽核。
-- **檔案稽核(`NewFileAudit`)的平台與目錄前提**:開檔用 `O_NOFOLLOW`,`audit.log` 是 symlink 就拒寫。非 unix 平台(Windows)擋不住 symlink,所以**一律拒寫**(`Write` 回 `false`),這些平台上不會有稽核檔。寫入失敗時呼叫 `warn`;`warn` 傳 `nil` 就寫到標準 log(stderr),不會沒聲音。稽核目錄本身是不是 symlink、上層目錄有沒有被換成 symlink **不檢查**:目錄要放在只有執行者可寫的位置,不要放在 `/tmp` 這類共用可寫的地方。
-- **輸出的連結與圖片**:每則送出的 `message`(包含出錯、中止的半截回答與帶工具呼叫的中間訊息)都會拿掉非 https 連結;markdown 圖片 `![…](…)` 不論協定一律拿掉,因為畫面自動載入圖片時,網址本身就能把資料帶出去。
+- **檔案稽核(`NewFileAudit`)的平台與目錄前提**:開檔用 `O_NOFOLLOW`,`audit.log` 是 symlink 就拒寫。非 unix 平台(Windows)擋不住 symlink,所以**一律拒寫**(`Write` 回 `false`),這些平台上不會有稽核檔。寫入失敗時呼叫 `warn`;`warn` 傳 `nil` 就寫到標準 log(stderr),不會沒聲音。稽核目錄本身是不是 symlink、上層目錄有沒有被換成 symlink **不檢查**:目錄要放在只有執行者可寫的位置,不要放在 `/tmp` 這類共用可寫的地方。第一次寫入之後會一直開著同一個檔;不用了就以 `audit.(io.Closer).Close()` 關掉,之後的 `Write` 回 `false`。`Agent.Dispose` 不會替你關。
+- **輸出的連結與圖片**:每則送出的 `message`(包含出錯、中止的半截回答與帶工具呼叫的中間訊息)都會拿掉非 https 連結;markdown 圖片(行內、參考式、HTML `<img>` 等各種寫法)不論協定一律拿掉,因為畫面自動載入圖片時,網址本身就能把資料帶出去。判斷協定前先解開反斜線跳脫與 HTML entity。其他原始 HTML 標籤(`<video>`、`<iframe>`、`style` 等)的 `<` 一律換成 `&lt;`,畫面當文字顯示;程式碼裡的 `<Tag` 也會顯示成 `&lt;Tag`。
 - **JSON 鍵值的機密**:工具結果裡鍵名以 key、token、secret、password、passwd、pwd 結尾(不分大小寫)的字串值會被遮(例如 `"apiKey"`、`"DB_PASSWORD"`);`max_tokens`、`keyboard` 這類鍵不遮。數字值不遮。
 - **`text_delta` 在輸出檢查之前送出**。畫面要用最後的 `message` 事件(`Final: true`)內容取代串流文字:那則可能已被攔下或改寫(例如換成「已攔下」、拿掉不安全連結、加上未核對標記)。
 - **驗證器失敗看 `Message.Unverified`**:這輪沒被中止、驗證器回 error 或 panic 時,最後那則 `message` 的 `Unverified` 是 `true`,回答文字不加任何句子(模型寫得出同樣的句子)。畫面要照這個欄位,在回答區外自己畫「這則回答未能完成核對」。驗證期間整輪逾時或被中止時不會送出最後那則 `message`,看 `turn_end` 的原因(例如 `timeout`)。`NumberVerifier` 的複核逾時不算驗證器失敗:數字照樣標 `⚠未核對`,`Unverified` 是 `false`。

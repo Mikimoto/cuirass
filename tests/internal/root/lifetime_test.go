@@ -1,4 +1,4 @@
-//go:build test && (linux || darwin)
+//go:build test && cuirass_internal_test && (linux || darwin)
 
 package root_test
 

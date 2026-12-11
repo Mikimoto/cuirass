@@ -3,6 +3,7 @@
 package entity
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -51,6 +52,10 @@ func TestAdversarialLinearTime(t *testing.T) {
 		{"mask: 換行+ 1. 重複", func(n int) string { return rep("\n 1.", n) }, mask},
 		{"mask: 1000 加換行重複(大量 token)", func(n int) string { return rep("1000\n", n) }, mask},
 		{"mask: 全形數字×n", func(n int) string { return rep("１", n) }, mask},
+		{"maskValue: 鍵名遮完全部撞名", func(n int) string { return rep("k", n) }, maskKeys},
+		{"mask: 1 重複(空白分組整串)", func(n int) string { return rep("1 ", n) }, mask},
+		{"mask: 1.2, 重複(分組整串與小數點)", func(n int) string { return rep("1.2,", n) }, mask},
+		{"mask: 1'_ 重複", func(n int) string { return rep("1'2_", n) }, mask},
 		{"mask: 1×n+K", func(n int) string { return rep("1", n) + "K" }, mask},
 	}
 	for _, s := range shapes {
@@ -77,6 +82,15 @@ func TestAdversarialLinearTime(t *testing.T) {
 			}
 		})
 	}
+}
+
+// maskKeys:len(s)/40 個鍵名,遮完全部撞成同一個「k▇▇」(都在 1000 的 0.5% 誤差內)。
+func maskKeys(s string) {
+	args := map[string]any{}
+	for i := range len(s) / 40 {
+		args[fmt.Sprintf("k%d.%04d", 1000+i/10000, i%10000)] = 1.0
+	}
+	maskValue(args, NewMaskSet(1000), nil)
 }
 
 func mask(s string) { MaskText(s, NewMaskSet(1000, 1, 2024, 111)) }

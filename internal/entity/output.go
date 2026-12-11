@@ -3,6 +3,7 @@ package entity
 import (
 	"encoding/binary"
 	"fmt"
+	"html"
 	"maps"
 	"math"
 	"regexp"
@@ -27,10 +28,6 @@ const removedLink = "[連結已移除]"
 
 // removedImage:markdown 圖片一律拿掉(https 也一樣)。畫面自動載入圖片時,網址本身就能把資料帶出去(LLM02 外洩)。
 const removedImage = "[圖片已移除]"
-
-// markdown 連結:[文字](URL);URL 允許一層括號(如 javascript:alert(1))。沒有 lookaround,RE2 的 leftmost-first 與 JS 選同一個匹配。
-// 原式:/\[([^\]\n]*)\]\(((?:[^()\s]|\([^()\s]*\))*)\)/g(\s 換成 jsWS)
-var mdLink = regexp.MustCompile(`\[([^\]\n]*)\]\(((?:[^()` + jsWS + `]|\([^()` + jsWS + `]*\))*)\)`)
 
 // 裸 URL 的開頭(scheme)。原式:
 // /(?<![a-z])(?:[a-z][a-z0-9+.-]*:\/\/|(?:javascript|data|vbscript|file|mailto|https?):(?=\S))(?:[^\s()]|\([^()\s]*\))*/gi
@@ -99,30 +96,417 @@ func bareTail(s string) int {
 func isASCIILetterRune(r rune) bool { return r < utf8.RuneSelf && isASCIILetter(byte(r)) }
 
 // StripUnsafeLinks 只放行 https:// 連結;其他協定換成 [連結已移除](markdown 形式保留文字)。
-// markdown 圖片 ![文字](URL) 不論協定一律換成「文字 [圖片已移除]」。
+// markdown 圖片(各種 CommonMark 寫法與 HTML 的 <img>)不論協定一律換成「文字 [圖片已移除]」。
+//
+// 步驟:整理 markdown 圖片與行內連結(stripInline)→ HTML 圖片 → autolink → 裸連結(stripBare)→ 補洞(breakLeftovers)
+// → 再清一次裸連結 → 再補一次洞 → 其他 HTML 標籤的 < 換成 &lt;(escapeHTMLTags)。
+// 前四步負責好讀的輸出;補洞只插空白,保證結果沒有 ![、沒有指向其他協定的 ]( 與參考式定義,
+// 前面幾步漏掉的寫法、或移除標記跟後文拼出來的新語法都在這裡斷開。換 &lt; 放最後:要以補洞後的最後文字判斷
+// 哪些 < 是 <https://…>(到第一個 > 為止,可以有空白,不含 <);&lt; 不含方括號,不會拼出新的連結或圖片。寧可多拿,不可少拿。
 func StripUnsafeLinks(text string) string {
+	s := stripInline(text)
+	s = stripHTMLImages(s)
+	s = stripAutolinks(s)
+	s = stripBare(s)
+	// 補洞插的空白可能切開 https 裸連結的尾巴,露出後面的 http://(GFM 會自動連結):再清一次裸連結。
+	// 移除標記接 ( 可能拼出新的 ](,所以最後再補一次洞。兩步都線性。
+	s = stripBare(breakLeftovers(s))
+	return escapeHTMLTags(breakLeftovers(s))
+}
+
+// ── markdown 圖片與行內連結 ──
+
+type textEdit struct {
+	at, end int
+	repl    string
+}
+
+func applyEdits(s string, eds []textEdit) string {
+	if len(eds) == 0 {
+		return s
+	}
+	slices.SortFunc(eds, func(a, b textEdit) int { return a.at - b.at })
 	var b strings.Builder
 	last := 0
-	for _, m := range mdLink.FindAllStringSubmatchIndex(text, -1) {
-		if m[0] > last && text[m[0]-1] == '!' {
-			b.WriteString(text[last : m[0]-1])
-			b.WriteString(text[m[2]:m[3]] + " " + removedImage)
-			last = m[1]
+	for _, e := range eds {
+		b.WriteString(s[last:e.at])
+		b.WriteString(e.repl)
+		last = e.end
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// stripInline 用方括號堆疊找出每組 [文字] 與 ![文字](CommonMark 的配對方式,認反斜線跳脫,文字可跨行、可含成對的方括號):
+//   - ![文字] 一律是圖片:![文字] 連同後面的 (網址 "標題") 或 [參考] 換成「文字 [圖片已移除]」。後面接的東西解析不了也照樣拿掉 ![。
+//     ! 前面有反斜線也當圖片(寧可多拿)。
+//   - [文字](網址 "標題") 解析得出來、網址解碼後不是 https:// → 「文字 [連結已移除]」;是 https 就原樣保留。
+//   - 其他([文字] 後面不接括號、括號解析不了)不動,交給 breakLeftovers。
+//
+// 每個位置最多被一組括號處理一次;解析括號時巢狀深度上限 32(同 cmark),整體是線性時間。
+func stripInline(s string) string {
+	type opener struct {
+		pos int
+		img bool
+	}
+	var stack []opener
+	var eds []textEdit
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++ // 被跳脫的字元(含 \[、\])不是語法
+		case '[':
+			stack = append(stack, opener{i, i > 0 && s[i-1] == '!'})
+		case ']':
+			if len(stack) == 0 {
+				continue
+			}
+			o := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			end, dest, ok := inlineTrailer(s, i+1)
+			switch {
+			case o.img:
+				if !ok {
+					end = refLabelEnd(s, i+1)
+				}
+				eds = append(eds, textEdit{o.pos - 1, o.pos + 1, ""}, textEdit{i, end, " " + removedImage})
+			case !ok:
+				continue
+			case !isHTTPS(decodeDest(dest)):
+				eds = append(eds, textEdit{o.pos, o.pos + 1, ""}, textEdit{i, end, " " + removedLink})
+			}
+			i = end - 1 // 括號裡是網址與標題,不是 markdown
+		}
+	}
+	return applyEdits(s, eds)
+}
+
+// inlineTrailer 解析 s[p:] 開頭的 (網址 "標題")(CommonMark 的行內連結尾巴),回結尾位置與網址原文。
+// 空白比 CommonMark 寬:任何 JS 空白、不限換行數(解析得出來的越多,拿掉的越多)。
+func inlineTrailer(s string, p int) (end int, dest string, ok bool) {
+	if p >= len(s) || s[p] != '(' {
+		return 0, "", false
+	}
+	i := skipJSSpace(s, p+1)
+	if i < len(s) && s[i] == '<' {
+		j := i + 1
+		for ; j < len(s) && s[j] != '>'; j++ {
+			if s[j] == '\\' {
+				j++
+			} else if s[j] == '\n' || s[j] == '\r' || s[j] == '<' {
+				return 0, "", false
+			}
+		}
+		if j >= len(s) {
+			return 0, "", false
+		}
+		dest, i = s[i+1:j], j+1
+	} else {
+		depth, j := 0, i
+	scan:
+		for ; j < len(s); j++ {
+			switch c := s[j]; {
+			case c == '\\':
+				j++
+			case c == '(':
+				if depth++; depth > 32 {
+					return 0, "", false
+				}
+			case c == ')':
+				if depth == 0 {
+					break scan
+				}
+				depth--
+			case c <= ' ' || c == 0x7f:
+				break scan
+			}
+		}
+		if j = min(j, len(s)); depth != 0 {
+			return 0, "", false
+		}
+		dest, i = s[i:j], j
+	}
+	k := skipJSSpace(s, i)
+	if k > i && k < len(s) && (s[k] == '"' || s[k] == '\'' || s[k] == '(') {
+		open, closer := s[k], s[k]
+		if open == '(' {
+			closer = ')'
+		}
+		m := k + 1
+		for ; m < len(s) && s[m] != closer; m++ {
+			if s[m] == '\\' {
+				m++
+			} else if open == '(' && s[m] == '(' {
+				return 0, "", false
+			}
+		}
+		if m >= len(s) {
+			return 0, "", false
+		}
+		k = skipJSSpace(s, m+1)
+	}
+	if k < len(s) && s[k] == ')' {
+		return k + 1, dest, true
+	}
+	return 0, "", false
+}
+
+// refLabelEnd:s[p:] 開頭是 [參考] 或 [] 時回它的結尾,否則回 p。
+func refLabelEnd(s string, p int) int {
+	if p >= len(s) || s[p] != '[' {
+		return p
+	}
+	for j := p + 1; j < len(s); j++ {
+		switch s[j] {
+		case '\\':
+			j++
+		case '[':
+			return p
+		case ']':
+			return j + 1
+		}
+	}
+	return p
+}
+
+func skipJSSpace(s string, i int) int {
+	for i < len(s) {
+		r, w := utf8.DecodeRuneInString(s[i:])
+		if !IsJSSpace(r) {
+			break
+		}
+		i += w
+	}
+	return i
+}
+
+// decodeDest 照 CommonMark 把網址的反斜線跳脫(只跳脫 ASCII 標點)與 HTML entity 解開,再判斷協定。
+// 先解反斜線再解 entity 會把 \&#104; 多解一次:畫面看到的是字面的 &,網址成了沒有協定的相對路徑,不會因此多放行危險連結。
+func decodeDest(d string) string {
+	if strings.IndexByte(d, '\\') >= 0 {
+		var b strings.Builder
+		for i := 0; i < len(d); i++ {
+			if d[i] == '\\' && i+1 < len(d) && isASCIIPunct(d[i+1]) {
+				i++
+			}
+			b.WriteByte(d[i])
+		}
+		d = b.String()
+	}
+	return html.UnescapeString(d)
+}
+
+func isASCIIPunct(c byte) bool {
+	return c >= '!' && c <= '/' || c >= ':' && c <= '@' || c >= '[' && c <= '`' || c >= '{' && c <= '~'
+}
+
+// ── HTML 圖片與 autolink ──
+
+// htmlImg:<img 與 <image(HTML 解析器把 <image> 當成 <img>),只摺 ASCII 大小寫。
+var htmlImg = regexp.MustCompile(`<` + asciiCI("im") + `(?:` + asciiCI("g") + `|` + asciiCI("age") + `)`)
+
+// stripHTMLImages 把 <img …> 從 < 到第一個 > 換成 [圖片已移除];沒有 > 就只換標籤名。
+// 屬性引號裡的 > 會讓它提早結束,剩下的只是文字,標籤已經沒了。
+func stripHTMLImages(s string) string {
+	var b strings.Builder
+	last, noGT := 0, false
+	for _, m := range htmlImg.FindAllStringIndex(s, -1) {
+		if m[0] < last || m[1] < len(s) && (isASCIILetter(s[m[1]]) || s[m[1]] >= '0' && s[m[1]] <= '9' || s[m[1]] == '-') {
+			continue // 在上一個標籤裡,或是別的標籤名(<imgx>、<images>)
+		}
+		end := m[1]
+		if !noGT {
+			if j := strings.IndexByte(s[m[1]:], '>'); j >= 0 {
+				end += j + 1
+			} else {
+				noGT = true // 後面都沒有 >:不再找,維持線性時間
+			}
+		}
+		b.WriteString(s[last:m[0]])
+		b.WriteString(removedImage)
+		last = end
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// autolink:CommonMark 的 <協定:…>(協定 2–32 字元)與 <email>(畫面會變成 mailto: 連結)。
+var autolink = regexp.MustCompile(`<[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\x00-\x20<>]*>|<[a-zA-Z0-9.!#$%&'*+/=?^_` + "`" +
+	`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*>`)
+
+// stripAutolinks 把不是 https 的 autolink 整個換成 [連結已移除]。autolink 裡沒有跳脫與 entity,原文就是網址。
+func stripAutolinks(s string) string {
+	return autolink.ReplaceAllStringFunc(s, func(m string) string {
+		if isHTTPS(m[1:]) {
+			return m
+		}
+		return removedLink
+	})
+}
+
+// httpsAutolink:stripAutolinks 之後留下的 <https://…>:autolink,或角括號裡的連結目的地(可以有空白)。
+// <https: 開頭的一定不是 HTML 標籤(標籤名稱不能有 :),所以空白也放行;到第一個 > 為止,不含 <、換行與 NUL。
+var httpsAutolink = regexp.MustCompile(`^<` + asciiCI("https") + `://[^\x00\r\n<>]*>`)
+
+// escapeHTMLTags 把每個 HTML 標籤、註解、宣告、處理指令開頭的 <(後面接 ASCII 字母、/、!、?)換成 &lt;,
+// 畫面當文字顯示,不會渲染成元素。會自動載入的不只 <img>(<video poster>、srcset、<object data>、background、
+// style 的 url() …),列黑名單列不完,所以原始 HTML 一律不渲染。https 的 autolink 與角括號連結目的地(<https://…>,可以有空白)不動;a < b 這類一般的 < 不動。
+// code span 與程式碼區塊裡的 < 也會被換,那裡會顯示成字面的 &lt;(寧可多換)。
+func escapeHTMLTags(s string) string {
+	var b strings.Builder
+	last := 0
+	for i := 0; i+1 < len(s); i++ {
+		if c := s[i+1]; s[i] != '<' || !isASCIILetter(c) && c != '/' && c != '!' && c != '?' {
 			continue
 		}
-		b.WriteString(text[last:m[0]])
-		if isHTTPS(text[m[4]:m[5]]) {
-			b.WriteString(text[m[0]:m[1]])
-		} else {
-			b.WriteString(text[m[2]:m[3]] + " " + removedLink)
+		if m := httpsAutolink.FindStringIndex(s[i:]); m != nil {
+			i += m[1] - 1 // autolink 裡沒有 <,跳過不會漏掉標籤
+			continue
 		}
-		last = m[1]
+		b.WriteString(s[last:i])
+		b.WriteString("&lt;")
+		last = i + 1
 	}
-	b.WriteString(text[last:])
-	s := b.String()
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
 
-	b.Reset()
-	last = 0
+// ── 補洞 ──
+
+// targetWindow:判斷協定時最多看網址開頭幾個 bytes。https:// 寫成 entity 也遠小於這個長度。
+const targetWindow = 512
+
+// unsafeTarget:rest 是 ]( 或 ]: 後面的文字。跳過空白與 >(引用區塊的續行)、一個 <,解碼開頭一段後:
+// 是 https:// → 安全;// 開頭(各種斜線)或有協定 → 危險;其他(相對路徑、一般文字)→ 不動。
+// 照瀏覽器解析網址的方式去掉開頭的控制字元與空白、刪掉 tab 與換行。
+// rest(網址加上後面整段訊息)超過窗口又沒證明是 https → 一律危險:開頭塞滿會被去掉的填充字元(entity 空白、控制字元)時,
+// 窗口裡看不到協定;窗口切在 entity、反斜線跳脫中間也判斷不準。代價是短的相對路徑後面接長段落也會被斷開(寧可多拿)。
+func unsafeTarget(rest string) bool {
+	rest = strings.TrimLeftFunc(rest, func(r rune) bool { return r == '>' || IsJSSpace(r) })
+	rest = strings.TrimPrefix(rest, "<")
+	cut := len(rest) > targetWindow
+	if cut {
+		rest = rest[:targetWindow]
+	}
+	d := strings.Map(func(r rune) rune {
+		if r == '\t' || r == '\n' || r == '\r' {
+			return -1
+		}
+		return r
+	}, decodeDest(rest))
+	d = strings.TrimLeft(d, "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x0b\x0c\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f ")
+	switch {
+	case isHTTPS(d):
+		return false
+	case cut:
+		return true
+	case len(d) >= 2 && (d[0] == '/' || d[0] == '\\') && (d[1] == '/' || d[1] == '\\'):
+		return true
+	case d == "" || !isASCIILetter(d[0]):
+		return false
+	}
+	for i := 1; i < len(d); i++ {
+		switch c := d[i]; {
+		case c == ':':
+			return true
+		case !isASCIILetter(c) && (c < '0' || c > '9') && c != '+' && c != '-' && c != '.':
+			return false
+		}
+	}
+	return false
+}
+
+// breakLeftovers 在三種地方插一個空白,其他不動:
+//   - 每個 ![ → ! [:CommonMark 的圖片一定是 ! 緊接 [。
+//   - ]( 後面的網址危險(unsafeTarget),或括號解析得出來、網址不是 https → ] (:行內連結一定是 ] 緊接 (。
+//     不管前面有沒有配對的 [、有沒有被 code span 擋住。
+//   - 任何位置(不限行首:腳註、定義清單、task list 裡的定義照樣生效)的 [標籤]: 後面網址危險 → [標籤] ::參考式定義一定是 ] 緊接 :。
+//     定義的網址可以在下一行。標籤可跨行、不含沒跳脫的 [。
+//
+// 只插空白,不會拼出新的 ![、]( 或 ]:。插的空白緊接在 ] 或 ! 之後,改不了任何網址開頭的協定判斷,
+// 所以補完之後不會有危險的 ](、定義或 ![(leftoverCuts(結果, false) 一定是空的)。
+// 「解析得出來的非 https」那條只是盡量:插了空白可能讓前面一組括號變得解析得出來,留下指向相對路徑的連結。
+func breakLeftovers(s string) string {
+	cuts := leftoverCuts(s, true)
+	if len(cuts) == 0 {
+		return s
+	}
+	slices.Sort(cuts)
+	cuts = slices.Compact(cuts)
+	var b strings.Builder
+	last := 0
+	for _, at := range cuts {
+		b.WriteString(s[last:at])
+		b.WriteByte(' ')
+		last = at
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// leftoverCuts 回 breakLeftovers 要插空白的位置(沒排序)。relative 為 false 時只看危險的網址,不看解析得出來的相對路徑。
+func leftoverCuts(s string, relative bool) []int {
+	var cuts []int
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		// 跳脫的 [ 不會開始定義,不從它開新的掃描:defLabelEnd 會跳過它往後掃,從每個 \[ 都掃一次會變成二次方。
+		// \\ 一起跳過,後面的 [ 才是沒跳脫的。\! 不跳過(被跳脫的 ! 照樣當圖片處理)。
+		if c == '\\' && i+1 < len(s) && (s[i+1] == '[' || s[i+1] == '\\') {
+			i++
+			continue
+		}
+		switch {
+		case c == '!' && i+1 < len(s) && s[i+1] == '[':
+			cuts = append(cuts, i+1)
+		case c == ']' && i+1 < len(s) && s[i+1] == '(' && (unsafeTarget(s[i+2:]) || relative && parsedNotHTTPS(s, i+1)):
+			cuts = append(cuts, i+1)
+		case c == '[': // 不限行首:腳註、定義清單、task list 等 container 裡的定義照樣生效
+			if j := defLabelEnd(s, i); j >= 0 && unsafeTarget(s[j+2:]) {
+				cuts = append(cuts, j+1)
+			}
+		}
+	}
+	return cuts
+}
+
+// parsedNotHTTPS:s[p:] 是解析得出來的 (網址 "標題"),網址不是 https。stripInline 會把這種連結整理掉,
+// 還留到這裡的是前面沒配到 [ 的(例如接在移除標記後面),一樣不能留下非 https 的連結。
+func parsedNotHTTPS(s string, p int) bool {
+	_, dest, ok := inlineTrailer(s, p)
+	return ok && !isHTTPS(decodeDest(dest))
+}
+
+// defLabelEnd:s[i] 是 [ 時找標籤結尾的 ],後面要緊接 :;遇到沒跳脫的 [ 或找不到 → -1。
+// 下一個沒跳脫的 [ 會中止掃描,leftoverCuts 也不從跳脫的 [ 開始掃,所以各次掃描不重疊,整體線性。
+func defLabelEnd(s string, i int) int {
+	for j := i + 1; j < len(s); j++ {
+		switch s[j] {
+		case '\\':
+			j++
+		case '[':
+			return -1
+		case ']':
+			if j+1 < len(s) && s[j+1] == ':' {
+				return j
+			}
+			return -1
+		}
+	}
+	return -1
+}
+
+// ── 裸連結 ──
+
+// stripBare 把沒包成 markdown 的連結(bareHead 開頭)不是 https 的換成 [連結已移除]。照 JS 正規式的語意(見 bareHead)。
+func stripBare(s string) string {
+	var b strings.Builder
+	last := 0
 	for p := 0; p <= len(s); {
 		loc := bareHead.FindStringSubmatchIndex(s[p:])
 		if loc == nil {

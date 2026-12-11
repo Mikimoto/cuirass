@@ -267,7 +267,15 @@ func TestGoogleProvider(t *testing.T) {
 		eq(t, msg.StopReason, "error")
 	})
 
-	// 審查 Important #1 的對照:google 沒有「型別不符就略過」的路徑,解不進 struct 一律 error
+	// Copilot PR #24:"error":null 當成沒有錯誤(很多 API 在正常事件送 null),工具呼叫照常完成。
+	t.Run("error 是 null → 照常完成", func(t *testing.T) {
+		body := `data: {"error":null,"candidates":[{"content":{"parts":[{"functionCall":{"name":"a","args":{}}}]},"finishReason":"STOP"}]}` + "\n\n"
+		client, _ := capture(t, func() *http.Response { return response(200, body, nil) })
+		_, msg := run(ctx, req(), client)
+		eq(t, msg.StopReason, "toolUse")
+	})
+
+	// 審查 Important #1 的對照:google 沒有「型別不符就略過」的路徑,解不進 struct 或 args 不是物件一律 error
 	t.Run("合法 JSON 型別不符 → error,不略過", func(t *testing.T) {
 		ok := `data: {"candidates":[{"content":{"parts":[{"text":"x"}]},"finishReason":"STOP"}]}` + "\n\n"
 		for _, bad := range []string{
@@ -342,5 +350,105 @@ func TestLocalDialsLoopbackOnly(t *testing.T) {
 	}
 	if done == nil || done.StopReason != "error" || !strings.Contains(done.ErrorMessage, repository.ErrNotLoopback.Error()) {
 		t.Fatalf("%#v", done)
+	}
+}
+
+// 審查 M-f:沒收到 finishReason 就結束、串流裡的 error 物件、STOP/MAX_TOKENS 以外的結束原因,都以 error 結束,
+// 工具呼叫不會被當成正常回答執行(usecase 遇到 error 不執行工具)。
+func TestGoogleStreamIncomplete(t *testing.T) {
+	ctx := context.Background()
+	call := `data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"get_price","args":{}}}]}}]}` + "\n\n"
+	body := func(b string) *http.Client {
+		c, _ := capture(t, func() *http.Response { return response(200, b, nil) })
+		return c
+	}
+	t.Run("沒有 finishReason", func(t *testing.T) {
+		_, msg := run(ctx, req(), body(call))
+		eq(t, msg.StopReason, "error")
+		if !strings.Contains(msg.ErrorMessage, "串流提前結束") {
+			t.Fatal(msg.ErrorMessage)
+		}
+	})
+	t.Run("串流裡的 error 物件:先遮再截", func(t *testing.T) {
+		long := strings.Repeat("😀", 240) + " SECRET-KEY sk-abcdefghijklmnopqrstuvwxyz0123 " + strings.Repeat("x", 900)
+		_, msg := run(ctx, req(), body(call+`data: {"error":{"code":500,"message":"`+long+`","status":"INTERNAL"}}`+"\n\n"+
+			`data: {"candidates":[{"finishReason":"STOP"}]}`+"\n\n"))
+		eq(t, msg.StopReason, "error")
+		if !strings.HasPrefix(msg.ErrorMessage, "INTERNAL: 😀") || entity.UTF16Len(msg.ErrorMessage) > 500 {
+			t.Fatal(msg.ErrorMessage)
+		}
+		for _, frag := range []string{"SECRET-KEY", "sk-", "abcdefgh"} {
+			if strings.Contains(msg.ErrorMessage, frag) {
+				t.Fatalf("留下秘密片段 %q:%s", frag, msg.ErrorMessage)
+			}
+		}
+	})
+	t.Run("error 不是物件:fail-closed", func(t *testing.T) {
+		_, msg := run(ctx, req(), body(`data: {"error":"boom"}`+"\n\n"+`data: {"candidates":[{"finishReason":"STOP"}]}`+"\n\n"))
+		eq(t, msg.StopReason, "error")
+	})
+	for _, reason := range []string{"SAFETY", "MALFORMED_FUNCTION_CALL", "OTHER", "FINISH_REASON_UNSPECIFIED"} {
+		t.Run("finishReason "+reason, func(t *testing.T) {
+			_, msg := run(ctx, req(), body(call+`data: {"candidates":[{"finishReason":"`+reason+`"}]}`+"\n\n"))
+			eq(t, msg.StopReason, "error")
+			if !strings.Contains(msg.ErrorMessage, reason) {
+				t.Fatal(msg.ErrorMessage)
+			}
+		})
+	}
+	t.Run("STOP:照常 toolUse", func(t *testing.T) {
+		_, msg := run(ctx, req(), body(call+`data: {"candidates":[{"finishReason":"STOP"}]}`+"\n\n"))
+		eq(t, msg.StopReason, "toolUse")
+	})
+}
+
+// 審查 M-g 同類:MAX_TOKENS 時帶 functionCall 的回應可能是被截斷的呼叫,以 error 結束,工具不執行。
+func TestGoogleMaxTokensToolCall(t *testing.T) {
+	ctx := context.Background()
+	body := `data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"get_price","args":{}}}]},"finishReason":"MAX_TOKENS"}]}` + "\n\n"
+	client, _ := capture(t, func() *http.Response { return response(200, body, nil) })
+	_, msg := run(ctx, req(), client)
+	eq(t, msg.StopReason, "error")
+	if !strings.Contains(msg.ErrorMessage, "MAX_TOKENS") {
+		t.Fatal(msg.ErrorMessage)
+	}
+	// 對照:沒有 functionCall 的 MAX_TOKENS 照舊 length
+	text := `data: {"candidates":[{"content":{"parts":[{"text":"x"}]},"finishReason":"MAX_TOKENS"}]}` + "\n\n"
+	client, _ = capture(t, func() *http.Response { return response(200, text, nil) })
+	_, msg = run(ctx, req(), client)
+	eq(t, msg.StopReason, "length")
+}
+
+// Copilot PR #24:明確的 "args":null 以 error 結束、不帶工具呼叫(必填欄位不能以 {} 略過);
+// 沒送 args 或 args 是 {} 照常當成空物件。
+func TestGoogleToolCallNullArgs(t *testing.T) {
+	ctx := context.Background()
+	run1 := func(fc string) *entity.Message {
+		body := `data: {"candidates":[{"content":{"parts":[{"functionCall":` + fc + `}]},"finishReason":"STOP"}]}` + "\n\n"
+		client, _ := capture(t, func() *http.Response { return response(200, body, nil) })
+		_, msg := run(ctx, req(), client)
+		return msg
+	}
+	t.Run("args 是 null → error,沒有工具呼叫", func(t *testing.T) {
+		msg := run1(`{"name":"a","args":null}`)
+		eq(t, msg.StopReason, "error")
+		if !strings.Contains(msg.ErrorMessage, "工具呼叫參數是 null") {
+			t.Fatal(msg.ErrorMessage)
+		}
+		for _, p := range msg.Content {
+			if p.Type == entity.PartToolCall {
+				t.Fatalf("不應帶工具呼叫:%+v", p)
+			}
+		}
+	})
+	for name, fc := range map[string]string{
+		"沒送 args → {}":   `{"name":"a"}`,
+		"args 是 {} → {}": `{"name":"a","args":{}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			msg := run1(fc)
+			eq(t, msg.StopReason, "toolUse")
+			eq(t, msg.Content, []entity.Part{{Type: entity.PartToolCall, ID: "a-0", Name: "a", Args: map[string]any{}}})
+		})
 	}
 }

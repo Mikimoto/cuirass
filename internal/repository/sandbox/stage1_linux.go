@@ -38,7 +38,7 @@ func lockAndExec(p lockPlan) error {
 		return errors.New("seccomp:不支援的架構 " + runtime.GOARCH)
 	}
 	// 自己的 pid 在 execve 後不變,工具改自己的額度、排程、親和性、I/O 優先權照常可用
-	if err := seccompApply(seccompFilter(a, uint32(os.Getpid()))); err != nil {
+	if err := seccompApply(seccompFilter(a, uint32(os.Getpid()), p.Effects)); err != nil {
 		return fmt.Errorf("seccomp:%w", err)
 	}
 	if err := cloexecFrom(fdOut + 1); err != nil {

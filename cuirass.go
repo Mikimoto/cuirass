@@ -223,10 +223,11 @@ func NullAudit() AuditSink { return entity.NullAudit() }
 // Redact 用內建規則遮掉文字裡的機密(API key、token 等)。
 func Redact(text string) string { return entity.Redact(text) }
 
-// ResolvePrivacy 判斷 provider 的隱私等級:明填優先(無法辨識的值當 remote);沒明填時有自訂 header 或非 loopback 一律 remote。
+// ResolvePrivacy 判斷 provider 的隱私等級:明填優先(無法辨識的值當 remote);沒明填時有自訂 header、有 API key 或非 loopback 一律 remote。
+// 結果與 CreateProvider 相同(傳入同一份設定的 BaseURL、Privacy、Headers、APIKey)。
 // 第二個回傳值 override = 明填 local 但 baseURL 不是 loopback。
-func ResolvePrivacy(baseURL string, privacy *Privacy, headers map[string]string) (Privacy, bool) {
-	return entity.ResolvePrivacy(baseURL, privacy, headers)
+func ResolvePrivacy(baseURL string, privacy *Privacy, headers map[string]string, apiKey string) (Privacy, bool) {
+	return entity.ResolvePrivacy(baseURL, privacy, headers, apiKey)
 }
 
 // FilterAuditArgs 只留 keys 內的原始型別值給稽核用;字串先遮蔽再壓成單行並截短,物件與陣列丟掉。
@@ -272,7 +273,7 @@ func LeaksPrompt(text, prompt string, allow []string) bool {
 	return entity.LeaksPrompt(text, prompt, allow)
 }
 
-// StripUnsafeLinks 只放行 https:// 連結,其他協定換成 [連結已移除]。
+// StripUnsafeLinks 只放行 https:// 連結,其他協定換成 [連結已移除];markdown 圖片與 <img> 一律換成 [圖片已移除];其他 HTML 標籤的 < 換成 &lt;。
 func StripUnsafeLinks(text string) string { return entity.StripUnsafeLinks(text) }
 
 // NormalizeLeak 是外洩比對前的正規化(NFKC、小寫、去標點與空白等)。

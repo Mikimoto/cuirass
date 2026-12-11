@@ -2,9 +2,11 @@ package entity
 
 import (
 	"encoding/json"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -75,38 +77,104 @@ func hit(n float64, known []float64, isInt bool) bool {
 
 // ExtractNumbers 刻意略過的(output guard 要少誤報,這裡要多遮):黏英文字(TWD600、600USD、1000shares)、
 // K/M/B 後綴(450K、1.05M)、日期/序號裡的數字、個位整數。另跑一輪。
-// 原式:/(?<![\d.])(?<!\d,)(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?!\d)(?:([KkMmBb])(?![A-Za-z]))?/g
+// 不照原式的 lookbehind (?<![\d.])(?<!\d,):接在「.」或「數字,」後面的數字(v.1234、5,1234)也要比對,寧可多遮。
+// 掃描點一定落在非數字字元上(la 組吃掉的是非數字),本體開頭前面不會是數字,所以不需要 lookbehind。
 // 後綴是可選的、而且後綴字母不是數字,不影響本體怎麼停,所以在 Go 裡手動接。
-var looseRule = newLookRule(`(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?P<la>[^\d]|\z)`, func(s string, i int) bool {
-	r, w, ok := prevRune(s, i)
-	if !ok {
-		return true
-	}
-	if isDigit(r) || r == '.' {
-		return false
-	}
-	if r == ',' {
-		return notDigitBefore(s, i-w)
-	}
-	return true
-}, isDigit)
+var looseRule = newLookRule(`(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?P<la>[^\d]|\z)`, nil, nil)
 
-func init() { looseRule.skipAt = skipDigitCommaRun }
+// groupRule:用分隔符號接起來的一整串數字(1.234.567,89、1 234 567、1'234'567、1_234_567)。
+var groupRule = regexp.MustCompile(`\d+(?:[.,'’_ \x{a0}\x{2009}\x{202f}]\d+)+`)
 
-// skipDigitCommaRun:looseRule 的 lookbehind 在 start 不成立時,整段「數字,或前一字元是數字的逗號」都跳過。
-// 這段裡每個位置的前一字元都是數字、或是「前面是數字」的逗號,lookbehind 一定不成立,跳過不會漏遮。
-// 只跳數字的話,12345,234,234,… 每個 ,234 都會讓 RE2 從那裡把整串逗號數字再掃一次 → 二次方。
-// 「,,」的第二個逗號前面不是數字,停在那裡:它後面的數字 lookbehind 成立,要照常比對。
-func skipDigitCommaRun(s string, i int) int {
-	for i < len(s) {
-		c := s[i]
-		if isDigit(rune(c)) || c == ',' && i > 0 && isDigit(rune(s[i-1])) {
-			i++
+// groupHit:整串去掉分隔符號後的整數,以及把最後一個 . 或 , 當小數點的值,任一個命中就算;mults 是整串後面的單位倍數。
+func groupHit(run string, known, mults []float64) bool {
+	i := strings.LastIndexAny(run, ".,")
+	return hitUnit(onlyDigits(run), true, known, mults) || i >= 0 && hitUnit(onlyDigits(run[:i])+"."+onlyDigits(run[i+1:]), false, known, mults)
+}
+
+// hitUnit:digits(只有數字與一個小數點)本身命中,或乘上 mults 任一個倍數後命中(跟寬鬆規則的單位比對一樣)。
+func hitUnit(digits string, isInt bool, known, mults []float64) bool {
+	base := JSNumber(digits)
+	return hit(base, known, isInt) || slices.ContainsFunc(mults, func(m float64) bool {
+		return Matches(base*m, known) || matchesScaled(NumToken{Raw: digits, Base: base}, m, known)
+	})
+}
+
+func onlyDigits(s string) string {
+	return strings.Map(func(r rune) rune {
+		if isDigit(r) {
+			return r
+		}
+		return -1
+	}, s)
+}
+
+// maxGroups:分組子串最多幾段(6 段 = 10^18,超過 float64 能精確表示的範圍,再長的只剩整串比對)。
+const maxGroups = 6
+
+// groupSpans 回傳 run 裡要遮的位置(相對 run 的 byte 區間,遞增、不重疊)。mults 是 run 後面的單位倍數(unitAfter),
+// 只有整串與接到最後一段的子串緊接著單位,才照倍數比對。
+// 整串命中 → 整串。否則從每一段開始,試格式正確的分組子串:第一段 1–3 位、後面每段剛好 3 位、分隔符號一致,
+// 可再接一個不同於分組符號的 . 或 , 與小數段;單一段接 . 或 , 與小數段也算。每個起點取命中的最長那個,各起點的範圍取聯集。
+// 整串會把隔一個分隔符號的鄰近數字也接進來(Q3 1 234 567、1.234.567,89 1.000,00),只比整串會漏。
+// ponytail: 每個起點最多延伸 maxGroups 段,總量線性;更長的分組數字只靠整串比對。
+func groupSpans(run string, known, mults []float64) [][2]int {
+	if groupHit(run, known, mults) {
+		return [][2]int{{0, len(run)}}
+	}
+	// groupRule 保證「一段數字、一個分隔符號」交錯
+	var gs [][2]int
+	var seps []rune
+	for i := 0; ; {
+		j := i
+		for j < len(run) && isDigit(rune(run[j])) {
+			j++
+		}
+		gs = append(gs, [2]int{i, j})
+		if j == len(run) {
+			break
+		}
+		r, w := utf8.DecodeRuneInString(run[j:])
+		seps = append(seps, r)
+		i = j + w
+	}
+	seg := func(i int) string { return run[gs[i][0]:gs[i][1]] }
+	tailMults := func(e int) []float64 { // 只有接到最後一段的子串後面緊接著單位
+		if e == len(gs)-1 {
+			return mults
+		}
+		return nil
+	}
+	var out [][2]int
+	for s := 0; s < len(gs); s++ {
+		last := -1 // 從 s 開始、命中的最長子串的最後一段
+		digits := seg(s)
+		for e := s; e < s+maxGroups && e < len(gs); e++ {
+			if e > s {
+				if len(seg(s)) > 3 || seps[e-1] != seps[s] || len(seg(e)) != 3 {
+					break
+				}
+				digits += seg(e)
+				if hitUnit(digits, true, known, tailMults(e)) {
+					last = e
+				}
+			}
+			if d := e < len(seps) && (seps[e] == '.' || seps[e] == ','); d && (e == s || seps[e] != seps[s]) &&
+				hitUnit(digits+"."+seg(e+1), false, known, tailMults(e+1)) {
+				last = e + 1
+			}
+		}
+		if last < 0 {
 			continue
 		}
-		break
+		// 每個起點都試、命中範圍取聯集:命中的數字可能把鄰居第一段當成小數吃掉(1.234.567,2.345.678),
+		// 從命中後面才接著找會漏掉鄰居剩下的段。起點遞增,跟上一個範圍重疊就合併。
+		if n := len(out); n > 0 && gs[s][0] < out[n-1][1] {
+			out[n-1][1] = max(out[n-1][1], gs[last][1])
+		} else {
+			out = append(out, [2]int{gs[s][0], gs[last][1]})
+		}
 	}
-	return i
+	return out
 }
 
 var suffixMult = map[byte]float64{'k': 1e3, 'K': 1e3, 'm': 1e6, 'M': 1e6, 'b': 1e9, 'B': 1e9}
@@ -114,6 +182,20 @@ var suffixMult = map[byte]float64{'k': 1e3, 'K': 1e3, 'm': 1e6, 'M': 1e6, 'b': 1
 func isASCIILetter(b byte) bool { return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }
 
 type span struct{ at, n int }
+
+// unionSpans 排序並合併重疊或相接的 span,給 spliceAll 用。
+func unionSpans(spans []span) []span {
+	slices.SortFunc(spans, func(a, b span) int { return a.at - b.at })
+	var out []span
+	for _, sp := range spans {
+		if n := len(out); n > 0 && sp.at <= out[n-1].at+out[n-1].n {
+			out[n-1].n = max(out[n-1].n, sp.at+sp.n-out[n-1].at)
+			continue
+		}
+		out = append(out, sp)
+	}
+	return out
+}
 
 // spliceAll 把遞增、不重疊的 span(rune 索引)一次換成 MASK。
 // 每命中一次就 slice 重組整串會變成 O(n) × 命中數 = 二次方;這裡單趟重建。
@@ -180,30 +262,54 @@ func MaskText(text string, set *MaskSet, units ...NumberUnit) string {
 	for _, u := range units {
 		custom[u.Name] = u.Mult
 	}
+	// 每一輪都在兩份文字上比對,命中範圍取聯集後一次換掉:
+	//   - 原文:分組子串先換掉的話,整串帶倍數的金額(1,234,567,890K,由寬鬆規則比對)就比對不到,尾段會留下來。
+	//   - 前面幾輪命中的字逐字換成 ▇ 的文字(字數不變,位置對得上):48,711K 的 48 換掉後,711K 才是獨立的數字。
 	var spans []span
-	for _, t := range ExtractNumbers(text, units...) {
-		if tokenMatches(t, known, units) {
-			spans = append(spans, span{t.Index, utf8.RuneCountInString(t.Raw)})
+	tr, hr := []rune(text), []rune(Half(text))
+	h := string(hr)
+	idx := runeIndexer{s: h}
+	for _, m := range groupRule.FindAllStringIndex(h, -1) {
+		for _, g := range groupSpans(h[m[0]:m[1]], known, unitAfter(h[m[1]:], custom)) {
+			at := idx.index(m[0] + g[0])
+			spans = append(spans, span{at, idx.index(m[0]+g[1]) - at})
 		}
 	}
-	out := spliceAll([]rune(text), spans)
-	h := Half(string(out))
-	idx := runeIndexer{s: h}
-	spans = spans[:0]
-	looseRule.each(h, func(m []int) {
-		digits := h[m[2]:m[3]]
-		base := JSNumber(strings.ReplaceAll(digits, ",", ""))
-		scaled := func(mult float64) bool {
-			return Matches(base*mult, known) || matchesScaled(NumToken{Raw: digits, Base: base}, mult, known)
+	for _, src := range []string{text, blankSpans(tr, spans)} {
+		for _, t := range ExtractNumbers(src, units...) {
+			if tokenMatches(t, known, units) {
+				spans = append(spans, span{t.Index, utf8.RuneCountInString(t.Raw)})
+			}
 		}
-		if hit(base, known, !strings.Contains(digits, ".")) || slices.ContainsFunc(unitAfter(h[m[1]:], custom), scaled) {
-			spans = append(spans, span{idx.index(m[0]), len(digits)})
-		}
-	})
-	return string(spliceAll(out, spans))
+	}
+	for _, src := range []string{h, blankSpans(hr, spans)} {
+		idx := runeIndexer{s: src} // 只能往前走,每份文字各建一個
+		looseRule.each(src, func(m []int) {
+			digits := src[m[2]:m[3]]
+			base := JSNumber(strings.ReplaceAll(digits, ",", ""))
+			scaled := func(mult float64) bool {
+				return Matches(base*mult, known) || matchesScaled(NumToken{Raw: digits, Base: base}, mult, known)
+			}
+			if hit(base, known, !strings.Contains(digits, ".")) || slices.ContainsFunc(unitAfter(src[m[1]:], custom), scaled) {
+				spans = append(spans, span{idx.index(m[0]), utf8.RuneCountInString(digits)})
+			}
+		})
+	}
+	return string(spliceAll([]rune(text), unionSpans(spans)))
 }
 
-// maskValue:toolCall args 裡的字串 MaskText,命中的數字換成 MASK 字串(歷史訊息,不再驗 schema)。
+// blankSpans 把 spans 範圍內的字逐字換成 ▇(不是數字,字數不變),讓後面的比對看到換掉之後的邊界。
+func blankSpans(rs []rune, spans []span) string {
+	out := slices.Clone(rs)
+	for _, sp := range spans {
+		for i := sp.at; i < sp.at+sp.n && i < len(out); i++ {
+			out[i] = '▇'
+		}
+	}
+	return string(out)
+}
+
+// maskValue:toolCall args 裡的字串與鍵名 MaskText,命中的數字換成 MASK 字串(歷史訊息,不再驗 schema)。
 // Go 的 any 可能裝任意型別;不認得的先 JSON 正規化再遮,連 JSON 都轉不了就整個換成 MASK(fail-closed)。
 func maskValue(v any, set *MaskSet, units []NumberUnit) any {
 	switch x := v.(type) {
@@ -223,9 +329,19 @@ func maskValue(v any, set *MaskSet, units []NumberUnit) any {
 		}
 		return out
 	case map[string]any:
+		// 鍵名也遮。遮完撞名時依原鍵排序加 _2、_3…,結果固定(Go map 沒有順序),值不會互蓋。
+		// next 記每個 base 下一個要試的尾碼:試過被占的不再試,N 個鍵撞同一個 base 也是線性。
 		out := make(map[string]any, len(x))
-		for k, e := range x {
-			out[k] = maskValue(e, set, units)
+		next := map[string]int{}
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			base := MaskText(k, set, units...)
+			key := base
+			for _, dup := out[key]; dup; _, dup = out[key] {
+				i := max(next[base], 2)
+				next[base] = i + 1
+				key = base + "_" + strconv.Itoa(i)
+			}
+			out[key] = maskValue(x[k], set, units)
 		}
 		return out
 	}
@@ -236,14 +352,85 @@ func maskValue(v any, set *MaskSet, units []NumberUnit) any {
 	return maskValue(n, set, units)
 }
 
+// MaskedToolName 是 local 訊息裡工具名稱的佔位名:名稱不是這次宣告的工具、或含遮蔽集合裡的數字時換成它。
+const MaskedToolName = "masked_tool"
+
 // MaskMessages 只動 PrivacyOf(m) == local 的訊息(沒標記也是 local);回新切片,不改輸入。
 //   - local 訊息依角色用欄位白名單重建(struct 本身就是白名單;多餘欄位進不來);ErrorMessage 用 MaskText。
-//   - local toolResult:hideResult(toolName) 回 ok → 整則 content 換成那一行。
-//   - text、thinking → MaskText;toolCall.Args → maskValue。thinking 也遮:換模型時會被當一般文字送出。
+//   - local toolResult:hideResult(toolName) 回 ok → 整則 content 換成那一行。hideResult 拿到的是原名。
+//   - text、thinking → MaskText;toolCall.Args → maskValue(鍵名也遮)。thinking 也遮:換模型時會被當一般文字送出。
+//   - 工具名稱(toolCall 與 toolResult 一樣處理,Gemini 靠名稱配對):在 tools 裡、MaskText 不改它才留,否則換成 MaskedToolName;
+//     也出現在 remote 訊息的名稱不換。
+//   - tool call ID:含遮蔽集合的數字、或配對的工具名被換掉(Gemini 的 ID 由名稱組成)時,換成 masked_call_N。
+//     同一個 ID 在整個請求裡換成同一個代號,代號不撞請求裡現有的 ID;也出現在 remote 訊息的 ID 不換
+//     (remote 那則照樣原樣送出,換了反而配不起來)。
 //   - 無法辨識的 part、無法辨識的 role → 丟掉(fail-closed)。
 //
 // hideResult 可為 nil。它若 panic 會往上傳,由呼叫端(送出管線)當成遮蔽失敗處理。units 轉給 MaskText。
-func MaskMessages(messages []Message, set *MaskSet, hideResult func(tool string) (string, bool), units ...NumberUnit) []Message {
+func MaskMessages(messages []Message, set *MaskSet, tools []string, hideResult func(tool string) (string, bool), units ...NumberUnit) []Message {
+	// 也出現在 remote 訊息的名稱不換:remote 那則原樣送出,換了 call 與 result 的名稱就對不上(Gemini 靠名稱配對)。
+	remoteName := map[string]bool{}
+	for _, m := range messages {
+		if PrivacyOf(m) != Remote {
+			continue
+		}
+		if m.Role == RoleToolResult {
+			remoteName[m.ToolName] = true
+		}
+		for _, p := range m.Content {
+			if p.Type == PartToolCall {
+				remoteName[p.Name] = true
+			}
+		}
+	}
+	name := func(n string) string {
+		if remoteName[n] || slices.Contains(tools, n) && MaskText(n, set, units...) == n {
+			return n
+		}
+		return MaskedToolName
+	}
+	// 先走一遍收 ID:哪些要換(依第一次出現的順序)、哪些出現在 remote 訊息、現有的全部 ID。
+	all, remote, leak := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	var order []string
+	note := func(m Message, id, tool string) {
+		all[id] = true
+		if PrivacyOf(m) == Remote {
+			remote[id] = true
+		} else if !leak[id] && (MaskText(id, set, units...) != id || name(tool) != tool) {
+			leak[id] = true
+			order = append(order, id)
+		}
+	}
+	for _, m := range messages {
+		if m.Role == RoleToolResult {
+			note(m, m.ToolCallID, m.ToolName)
+		}
+		for _, p := range m.Content {
+			if p.Type == PartToolCall {
+				note(m, p.ID, p.Name)
+			}
+		}
+	}
+	alias := map[string]string{}
+	n := 0
+	for _, id := range order {
+		if remote[id] {
+			continue
+		}
+		for {
+			n++
+			if a := "masked_call_" + strconv.Itoa(n); !all[a] {
+				alias[id] = a
+				break
+			}
+		}
+	}
+	callID := func(id string) string {
+		if a, ok := alias[id]; ok {
+			return a
+		}
+		return id
+	}
 	maskParts := func(ps []Part) []Part {
 		out := []Part{}
 		for _, p := range ps {
@@ -254,7 +441,7 @@ func MaskMessages(messages []Message, set *MaskSet, hideResult func(tool string)
 				out = append(out, Part{Type: PartThinking, Text: MaskText(p.Text, set, units...), Signature: p.Signature})
 			case PartToolCall:
 				args, _ := maskValue(p.Args, set, units).(map[string]any)
-				out = append(out, Part{Type: PartToolCall, ID: p.ID, Name: p.Name, Args: args, Signature: p.Signature})
+				out = append(out, Part{Type: PartToolCall, ID: callID(p.ID), Name: name(p.Name), Args: args, Signature: p.Signature})
 			}
 		}
 		return out
@@ -268,7 +455,7 @@ func MaskMessages(messages []Message, set *MaskSet, hideResult func(tool string)
 		base := Message{Role: m.Role, Privacy: m.Privacy, Ts: m.Ts}
 		switch m.Role {
 		case RoleToolResult:
-			base.ToolCallID, base.ToolName, base.IsError = m.ToolCallID, m.ToolName, m.IsError
+			base.ToolCallID, base.ToolName, base.IsError = callID(m.ToolCallID), name(m.ToolName), m.IsError
 			if hideResult != nil {
 				if line, ok := hideResult(m.ToolName); ok {
 					base.Content = []Part{{Type: PartText, Text: line}}

@@ -1,4 +1,4 @@
-//go:build test
+//go:build test && cuirass_internal_test
 
 package root_test
 
@@ -100,6 +100,8 @@ func (m e2eAudit) Write(e AuditEvent) bool {
 	*m.out = append(*m.out, e)
 	return true
 }
+
+func init() { extraTools = append(extraTools, e2eGetPrice) }
 
 // e2eGetPrice 是 golden 對話用的工具;名稱、說明、schema 都凍結在 golden 裡,不能改名。
 var e2eGetPrice = ToolDef{

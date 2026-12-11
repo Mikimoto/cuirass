@@ -38,6 +38,7 @@ func demoScript() *[]cuirass.StubStep {
 }
 
 func provider(out io.Writer) (*cuirass.Provider, error) {
+	// macOS 上沙箱裡的工具讀得到啟動時的環境變數,正式環境請改從檔案或鑰匙圈讀金鑰(見 README「7. 沙箱做不到的事」)
 	if key := os.Getenv("ANTHROPIC_API_KEY"); key != "" {
 		return cuirass.CreateProvider(cuirass.ProviderConfig{
 			Name: "claude", API: "anthropic-messages", Model: "claude-sonnet-4-5",

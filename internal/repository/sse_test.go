@@ -125,3 +125,112 @@ func TestFetchWithRetry(t *testing.T) {
 		}
 	})
 }
+
+// endless 每次 Read 都填滿 line 的內容,永遠不回 EOF(模擬惡意或壞掉的伺服器);n 記讀了多少 bytes。
+type endless struct {
+	line string
+	off  int
+	n    int64
+}
+
+func (e *endless) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = e.line[e.off]
+		e.off = (e.off + 1) % len(e.line)
+	}
+	e.n += int64(len(p))
+	return len(p), nil
+}
+
+func parseErr(r io.Reader) (events int, err error) {
+	for _, e := range ParseSSE(r) {
+		if e != nil {
+			return events, e
+		}
+		events++
+	}
+	return events, nil
+}
+
+// 審查 M-h:一行超過 MaxSSELine 時回明確的錯誤,不一直長 buffer。
+func TestParseSSELineLimit(t *testing.T) {
+	long := "data: " + strings.Repeat("x", MaxSSELine) + "\n\n"
+	if _, err := parseErr(strings.NewReader(long)); err == nil || !strings.Contains(err.Error(), "SSE 單行超過") {
+		t.Fatal(err)
+	}
+	// 剛好在上限內(含 "data: ")照常解析
+	ok := "data: " + strings.Repeat("x", MaxSSELine-len("data: ")-1) + "\n\n"
+	if n, err := parseErr(strings.NewReader(ok)); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+}
+
+// 審查 M-h:回應總量超過 MaxSSEBytes 時回明確的錯誤並停止讀取(300 MiB 的回應曾把 heap 推過 1 GB)。
+func TestParseSSETotalLimit(t *testing.T) {
+	src := &endless{line: ": " + strings.Repeat("x", 1<<20) + "\n"} // 註解行:不累積 data
+	_, err := parseErr(src)
+	if !errors.Is(err, ErrSSETooLarge) || !strings.Contains(err.Error(), "SSE 回應超過") {
+		t.Fatal(err)
+	}
+	if src.n > MaxSSEBytes+MaxSSELine {
+		t.Fatalf("超過上限後還在讀:%d bytes", src.n)
+	}
+	// 剛好等於上限的回應照常解析
+	exact := strings.Repeat(": "+strings.Repeat("x", 1<<20-3)+"\n", MaxSSEBytes>>20)
+	if len(exact) != MaxSSEBytes {
+		t.Fatal(len(exact))
+	}
+	if _, err := parseErr(strings.NewReader(exact)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Copilot PR #24:跨過上限的那次讀取裡有完整的結束事件([DONE])時,不能先交出事件再報錯:
+// provider 遇到 [DONE] 就離開迴圈,收不到大小錯誤,會當成正常結束。
+func TestParseSSEOverLimitChunkNotDelivered(t *testing.T) {
+	line := ": " + strings.Repeat("x", 1<<20-3) + "\n"
+	rest := MaxSSEBytes - 5 - (MaxSSEBytes-5)/(1<<20)*(1<<20)
+	filler := strings.Repeat(line, (MaxSSEBytes-5)/(1<<20)) + ": " + strings.Repeat("x", rest-3) + "\n"
+	if len(filler) != MaxSSEBytes-5 {
+		t.Fatal(len(filler))
+	}
+	src := io.MultiReader(strings.NewReader(filler), strings.NewReader("data: x\n\ndata: [DONE]\n\n"))
+	var gotErr error
+	for ev, err := range ParseSSE(src) {
+		if err != nil {
+			gotErr = err
+			break
+		}
+		if ev.Data != "" {
+			t.Fatalf("超過上限的那次讀取交出了事件 %q", ev.Data)
+		}
+	}
+	if !errors.Is(gotErr, ErrSSETooLarge) {
+		t.Fatal(gotErr)
+	}
+}
+
+// Copilot PR #24:前 64 MiB 剛好以 data: [DONE]\r\r 結尾、下一次讀取才超過上限時,Scanner 讀到錯誤後
+// 會把留著等 \n 的 \r 當成空行吐出來,[DONE] 不能在大小錯誤之前交出去。
+func TestParseSSEOverLimitTrailingCR(t *testing.T) {
+	tail := "data: [DONE]\r\r"
+	n := MaxSSEBytes - len(tail)
+	line := ": " + strings.Repeat("x", 1<<20-3) + "\n"
+	full := n / len(line)
+	filler := strings.Repeat(line, full) + ": " + strings.Repeat("x", n-full*len(line)-3) + "\n"
+	if len(filler)+len(tail) != MaxSSEBytes {
+		t.Fatal(len(filler) + len(tail))
+	}
+	src := io.MultiReader(strings.NewReader(filler+tail), strings.NewReader("data: more\n\n"))
+	var gotErr error
+	for ev, err := range ParseSSE(src) {
+		if err != nil {
+			gotErr = err
+			break
+		}
+		t.Fatalf("超過上限前交出了事件 %q", ev.Data)
+	}
+	if !errors.Is(gotErr, ErrSSETooLarge) {
+		t.Fatal(gotErr)
+	}
+}

@@ -1,6 +1,6 @@
 ---
 id: tool-fs-write
-tests: [TestOpenDirRootHandleSurvivesSwap, TestOpenDirRootNoFdDir, TestOpenDirRootFIFOSwapped, TestFSWriterCreatesAndOverwrites, TestFSWriterBlocksEscape, TestFSWriterRejectsNonRegularTarget, TestFSWriterReadOnlyTarget, TestFSWriterSizeAndUTF8, TestFSWriterMissingParent, TestFSWriterFailureKeepsTarget, TestFSWriterValidity, TestFSWriterAuditsSuccess, TestFSWriterAfterClose, TestFSWriterBadDirs, TestFSWriterModes, TestFSWriterBlocksFIFOTarget, TestFSWriteViaNew, TestWriteRevokedAfterCall, TestWriteChecksTurnCtx, TestWriteRevokedAfterTurnEnds, TestWriteDeniedWithoutEffect, TestFSWriteToolGetsFS, TestValidityFrom, TestFSWriterParentSwapped, TestFSWriterBlocksFIFOParent, TestWriteRevokedInErrorMethod, TestFSWriterTempPrivate, TestFSWriterReadOnlyDir]
+tests: [TestOpenDirRootHandleSurvivesSwap, TestOpenDirRootNoFdDir, TestOpenDirRootFIFOSwapped, TestFSWriterCreatesAndOverwrites, TestFSWriterBlocksEscape, TestFSWriterRejectsNonRegularTarget, TestFSWriterReadOnlyTarget, TestFSWriterSizeAndUTF8, TestFSWriterMissingParent, TestFSWriterFailureKeepsTarget, TestFSWriterValidity, TestFSWriterAuditsSuccess, TestFSWriterAfterClose, TestFSWriterBadDirs, TestFSWriterModes, TestFSWriterBlocksFIFOTarget, TestFSWriteViaNew, TestWriteRevokedAfterCall, TestWriteChecksTurnCtx, TestWriteRevokedAfterTurnEnds, TestWriteDeniedWithoutEffect, TestFSWriteToolGetsFS, TestValidityFrom, TestFSWriterParentSwapped, TestFSWriterBlocksFIFOParent, TestWriteRevokedInErrorMethod, TestFSWriterTempPrivate, TestFSWriterReadOnlyDir, TestSandboxToolCannotChmod]
 behaviors: [fs-write-allowlist]
 ---
 # 宣告 `EffectsFSWrite` 的工具透過 `ToolCtx.Write` 只能寫 `Policy.WriteDirs` 裡的一般檔案
@@ -19,7 +19,7 @@ behaviors: [fs-write-allowlist]
 3. 路徑比對與 `tc.FS` 相同：對每個資料夾算 `filepath.Rel(dir, path)`，取第一個 `filepath.IsLocal` 且不是 `.` 的資料夾，由它的 `os.Root` 操作。相對路徑、資料夾本身、不在任何 `WriteDirs` 下，一律擋。
 4. 目標已存在時：
    - 必須是一般檔案（`Root.Lstat`，不跟 symlink）。資料夾、symlink、FIFO、裝置檔一律擋。
-   - 這個行程不能寫入目標（先以不截斷的方式開來寫試試；Unix 加 `O_NONBLOCK`），或擁有者沒有寫入權限（例如 0444，root 也擋）→ 回錯 `目標檔唯讀`，不蓋掉。只看權限位元不夠：別人的 0644 檔放在可寫的資料夾裡，`Rename` 照樣蓋得掉。
+   - 這個行程不能寫入目標（先以不截斷的方式開來寫試試；Unix 加 `O_NONBLOCK`），或擁有者沒有寫入權限（例如 0444，root 也擋）→ 回錯 `目標檔唯讀`，不蓋掉。只看權限位元不夠：別人的 0644 檔放在可寫的資料夾裡，`Rename` 照樣蓋得掉。工具不能先把目標改成可寫再呼叫 `tc.Write`：沙箱裡 `exec` 以外的工具改不了檔案權限（見 `tool-sandbox`）。
 5. 上層資料夾必須已存在，不存在回錯 `寫檔失敗`；框架不建資料夾。上層路徑不是資料夾（例如 FIFO）回 `blocked path`；開啟方式與 `ReadDirs` 相同：Linux、macOS 上確認與開啟之間被換成 FIFO（例如 `exec` 工具在 `WriteDirs` 裡掉包）也回 `blocked path`，不會卡住；其他 Unix 或 Linux 沒掛 `/proc` 時，這段空檔仍可能讓這次寫入卡住。上層資料夾在寫入開始時釘住：之後的檢查、暫存檔、改名、清理都對著同一個資料夾。途中這個資料夾被搬走或換掉，寫入照樣進原本那個資料夾，不留暫存檔。
 6. 原子寫入：在目標的同一個資料夾以 `O_CREATE|O_EXCL` 建立名稱以 `.cuirass-tmp-` 開頭的暫存檔。暫存檔一律以 0600 建立。寫入、`Sync` 之後再檢查一次有效期與 `ctx.Err()`，通過才對 handle 改成最終權限，再 `Close`，最後 `Root.Rename` 蓋過目標。最終權限：覆寫時是原檔的 `0777` 位元（不帶 setuid、setgid、sticky）；新檔是 0644 套用這個行程的 umask，做法是先建一個同樣以 `.cuirass-tmp-` 開頭的空探測檔看系統給的權限，看完就刪。
 7. 第 6 步開始之後任何一步失敗都刪掉暫存檔、回錯，目標檔的內容與權限維持原樣。

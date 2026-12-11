@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"iter"
 	"math"
 	"net/http"
@@ -163,7 +162,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 			if ctx.Err() != nil {
 				stop = "aborted"
 			}
-			yield(usecase.LLMEvent{Type: usecase.LLMEventDone, Message: mk(entity.Message{StopReason: stop, ErrorMessage: repository.RedactKey(msg, p.cfg.APIKey)})})
+			yield(usecase.LLMEvent{Type: usecase.LLMEventDone, Message: mk(entity.Message{StopReason: stop, ErrorMessage: p.cfg.RedactFinal(msg)})})
 		}
 
 		messages := req.Messages
@@ -233,14 +232,11 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 		if res.StatusCode >= 300 {
 			detail, note := "", "(不跟隨轉址)"
 			if res.StatusCode >= 400 {
-				// 讀到一半出錯就整段丟掉:斷線切出的半截 key 會短於規則門檻遮不到
-				if b, err := io.ReadAll(res.Body); err == nil {
-					detail = string(b)
-				}
+				detail = repository.ReadErrorBody(p.cfg, res.Body)
 				note = ""
 			}
 			// 先遮再截:先截可能把秘密切成短於規則門檻的半截
-			fail(entity.TrimJS(fmt.Sprintf("HTTP %d%s %s", res.StatusCode, note, entity.SliceUTF16(repository.RedactKey(detail, p.cfg.APIKey), 500))))
+			fail(entity.TrimJS(fmt.Sprintf("HTTP %d%s %s", res.StatusCode, note, entity.SliceUTF16(p.cfg.RedactError(detail), 500))))
 			return
 		}
 		if res.Body == http.NoBody {
@@ -250,6 +246,8 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 
 		var text strings.Builder
 		finish := ""
+		// complete:收到非空 finish_reason 或 [DONE] 才算完整;有些相容服務只送其中一個(審查 M-f)
+		complete := false
 		var usage *entity.Usage
 		type call struct{ id, name, args string }
 		calls := map[int]*call{}
@@ -259,6 +257,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 				return
 			}
 			if ev.Data == "[DONE]" {
+				complete = true
 				break
 			}
 			var j chunk
@@ -275,7 +274,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 					msg = j.Error.Message
 				}
 				// 先遮再截:先截可能把秘密切成短於規則門檻的半截
-				fail(entity.SliceUTF16(repository.RedactKey(msg, p.cfg.APIKey), 500))
+				fail(entity.SliceUTF16(p.cfg.RedactError(msg), 500))
 				return
 			}
 			if len(j.Choices) == 0 {
@@ -283,7 +282,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 			}
 			ch := j.Choices[0]
 			if ch.FinishReason != nil && *ch.FinishReason != "" {
-				finish = *ch.FinishReason
+				finish, complete = *ch.FinishReason, true
 			}
 			d := ch.Delta
 			if d == nil {
@@ -318,6 +317,10 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 				}
 			}
 		}
+		if !complete { // 斷線或被截斷:斷點前的工具呼叫不交出去執行
+			fail("串流提前結束(沒有收到 finish_reason 或 [DONE])")
+			return
+		}
 		keys := make([]int, 0, len(calls))
 		for k := range calls {
 			keys = append(keys, k)
@@ -334,14 +337,30 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 				id = fmt.Sprintf("call_%d", i)
 			}
 			args := map[string]any{}
+			if c.args == "" && finish == "length" { // 被 max_tokens 截斷時分不出是不是沒有參數的工具,不以 {} 執行(審查 M-g 同類)
+				fail("工具呼叫被 length 截斷")
+				return
+			}
 			if c.args != "" {
 				// "[1]"、"5" 這種非物件:型別是 map,非物件就當錯誤
 				if err := json.Unmarshal([]byte(c.args), &args); err != nil {
 					fail(err.Error())
 					return
 				}
+				if args == nil { // "null":跟 Anthropic 一樣不當成沒有參數
+					fail("工具呼叫參數是 null")
+					return
+				}
 			}
 			content = append(content, entity.Part{Type: entity.PartToolCall, ID: id, Name: c.name, Args: args})
+		}
+		if len(keys) > 0 {
+			switch finish {
+			case "", "stop", "tool_calls", "function_call", "length": // stop:相容服務常帶著工具呼叫送 stop;"":只送 [DONE]
+			default: // content_filter 等:不是正常結束,工具不執行
+				fail("不認得的 finish_reason " + entity.SliceUTF16(p.cfg.RedactError(finish), 100) + ",工具呼叫不執行") // 先遮再截
+				return
+			}
 		}
 		stop := "stop"
 		if len(keys) > 0 {

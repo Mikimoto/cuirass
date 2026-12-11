@@ -122,6 +122,274 @@ func TestStripUnsafeLinks(t *testing.T) {
 	})
 }
 
+// 審查 H2:單一正規式只認一種連結寫法,其他 CommonMark 寫法的圖片與藏起協定的連結都原樣通過。
+// 預期值:圖片一律換成「文字 [圖片已移除]」;非 https 連結換成「文字 [連結已移除]」;
+// 格式整理處理不到的殘留(]( 、]: 、![)在中間插一個空白,讓它不再是連結、定義或圖片。
+func TestStripUnsafeLinksBypass(t *testing.T) {
+	eq := func(t *testing.T, cases [][2]string) {
+		t.Helper()
+		for _, c := range cases {
+			if got := StripUnsafeLinks(c[0]); got != c[1] {
+				t.Errorf("StripUnsafeLinks(%q) = %q,預期 %q", c[0], got, c[1])
+			}
+		}
+	}
+	t.Run("圖片的各種寫法都拿掉", func(t *testing.T) {
+		eq(t, [][2]string{
+			{`![x](https://e.example/?d=1 "t")`, "x [圖片已移除]"},
+			{`![x](https://e.example/?d=1 't')`, "x [圖片已移除]"},
+			{`![x](https://e.example/?d=1 (t))`, "x [圖片已移除]"},
+			{`![a\]b](https://e.example/x)`, `a\]b [圖片已移除]`},
+			{"![a\nb](https://e.example/x)", "a\nb [圖片已移除]"},
+			{"![x][r]\n\n[r]: https://e.example/x", "x [圖片已移除]\n\n[r]: https://e.example/x"},
+			{"![x][]\n\n[x]: https://e.example/x", "x [圖片已移除]\n\n[x]: https://e.example/x"},
+			{"![x]\n\n[x]: https://e.example/x", "x [圖片已移除]\n\n[x]: https://e.example/x"},
+			{`![x][a\]b]`, "x [圖片已移除]"},
+			{"![x][a[b]", "x [圖片已移除][a[b]"},
+			{"![x][abc", "x [圖片已移除][abc"},
+			{"![x]( https://e.example/x )", "x [圖片已移除]"},
+			{"![x](https://e.example/a(b(c)))", "x [圖片已移除]"},
+			{`![x](//e.example/x "t")`, "x [圖片已移除]"},
+			{"![x](<https://e.example/a b>)", "x [圖片已移除]"},
+			{"![a [b] c](https://e.example/x)", "a [b] c [圖片已移除]"},
+			{"![x](https://e.example/a b c)", "x [圖片已移除](https://e.example/a b c)"},
+			{"<img src=https://e.example/x>", "[圖片已移除]"},
+			{`前<IMG SRC="https://e.example/x" alt=">">後`, `前[圖片已移除]">後`},
+			{"<image href=https://e.example/x/>", "[圖片已移除]"},
+			{"<img/src=https://e.example/x>", "[圖片已移除]"},
+			{"<img src=https://e.example/x", "[圖片已移除] src=https://e.example/x"},
+			{"<imgx> <images>", "&lt;imgx> &lt;images>"},
+			// 連結文字裡的圖片:外層 https 連結保留,裡面的圖片照樣拿掉
+			{"[![x](https://e.example/i)](https://ok.example)", "[x [圖片已移除]](https://ok.example)"},
+			// 拿掉圖片後剩下的 ! 接上 [:不能變成新的圖片
+			{"!![[b]](https://e.example/x)\n\n[b]: https://e.example/y", "! [b] [圖片已移除]\n\n[b]: https://e.example/y"},
+			// 連結移除標記接在 ! 後面
+			{"!http://x(https://e.example/x )", "! [連結已移除](https://e.example/x )"},
+			{"!ftp://x\n\n[連結已移除]: https://e.example/x", "! [連結已移除]\n\n[連結已移除]: https://e.example/x"},
+			{"沒收尾的 ![x", "沒收尾的 ! [x"},
+		})
+	})
+	t.Run("協定用反斜線或 HTML entity 藏起來", func(t *testing.T) {
+		eq(t, [][2]string{
+			{`[a](http\://e.example "t")`, "a [連結已移除]"},
+			{`[a](http&#58;//e.example "t")`, "a [連結已移除]"},
+			{`[a](javascript\:alert(1) "t")`, "a [連結已移除]"},
+			{`[a](&#106;avascript:alert(1) "t")`, "a [連結已移除]"},
+			{`[a](&#x6A;ava&Tab;script&colon;alert(1))`, "a [連結已移除]"},
+			{`[a](<java script:x>)`, "a [連結已移除]"},
+			{`[a](http\://e.example 't')`, "a [連結已移除]"},
+			{`[a](http\://e.example (t))`, "a [連結已移除]"},
+			{`[a](<javascript\>x> "a\"b")`, "a [連結已移除]"},
+			{"[a](\n  http\\://e.example\n  \"t\"\n)", "a [連結已移除]"},
+			// 解碼後是 https 的連結保留;裸連結那一步仍把 ttps:// 當成別的協定拿掉(寧可多拿)
+			{`[a](&#104;ttps://ok.example "t")`, `[a] (&#104;[連結已移除] "t")`},
+			{`[a](HTTPS://ok.example 't')`, `[a](HTTPS://ok.example 't')`},
+			{`[a](<https://ok.example/a(b>)`, `[a](<https://ok.example/a(b>)`},
+		})
+	})
+	t.Run("參考式定義的網址不是 https", func(t *testing.T) {
+		eq(t, [][2]string{
+			{"[a][r]\n\n[r]: &#106;avascript:alert(1)", "[a][r]\n\n[r] : &#106;avascript:alert(1)"},
+			{"[a][r]\n\n   [r]:\n  http\\://e.example \"t\"", "[a][r]\n\n   [r] :\n  http\\://e.example \"t\""},
+			{"> [a][r]\n>\n> [r]:\n> http\\://e.example", "> [a][r]\n>\n> [r] :\n> http\\://e.example"},
+			{"- [r\nx]: <&#106;avascript:x>", "- [r\nx] : <&#106;avascript:x>"},
+			{"[r]: //e.example/x", "[r] : //e.example/x"},
+			// 一般文字、https、相對路徑的定義不動
+			{"[注意]: 請看下一段", "[注意]: 請看下一段"},
+			{"[r]: https://ok.example", "[r]: https://ok.example"},
+			{"說明 [r]: &#106;avascript:x", "說明 [r] : &#106;avascript:x"}, // 不在行首也斷(container 裡的定義會生效)
+			{"[a\\]b]: x [c]: y", "[a\\]b]: x [c]: y"},
+		})
+	})
+	t.Run("autolink", func(t *testing.T) {
+		eq(t, [][2]string{
+			{"<x-evil:payload>", "[連結已移除]"},
+			{"寄 <a@b.example>", "寄 [連結已移除]"},
+			{"<https://ok.example>", "<https://ok.example>"},
+			{"<b>粗</b> <a:b>", "&lt;b>粗&lt;/b> &lt;a:b>"},
+		})
+	})
+	t.Run("格式整理處理不到的殘留", func(t *testing.T) {
+		eq(t, [][2]string{
+			// code span 裡的 ] 讓配對錯開
+			{"[a `]` b](&#106;avascript:x)", "[a `]` b] (&#106;avascript:x)"},
+			// 移除標記後面接著 (…),不能組成新連結
+			{`[a](javascript:x)(http\://y)`, `a [連結已移除] (http\://y)`},
+			// 接著的是相對路徑也一樣:解析得出來的非 https 連結不留
+			{"[a](javascript:x)(/rel)", "a [連結已移除] (/rel)"},
+			{`http://x(/rel "t")`, `[連結已移除] (/rel "t")`},
+			{"![x](https://e.example/i)(&#106;avascript:x)", "x [圖片已移除] (&#106;avascript:x)"},
+			{`javascript:x( http\://y)`, `[連結已移除] ( http\://y)`},
+			// 引用區塊裡跨行
+			{"> [a](\n> &#106;avascript:x)", "> [a] (\n> &#106;avascript:x)"},
+			// 很長的協定名(超過檢查窗)也當成協定
+			{"[a](" + strings.Repeat("a", 600) + ":x y)", "[a] (" + strings.Repeat("a", 600) + ":x y)"},
+			{"x](\x01&#106;avascript:x y)", "x] (\x01&#106;avascript:x y)"},
+			// 解開跳脫後是 \\ 開頭:瀏覽器當成 //
+			{`x](\\\\e.example y)`, `x] (\\\\e.example y)`},
+			// 相對路徑、https 不動
+			{"x](a b) x](https://ok y)", "x](a b) x](https://ok y)"},
+		})
+	})
+	// 整串再清一次不一定不變:裸連結那一步把 https:// 之後到空白前都當成同一個網址,補洞插的空白會把它切開(沿用 JS 語意,結果仍安全)。
+	// 所以隨機測試檢查的是補洞的不變量:結果沒有 ![、指向其他協定或 // 的 ](與定義,也沒有原始 HTML 標籤。
+	t.Run("隨機組合:補洞後沒有圖片、HTML 標籤、危險的 ]( 與定義", func(t *testing.T) {
+		toks := []string{"![", "[", "]", "(", ")", "](", "]:", "\n", " ", "\\", "<img ", "<", ">", "> ", "- ", "!", ":", "/", "`", "\"", "'",
+			"a", "javascript:x", "http://x", "https://e.example", "&#106;", "//", "<x-y:z>", "<a@b.c>", "[連結已移除]", "[圖片已移除]",
+			"<div ", "</", "<!", "<?", "<https://ok.example>", "&#x20;"}
+		r := rand.New(rand.NewPCG(7, 8))
+		for range 20000 {
+			var b strings.Builder
+			for range r.IntN(24) {
+				b.WriteString(toks[r.IntN(len(toks))])
+			}
+			in := b.String()
+			once := StripUnsafeLinks(in)
+			if cuts := leftoverCuts(once, false); len(cuts) > 0 {
+				t.Fatalf("%q → %q,補洞後還有危險的地方:%v", in, once, cuts)
+			}
+			if escapeHTMLTags(once) != once {
+				t.Fatalf("%q → %q 還有原始 HTML 標籤", in, once)
+			}
+		}
+	})
+	t.Run("結果再清一次不變,也不含 ![ 與 <img", func(t *testing.T) {
+		corpus := []string{
+			`![x](https://e.example/?d=1 "t")`, `![a\]b](https://e.example/x)`, "![a\nb](https://e.example/x)",
+			"![x][r]\n\n[r]: https://e.example/x", "![x]( https://e.example/x )", "![x](https://e.example/a(b(c)))",
+			`![x](//e.example/x "t")`, "<img src=https://e.example/x>", `[a](http\://e.example "t")`, `[a](http&#58;//e.example "t")`,
+			`[a](javascript\:alert(1) "t")`, `[a](&#106;avascript:alert(1) "t")`, "!http://x(https://e.example/x )",
+			"!ftp://x\n\n[連結已移除]: https://e.example/x", "!![[b]](https://e.example/x)", "[a `]` b](&#106;avascript:x)",
+			`[a](javascript:x)(http\://y)`, "[](javascript:q): http\\://evil\n\n[x][連結已移除]", "![![x](a)](b)", "!<img x>[y](z)",
+			"[a](javascript:x)(/rel)", `http://x(/rel "t")`,
+		}
+		for _, in := range corpus {
+			once := StripUnsafeLinks(in)
+			if twice := StripUnsafeLinks(once); twice != once {
+				t.Errorf("%q:第一次 %q,第二次 %q", in, once, twice)
+			}
+			if strings.Contains(once, "![") || strings.Contains(strings.ToLower(once), "<img") {
+				t.Errorf("%q → %q 還有圖片", in, once)
+			}
+		}
+	})
+}
+
+// 審查 M1:網址前面塞超過檢查窗(512 bytes)、會被去掉的填充字元(entity 空白、控制字元、tab),
+// 解碼後的窗口是空的,危險協定被當成一般文字放過。窗口被截斷又沒證明是 https → 一律當危險。
+func TestStripUnsafeLinksPaddedTarget(t *testing.T) {
+	for _, c := range [][2]string{
+		{"x](" + strings.Repeat("&#x20;", 100) + "&#106;avascript:x y)", "x] (" + strings.Repeat("&#x20;", 100) + "&#106;avascript:x y)"},
+		{"x](" + strings.Repeat("\x01", 600) + "http\\://e.example y)", "x] (" + strings.Repeat("\x01", 600) + "http\\://e.example y)"},
+		{"x](<" + strings.Repeat("&Tab;", 120) + "java&Tab;script:x z", "x] (<" + strings.Repeat("&Tab;", 120) + "java&Tab;script:x z"},
+		{"[r]: " + strings.Repeat("&#32;", 110) + "&#106;avascript:x", "[r] : " + strings.Repeat("&#32;", 110) + "&#106;avascript:x"},
+		// https 開頭的長網址照樣保留
+		{"x](https://ok.example/" + strings.Repeat("a", 600) + " y)", "x](https://ok.example/" + strings.Repeat("a", 600) + " y)"},
+	} {
+		if got := StripUnsafeLinks(c[0]); got != c[1] {
+			t.Errorf("StripUnsafeLinks(%q)\n  = %q\n預期 %q", c[0], got, c[1])
+		}
+	}
+}
+
+// 驗證 REFUTED:腳註 [^1]:、定義清單 : 、task list - [ ] 開頭的行裡,參考式定義照樣生效(goldmark、cmark-gfm),
+// 只在行首檢查會漏。改成任何位置的 [標籤]: 網址危險都斷開。
+func TestStripUnsafeLinksContainerDef(t *testing.T) {
+	for _, c := range [][2]string{
+		{"[^1]: [x]: http&#58;//e.example/?d=S\n\nSee[^1] [c][x]", "[^1]: [x] : http&#58;//e.example/?d=S\n\nSee[^1] [c][x]"},
+		{"[^1]: [x]: //e.example/?d=S", "[^1]: [x] : //e.example/?d=S"},
+		{"Term\n: [x]: http&#58;//e.example/?d=S\n\n[c][x]", "Term\n: [x] : http&#58;//e.example/?d=S\n\n[c][x]"},
+		{"- [ ] [x]: http&#58;//e.example/", "- [ ] [x] : http&#58;//e.example/"},
+		// \\ 是跳脫的反斜線,後面的 [ 沒跳脫,定義照樣生效
+		{`a \\[x]: http&#58;//e.example/`, `a \\[x] : http&#58;//e.example/`},
+		// 安全的定義與一般文字不動
+		{"[^1]: [x]: https://ok.example/ 與 [y]: ./rel", "[^1]: [x]: https://ok.example/ 與 [y]: ./rel"},
+	} {
+		if got := StripUnsafeLinks(c[0]); got != c[1] {
+			t.Errorf("StripUnsafeLinks(%q)\n  = %q\n預期 %q", c[0], got, c[1])
+		}
+	}
+}
+
+// Copilot PR #21:補洞插的空白切開 https 裸連結的尾巴時,括號後露出的 http:// 會被 GFM 自動連結;
+// 補洞之後要再清一次裸連結。
+func TestStripUnsafeLinksBareAfterCut(t *testing.T) {
+	for _, in := range []string{
+		"https://ok.example](http://evil.example)",
+		"https://a.b](https://c.d](http://evil.example)",
+		"http://a(javascript:alert(1)",
+	} {
+		got := StripUnsafeLinks(in)
+		if strings.Contains(got, "http://") || strings.Contains(got, "javascript:") || leftoverCuts(got, false) != nil {
+			t.Errorf("StripUnsafeLinks(%q) = %q", in, got)
+		}
+	}
+	if got := StripUnsafeLinks("https://ok.example](http://evil.example)"); got != "https://ok.example] ([連結已移除])" {
+		t.Errorf("got %q", got)
+	}
+}
+
+// Copilot PR #21:窗口切在 entity、反斜線跳脫中間時判斷不準,所以窗口被切掉又沒證明是 https 一律斷開。
+// 代價是短的相對路徑定義後面接長段落也被斷開(寧可多拿,契約已寫明)。
+func TestStripUnsafeLinksCutWindow(t *testing.T) {
+	long := "\n\n" + strings.Repeat("一般段落 ", 200)
+	pad := strings.Repeat("&#32;", 100) // 500 bytes
+	for _, in := range []string{
+		"[r]: " + pad + "javascript&#58;x" + long,
+		"x](" + pad + "javascript&#58;x y)" + long,
+		"[r]: " + pad + "javasc" + strings.Repeat("r", 20) + "ipt:x",
+		// 窗口切在 hex entity 第一位之後:Go 會把 &#x3 解成控制字元(審查 PR #21 challenger)
+		"[r]: <" + strings.Repeat("\t", 498) + "javascript&#x3a;alert(1)>\n\n[x][r]",
+		"[r]: <" + strings.Repeat("\x01", 498) + "javascript&#x3a;alert(1)>\n\n[x][r]",
+		"[r]: <\x01\x01\x01" + strings.Repeat("&#32;", 99) + "javascript&#x3a;alert(1)>\n\n[x][r]",
+		// 窗口切在反斜線跳脫中間:javascript\: 的 \ 是最後一個 byte(審查 PR #21 challenger)
+		"[r]: <" + strings.Repeat("\x01", 501) + "javascript\\:alert(1)>\n\n[x][r]",
+		"[r]: " + strings.Repeat("\x01", 501) + "javascript\\:alert(1)\n\n[x][r]",
+		// 短的相對路徑後面接長段落:也斷開
+		"[read][r]\n\n[r]: ./guide" + long,
+	} {
+		got := StripUnsafeLinks(in)
+		if got == in || leftoverCuts(got, false) != nil {
+			t.Errorf("窗口被切掉的定義或連結沒斷開:%q...", in[:20])
+		}
+	}
+	// 短的相對路徑後面沒有長段落:不動
+	if in := "[read][r]\n\n[r]: ./guide"; StripUnsafeLinks(in) != in {
+		t.Errorf("短的相對路徑定義被改了:%q", StripUnsafeLinks(in))
+	}
+}
+
+// 審查 M2:只認 <img 的黑名單擋不住其他會自動載入的 HTML(poster、srcset、data、background、style 的 url() 等)。
+// 改成把每個 HTML 標籤開頭的 <(後面接 ASCII 字母、/、!、?)換成 &lt;,畫面當文字顯示;https 的 autolink 與一般的 < 不動。
+func TestStripUnsafeLinksRawHTML(t *testing.T) {
+	for _, c := range [][2]string{
+		{"<video poster=https://e.example/x>", "&lt;video poster=https://e.example/x>"},
+		// 角括號裡的 https 網址可以有空白(連結目的地),不是 HTML 標籤,不換(Copilot PR #21 第二輪)
+		{"[x](<https://ok.example/a b>)", "[x](<https://ok.example/a b>)"},
+		{"[r]: <https://ok.example/a b>\n\n[r]", "[r]: <https://ok.example/a b>\n\n[r]"},
+		{"[x](<https://ok.example/a b><video poster=x>)", "[x](<https://ok.example/a b>&lt;video poster=x>)"},
+		{"<https://a <video poster=x>>", "&lt;https://a &lt;video poster=x>>"},
+		{"<audio src=https://e.example/x></audio>", "&lt;audio src=https://e.example/x>&lt;/audio>"},
+		{"<picture><source srcset=https://e.example/x></picture>", "&lt;picture>&lt;source srcset=https://e.example/x>&lt;/picture>"},
+		{"<object data=https://e.example/x>", "&lt;object data=https://e.example/x>"},
+		{"<embed src=https://e.example/x>", "&lt;embed src=https://e.example/x>"},
+		{"<iframe src=https://e.example/x>", "&lt;iframe src=https://e.example/x>"},
+		{"<link rel=stylesheet href=https://e.example/x>", "&lt;link rel=stylesheet href=https://e.example/x>"},
+		{"<svg><use href=https://e.example/x#a/></svg>", "&lt;svg>&lt;use href=https://e.example/x#a/>&lt;/svg>"},
+		{"<TABLE BACKGROUND=https://e.example/x>", "&lt;TABLE BACKGROUND=https://e.example/x>"},
+		{`<div style="background:url(https://e.example/x)">`, `&lt;div style="background:url(https://e.example/x)">`},
+		{"<!-- c --> <!DOCTYPE html> <?php ?>", "&lt;!-- c --> &lt;!DOCTYPE html> &lt;?php ?>"},
+		{"<a href=\"http\\://e.example\">x</a>", "&lt;a href=\"http\\://e.example\">x&lt;/a>"},
+		// 一般的 < 與 https autolink 不動
+		{"a < b,1 <2,x<=y,<-chan,< img,<中文>,<>", "a < b,1 <2,x<=y,<-chan,< img,<中文>,<>"},
+		{"<https://ok.example/a> 與 <HTTPS://OK.example>", "<https://ok.example/a> 與 <HTTPS://OK.example>"},
+	} {
+		if got := StripUnsafeLinks(c[0]); got != c[1] {
+			t.Errorf("StripUnsafeLinks(%q) = %q,預期 %q", c[0], got, c[1])
+		}
+	}
+}
+
 func TestLeaksPrompt(t *testing.T) {
 	p := leakPrompt
 	allow := []string{leakDisclaimer}
@@ -271,9 +539,11 @@ func TestNumbers(t *testing.T) {
 		}
 	})
 	t.Run("extractNumbers:跳過日期、時間、清單序號、網址、黏英文字、個位整數", func(t *testing.T) {
-		for _, s := range []string{"資料時間 2026-10-20 13:30、10-20、2026年10月、10/20", "1. 報價\n2) 新聞\nMA20 與 Q3,近 5 日\nhttps://x.tw/2024/123456",
+		for _, s := range []string{
+			"資料時間 2026-10-20 13:30、10-20、2026年10月、10/20", "1. 報價\n2) 新聞\nMA20 與 Q3,近 5 日\nhttps://x.tw/2024/123456",
 			// 日期後面接逗號、句點仍是日期(全形逗號經 Half 後也是半形)
-			Half("截至 2026-08-23，資料"), "期間 2025-01～2025-12,共", "最後一筆 2026-08-23.", "10/20, 之後", Half("10-20，之後")} {
+			Half("截至 2026-08-23，資料"), "期間 2025-01～2025-12,共", "最後一筆 2026-08-23.", "10/20, 之後", Half("10-20，之後"),
+		} {
 			if got := ExtractNumbers(s); len(got) != 0 {
 				t.Errorf("%q → %v", s, got)
 			}
@@ -623,9 +893,25 @@ func TestOutputAdversarialLinear(t *testing.T) {
 		shape{"strip: xdata: 重複(lookbehind 不中、尾巴很長)", rep("xdata:"), strip, 0},
 		shape{"strip: data: 重複(lookahead 不中)", rep("data: "), strip, 0},
 		shape{"strip: a×n(scheme 不中)", rep("a"), strip, 0},
+		shape{"strip: \\[ 重複(跳脫的 [ 不開新的定義掃描)", rep(`\[`), strip, 0},
+		shape{"strip: a\\[ 重複", rep(`a\[`), strip, 0},
 		shape{"strip: (a 重複(括號不中)", rep("(a"), strip, 0},
 		shape{"strip: http://a 重複(大量命中)", rep("http://a "), strip, 0},
 		shape{"strip: [ 重複", rep("["), strip, 0},
+		// 審查 H2:圖片、定義、括號尾巴的各種掃描都不能每個起點掃到結尾
+		shape{"strip: ![ 重複(圖片沒收尾)", rep("!["), strip, 0},
+		shape{"strip: ![a]( 重複", rep("![a]("), strip, 0},
+		shape{"strip: <img 重複(沒有 >)", rep("<img "), strip, 0},
+		shape{"strip: 行首 [r 重複(定義標籤沒收尾)", rep("\n[r"), strip, 0},
+		shape{"strip: 行首 [r]: 重複", rep("\n[r]: x"), strip, 0},
+		shape{"strip: [a](b 重複(括號越來越深)", rep("[a](b"), strip, 0},
+		shape{"strip: ](x ( 重複(括號標題沒收尾)", rep("[a](x ("), strip, 0},
+		shape{"strip: ](x \" 重複(引號標題)", rep("[a](x \""), strip, 0},
+		shape{"strip: ](< 重複", rep("[a](<x"), strip, 0},
+		shape{"strip: \\] 重複", rep("[\\]"), strip, 0},
+		shape{"strip: <a 重複(HTML 標籤)", rep("<a "), strip, 0},
+		shape{"strip: <https:// 重複(autolink 沒收尾)", rep("<https://x"), strip, 0},
+		shape{"strip: ]( 後長空白", func(n int) string { return "](" + strings.Repeat(" ", n) }, strip, 0},
 		shape{"leaks: 換行+- 重複", rep("\n- "), leaks, 0},
 		shape{"leaks: - 重複(單行很長的清單符號)", rep("- "), leaks, 0},
 		shape{"leaks: 長 CJK 不中", rep("測試回答內容"), leaks, 0},
@@ -638,8 +924,10 @@ func TestOutputAdversarialLinear(t *testing.T) {
 	for i := range book {
 		book[i] = float64(i)*1.37 + 3000
 	}
-	shapes = append(shapes, shape{"unverified: 1000 加換行重複,已知數字 5,000 個", rep("1000\n"),
-		func(s string) func() { return func() { FindUnverified(s, book) } }, time.Second})
+	shapes = append(shapes, shape{
+		"unverified: 1000 加換行重複,已知數字 5,000 個", rep("1000\n"),
+		func(s string) func() { return func() { FindUnverified(s, book) } }, time.Second,
+	})
 	for _, s := range shapes {
 		t.Run(s.name, func(t *testing.T) {
 			// 同 TestAdversarialLinearTime:-race 下縮小輸入並略過絕對時間,只看比值。
@@ -693,8 +981,10 @@ func TestJSToFixedFastMatchesBig(t *testing.T) {
 		}
 	}
 	around := func(x float64, d int) {
-		for _, y := range []float64{x, math.Nextafter(x, 0), math.Nextafter(x, math.Inf(1)),
-			math.Nextafter(math.Nextafter(x, 0), 0), math.Nextafter(math.Nextafter(x, math.Inf(1)), math.Inf(1))} {
+		for _, y := range []float64{
+			x, math.Nextafter(x, 0), math.Nextafter(x, math.Inf(1)),
+			math.Nextafter(math.Nextafter(x, 0), 0), math.Nextafter(math.Nextafter(x, math.Inf(1)), math.Inf(1)),
+		} {
 			check(y, d)
 		}
 	}
@@ -737,8 +1027,16 @@ func TestNumberUnits(t *testing.T) {
 	us := []NumberUnit{{"K", 1e3}, {"M", 1e6}, {"MB", 1e6}, {"SOL", 1e9}}
 	t.Run("validateUnits:每條合法條件", func(t *testing.T) {
 		for _, u := range [][]NumberUnit{
-			{{"", 10}}, {{"ABCDEFGHIJKLMNOPQ", 10}}, {{"K1", 10}}, {{"億", 10}}, {{"Ｋ", 10}},
-			{{"K", 1e3}, {"K", 1e6}}, {{"K", 1}}, {{"K", 0.5}}, {{"K", math.Inf(1)}}, {{"K", math.NaN()}},
+			{{"", 10}},
+			{{"ABCDEFGHIJKLMNOPQ", 10}},
+			{{"K1", 10}},
+			{{"億", 10}},
+			{{"Ｋ", 10}},
+			{{"K", 1e3}, {"K", 1e6}},
+			{{"K", 1}},
+			{{"K", 0.5}},
+			{{"K", math.Inf(1)}},
+			{{"K", math.NaN()}},
 		} {
 			if ValidateUnits(u) == nil {
 				t.Errorf("%v 應不合法", u)
@@ -753,11 +1051,20 @@ func TestNumberUnits(t *testing.T) {
 			s, raw, unit string
 			base, value  float64
 		}{
-			{"1.5K", "1.5", "K", 1.5, 1500}, {"1.5 K", "1.5", "K", 1.5, 1500}, {"1.5 SOL", "1.5", "SOL", 1.5, 1.5e9},
-			{"1.5SOL", "1.5", "SOL", 1.5, 1.5e9}, {"１．５ K", "１．５", "K", 1.5, 1500}, {"1.5K，", "1.5", "K", 1.5, 1500},
-			{"1.5K。", "1.5", "K", 1.5, 1500}, {"1.5\tK", "1.5", "K", 1.5, 1500}, {"1.5\fK", "1.5", "K", 1.5, 1500},
-			{"2MB", "2", "MB", 2, 2e6}, {"0 SOL", "0", "SOL", 0, 0}, {"0.0 SOL", "0.0", "SOL", 0, 0},
-			{"1,500 K", "1,500", "K", 1500, 1.5e6}, {"5 K", "5", "K", 5, 5000},
+			{"1.5K", "1.5", "K", 1.5, 1500},
+			{"1.5 K", "1.5", "K", 1.5, 1500},
+			{"1.5 SOL", "1.5", "SOL", 1.5, 1.5e9},
+			{"1.5SOL", "1.5", "SOL", 1.5, 1.5e9},
+			{"１．５ K", "１．５", "K", 1.5, 1500},
+			{"1.5K，", "1.5", "K", 1.5, 1500},
+			{"1.5K。", "1.5", "K", 1.5, 1500},
+			{"1.5\tK", "1.5", "K", 1.5, 1500},
+			{"1.5\fK", "1.5", "K", 1.5, 1500},
+			{"2MB", "2", "MB", 2, 2e6},
+			{"0 SOL", "0", "SOL", 0, 0},
+			{"0.0 SOL", "0.0", "SOL", 0, 0},
+			{"1,500 K", "1,500", "K", 1500, 1.5e6},
+			{"5 K", "5", "K", 5, 5000},
 		} {
 			got := ExtractNumbers(c.s, us...)
 			if len(got) != 1 || got[0].Raw != c.raw || got[0].Unit != c.unit || got[0].Base != c.base || got[0].Value != c.value {
@@ -804,11 +1111,18 @@ func TestNumberUnits(t *testing.T) {
 			units []NumberUnit
 			pass  bool
 		}{
-			{"1.5 SOL", 1523000000, sol, true}, {"1.5億", 152300000, nil, true}, {"2.0 SOL", 2040000000, sol, true},
-			{"-1.5 SOL", -1523000000, sol, true}, {"1,500 K", 1500000, k, true}, {"1.50 SOL", 1504000000, sol, true},
+			{"1.5 SOL", 1523000000, sol, true},
+			{"1.5億", 152300000, nil, true},
+			{"2.0 SOL", 2040000000, sol, true},
+			{"-1.5 SOL", -1523000000, sol, true},
+			{"1,500 K", 1500000, k, true},
+			{"1.50 SOL", 1504000000, sol, true},
 			{"4.2萬", 42, nil, true}, // 內建單位保留 /1e3
-			{"1.5 SOL", 1560000000, sol, false}, {"2.0 SOL", 2060000000, sol, false}, {"0 SOL", 400000000, sol, false},
-			{"0.0 SOL", 400000000, sol, false}, {"1.50 SOL", 1510000000, sol, false},
+			{"1.5 SOL", 1560000000, sol, false},
+			{"2.0 SOL", 2060000000, sol, false},
+			{"0 SOL", 400000000, sol, false},
+			{"0.0 SOL", 400000000, sol, false},
+			{"1.50 SOL", 1510000000, sol, false},
 			{"1.50000000000 SOL", 1600000000, sol, false},    // 小數超過 10 位不 panic
 			{"4.2 X", 4200, x, false},                        // 自訂單位不試 /1e3
 			{"5000 X", 1, []NumberUnit{{"X", 1e308}}, false}, // Value 溢位成 +Inf
@@ -835,8 +1149,12 @@ func TestNumberUnits(t *testing.T) {
 			s     string
 			known float64
 		}{
-			{"RSI 70 5日K 線黃金交叉", 70000}, {"成交 1500 13:30 K 線", 1500000}, {"持有 12 2024-05-01 SOL 解鎖", 12e9},
-			{"12 3\n天 K", 12000}, {"報價 1.5Khttps://x.tw/a", 1500}, {"餘額 12SOL1月到期", 12e9},
+			{"RSI 70 5日K 線黃金交叉", 70000},
+			{"成交 1500 13:30 K 線", 1500000},
+			{"持有 12 2024-05-01 SOL 解鎖", 12e9},
+			{"12 3\n天 K", 12000},
+			{"報價 1.5Khttps://x.tw/a", 1500},
+			{"餘額 12SOL1月到期", 12e9},
 		} {
 			if want, got := ExtractNumbers(c.s), ExtractNumbers(c.s, us...); !slices.Equal(want, got) {
 				t.Errorf("%q:不帶 %+v,帶 %+v", c.s, want, got)

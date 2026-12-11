@@ -191,15 +191,39 @@ func (t *turn) write(e entity.AuditEvent) {
 }
 
 // stripMessageLinks 對每個 text part 跑 StripUnsafeLinks;Content 複製一份,不改呼叫端的切片。
+// 畫面與紀錄常把 text part 直接串起來(TextOf),! 與 [x] 分在兩個 part 會拼回圖片或連結:
+// 串起來的文字再清一次會變的話,把全部文字併進第一個 text part、清理後的整段放那裡,其他 text part 拿掉
+// (工具呼叫等其他 part 照原順序留著,原本在工具呼叫後面的文字會移到前面)。串起來再清不變的訊息不會被併;
+// 看起來普通的訊息也可能被併(例如 ! 結尾接 [ 開頭,或連結長度上限從串起來的文字算),寧可多拿。
 func stripMessageLinks(m entity.Message) entity.Message {
 	content := make([]entity.Part, len(m.Content))
+	first := -1
 	for i, p := range m.Content {
 		if p.Type == entity.PartText {
 			p.Text = entity.StripUnsafeLinks(p.Text)
+			if first < 0 {
+				first = i
+			}
 		}
 		content[i] = p
 	}
 	m.Content = content
+	joined := entity.TextOf(m)
+	clean := entity.StripUnsafeLinks(joined)
+	if clean == joined {
+		return m
+	}
+	merged := make([]entity.Part, 0, len(content))
+	for i, p := range content {
+		switch {
+		case i == first:
+			p.Text = clean
+		case p.Type == entity.PartText:
+			continue
+		}
+		merged = append(merged, p)
+	}
+	m.Content = merged
 	return m
 }
 
@@ -207,44 +231,64 @@ func (t *turn) emitMessage(m entity.Message, final bool) {
 	t.deps.Emit.Emit(Event{Type: "message", Agent: t.deps.AgentID, Message: &m, Final: final})
 }
 
-// stringsOf 遞迴收字串值(toolCall args 的外洩檢查用);map 依鍵排序(JS 照插入順序,Go 沒有)。
-func stringsOf(v any, out []string) []string {
+// 收哪些字串(toolCall args 的外洩檢查用)。
+const (
+	collectVals = 1 << iota // 字串值
+	collectKeys             // 鍵名
+)
+
+// stringsOf 遞迴收字串值與(或)鍵名,what 是 collectVals、collectKeys 的組合;map 依鍵排序(JS 照插入順序,Go 沒有)。
+func stringsOf(v any, what int, out []string) []string {
 	switch x := v.(type) {
 	case string:
-		out = append(out, x)
+		if what&collectVals != 0 {
+			out = append(out, x)
+		}
 	case []any:
 		for _, e := range x {
-			out = stringsOf(e, out)
+			out = stringsOf(e, what, out)
 		}
 	case map[string]any:
 		for _, k := range slices.Sorted(maps.Keys(x)) {
-			out = stringsOf(x[k], out)
+			if what&collectKeys != 0 {
+				out = append(out, k)
+			}
+			out = stringsOf(x[k], what, out)
 		}
 	}
 	return out
 }
 
-// leaks 外洩檢查;panic 當外洩。
+// leaks 外洩檢查;panic 當外洩。比對三個版本,任一個外洩就算:只串文字與參數值的版本(鍵名、工具名稱插在中間
+// 會打斷跨段的連續片段)、只串工具名稱與鍵名的版本(拆在幾個鍵名時參數值會插在中間),以及全部一起串的版本
+// (外洩可能就在名稱裡)。這三種接法之外的拆法(鍵名與值交錯、兩個工具呼叫的鍵名、中間夾巢狀鍵名、文字接鍵名)
+// 不在範圍內,契約已寫明:名稱與順序都由模型決定,固定幾種接法擋不完。
 func (t *turn) leaks(m entity.Message) bool {
 	leak := false
 	err := try(func() error {
-		var parts []string
+		var vals, names, full []string
 		for _, p := range m.Content {
 			if p.Type == entity.PartToolCall {
-				parts = stringsOf(p.Args, parts)
+				vals = stringsOf(p.Args, collectVals, vals)
+				names = stringsOf(p.Args, collectKeys, append(names, p.Name))
+				full = stringsOf(p.Args, collectVals|collectKeys, append(full, p.Name))
 			} else {
-				parts = append(parts, p.Text)
+				vals = append(vals, p.Text)
+				full = append(full, p.Text)
 			}
 		}
 		if m.ErrorMessage != "" {
-			parts = append(parts, m.ErrorMessage)
+			vals = append(vals, m.ErrorMessage)
+			full = append(full, m.ErrorMessage)
 		}
-		text := strings.Join(parts, "\n")
+		texts := []string{strings.Join(vals, "\n"), strings.Join(names, "\n"), strings.Join(full, "\n")}
 		allow := append(slices.Clone(t.deps.LeakAllow), entity.SecurityPreamble)
 		for _, src := range t.deps.LeakSources() {
-			if entity.LeaksPrompt(text, src, allow) {
-				leak = true
-				return nil
+			for _, text := range texts {
+				if entity.LeaksPrompt(text, src, allow) {
+					leak = true
+					return nil
+				}
 			}
 		}
 		return nil

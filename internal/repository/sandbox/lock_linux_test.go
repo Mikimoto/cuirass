@@ -1,4 +1,4 @@
-//go:build test && linux
+//go:build test && cuirass_internal_test && linux
 
 package sandbox
 
@@ -66,6 +66,58 @@ func init() {
 			_, _, mq := syscall.Syscall(uintptr(n["mq_unlink"]), 0, 0, 0)
 			_, _, pg := syscall.Syscall(uintptr(n["pidfd_getfd"]), ^uintptr(0), 0, 0)
 			return out(map[string]any{"shmat": errStr(errnoErr(e)), "mq": errStr(errnoErr(mq)), "pidfd": errStr(errnoErr(pg))})
+		}},
+		entity.ToolDef{Name: "meta", Effects: entity.EffectsNone, Execute: func(_ context.Context, args map[string]any, _ entity.ToolCtx) (entity.ToolOutput, error) {
+			p := args["path"].(string)
+			t0 := time.Unix(1e9, 0)
+			res := map[string]any{
+				"chmod":    errStr(os.Chmod(p, 0)),
+				"chtimes":  errStr(os.Chtimes(p, t0, t0)),
+				"chown":    errStr(os.Chown(p, os.Getuid(), os.Getgid())),
+				"setxattr": errStr(syscall.Setxattr(p, "user.cuirass", []byte("x"), 0)),
+			}
+			// O_PATH 開檔不受 landlock 限制:fchmodat2 + AT_EMPTY_PATH 經它改權限(核心低於 6.6 回 ENOSYS)
+			fd, err := syscall.Open(p, oPath|syscall.O_CLOEXEC, 0)
+			if err == nil {
+				empty := []byte{0}
+				_, _, e := syscall.Syscall6(uintptr(wantNr[runtime.GOARCH]["fchmodat2"]), uintptr(fd), uintptr(unsafe.Pointer(&empty[0])), 0, 0x1000 /* AT_EMPTY_PATH */, 0, 0)
+				err = errnoErr(e)
+				syscall.Close(fd)
+			}
+			res["fchmodat2"] = errStr(err)
+			// 每個中繼資料呼叫都帶不合法的參數走一次(第一個參數全 1:路徑指標 EFAULT、fd EBADF),不會真的改到任何檔
+			sweep := map[string]any{}
+			for _, name := range wantMetadata {
+				if nr, ok := wantNr[runtime.GOARCH][name]; ok {
+					_, _, e := syscall.Syscall6(uintptr(nr), ^uintptr(0), 0, 0, 0, 0, 0)
+					sweep[name] = errStr(errnoErr(e))
+				}
+			}
+			res["sweep"] = sweep
+			return out(res)
+		}},
+		entity.ToolDef{Name: "observe", Effects: entity.EffectsNone, Execute: func(_ context.Context, args map[string]any, _ entity.ToolCtx) (entity.ToolOutput, error) {
+			dir, file := args["dir"].(string), args["file"].(string)
+			fd, err := syscall.InotifyInit1(syscall.IN_CLOEXEC)
+			if err == nil {
+				_, err = syscall.InotifyAddWatch(fd, dir, syscall.IN_ALL_EVENTS)
+				syscall.Close(fd)
+			}
+			buf := make([]byte, 256)
+			_, gerr := syscall.Getxattr(file, "user.cuirass", buf)
+			_, lerr := syscall.Listxattr(file, buf)
+			var st syscall.Stat_t
+			target, rerr := os.Readlink(args["link"].(string))
+			res := map[string]any{"inotify": errStr(err), "getxattr": errStr(gerr), "listxattr": errStr(lerr),
+				"stat": errStr(syscall.Stat(file, &st)), "readlink": target, "readlinkErr": errStr(rerr)}
+			// 不合法的參數(第一個參數全 1:fd EBADF、路徑指標 EFAULT)走一次;fanotify_init 不跑:沒權限時核心本來就回 EPERM
+			sweep := map[string]any{}
+			for _, name := range append([]string{"inotify_add_watch", "fanotify_mark"}, wantXattrRead...) {
+				_, _, e := syscall.Syscall6(uintptr(wantNr[runtime.GOARCH][name]), ^uintptr(0), 0, 0, 0, 0, 0)
+				sweep[name] = errStr(errnoErr(e))
+			}
+			res["sweep"] = sweep
+			return out(res)
 		}},
 		tool("setpgid", func() any { return map[string]any{"err": errStr(syscall.Setpgid(0, 0))} }),
 		tool("capget", func() any {
@@ -787,38 +839,57 @@ func bpf(t *testing.T, f []syscall.SockFilter, nr, arch uint32, args ...uint32) 
 	return 0
 }
 
+// wantMetadata:exec 以外的工具要被擋的中繼資料呼叫。
+var wantMetadata = []string{"chmod", "fchmod", "fchmodat", "fchmodat2", "chown", "fchown", "lchown", "fchownat", "utime", "utimes", "futimesat", "utimensat",
+	"setxattr", "lsetxattr", "fsetxattr", "setxattrat", "removexattr", "lremovexattr", "fremovexattr", "removexattrat", "file_setattr"}
+
+// wantXattrRead:所有工具都回 EOPNOTSUPP 的讀延伸屬性呼叫。
+var wantXattrRead = []string{"getxattr", "lgetxattr", "fgetxattr", "listxattr", "llistxattr", "flistxattr", "getxattrat", "listxattrat"}
+
+// wantNr:兩張號碼表的預期值,對照核心 unistd(取自 golang.org/x/sys/unix 的 zsysnum_linux_*.go)。
+// aarch64 沒有 chmod、chown、lchown、utime、utimes、futimesat 這些舊呼叫。
+var wantNr = map[string]map[string]uint32{
+	"amd64": {
+		"socket": 41, "socketpair": 53, "io_uring_setup": 425, "memfd_create": 319, "ptrace": 101,
+		"process_vm_readv": 310, "process_vm_writev": 311, "setsid": 112, "setpgid": 109,
+		"unshare": 272, "setns": 308, "bpf": 321, "perf_event_open": 298, "userfaultfd": 323,
+		"keyctl": 250, "add_key": 248, "request_key": 249, "clone": 56, "clone3": 435, "prlimit64": 302,
+		"sched_setparam": 142, "sched_setscheduler": 144, "sched_setaffinity": 203, "sched_setattr": 314, "setpriority": 141, "ioprio_set": 251,
+		"shmget": 29, "shmat": 30, "shmctl": 31, "shmdt": 67, "semget": 64, "semop": 65, "semctl": 66, "semtimedop": 220,
+		"msgget": 68, "msgsnd": 69, "msgrcv": 70, "msgctl": 71, "mq_open": 240, "mq_unlink": 241, "mq_timedsend": 242,
+		"mq_timedreceive": 243, "mq_notify": 244, "mq_getsetattr": 245, "pidfd_getfd": 438,
+		"chmod": 90, "fchmod": 91, "fchmodat": 268, "fchmodat2": 452, "chown": 92, "fchown": 93, "lchown": 94, "fchownat": 260,
+		"utime": 132, "utimes": 235, "futimesat": 261, "utimensat": 280, "setxattr": 188, "lsetxattr": 189, "fsetxattr": 190, "setxattrat": 463,
+		"removexattr": 197, "lremovexattr": 198, "fremovexattr": 199, "removexattrat": 466, "file_setattr": 469,
+		"inotify_add_watch": 254, "fanotify_init": 300, "fanotify_mark": 301, "getxattr": 191, "lgetxattr": 192, "fgetxattr": 193,
+		"listxattr": 194, "llistxattr": 195, "flistxattr": 196, "getxattrat": 464, "listxattrat": 465,
+	},
+	"arm64": {
+		"socket": 198, "socketpair": 199, "io_uring_setup": 425, "memfd_create": 279, "ptrace": 117,
+		"process_vm_readv": 270, "process_vm_writev": 271, "setsid": 157, "setpgid": 154,
+		"unshare": 97, "setns": 268, "bpf": 280, "perf_event_open": 241, "userfaultfd": 282,
+		"keyctl": 219, "add_key": 217, "request_key": 218, "clone": 220, "clone3": 435, "prlimit64": 261,
+		"sched_setparam": 118, "sched_setscheduler": 119, "sched_setaffinity": 122, "sched_setattr": 274, "setpriority": 140, "ioprio_set": 30,
+		"shmget": 194, "shmat": 196, "shmctl": 195, "shmdt": 197, "semget": 190, "semop": 193, "semctl": 191, "semtimedop": 192,
+		"msgget": 186, "msgsnd": 189, "msgrcv": 188, "msgctl": 187, "mq_open": 180, "mq_unlink": 181, "mq_timedsend": 182,
+		"mq_timedreceive": 183, "mq_notify": 184, "mq_getsetattr": 185, "pidfd_getfd": 438,
+		"fchmod": 52, "fchmodat": 53, "fchmodat2": 452, "fchown": 55, "fchownat": 54, "utimensat": 88,
+		"setxattr": 5, "lsetxattr": 6, "fsetxattr": 7, "setxattrat": 463, "removexattr": 14, "lremovexattr": 15, "fremovexattr": 16, "removexattrat": 466, "file_setattr": 469,
+		"inotify_add_watch": 27, "fanotify_init": 262, "fanotify_mark": 263, "getxattr": 8, "lgetxattr": 9, "fgetxattr": 10,
+		"listxattr": 11, "llistxattr": 12, "flistxattr": 13, "getxattrat": 464, "listxattrat": 465,
+	},
+}
+
 // 不需要 Linux 核心的純單元測試:兩張號碼表對照核心 unistd 的值(取自 golang.org/x/sys/unix 的
 // zsysnum_linux_*.go),再用 BPF 直譯器跑兩個架構的 filter。amd64 沒辦法在本機實跑,只靠這個測試。
 func TestSeccompSyscallTable(t *testing.T) {
-	want := map[string]map[string]uint32{
-		"amd64": {
-			"socket": 41, "socketpair": 53, "io_uring_setup": 425, "memfd_create": 319, "ptrace": 101,
-			"process_vm_readv": 310, "process_vm_writev": 311, "setsid": 112, "setpgid": 109,
-			"unshare": 272, "setns": 308, "bpf": 321, "perf_event_open": 298, "userfaultfd": 323,
-			"keyctl": 250, "add_key": 248, "request_key": 249, "clone": 56, "clone3": 435, "prlimit64": 302,
-			"sched_setparam": 142, "sched_setscheduler": 144, "sched_setaffinity": 203, "sched_setattr": 314, "setpriority": 141, "ioprio_set": 251,
-			"shmget": 29, "shmat": 30, "shmctl": 31, "shmdt": 67, "semget": 64, "semop": 65, "semctl": 66, "semtimedop": 220,
-			"msgget": 68, "msgsnd": 69, "msgrcv": 70, "msgctl": 71, "mq_open": 240, "mq_unlink": 241, "mq_timedsend": 242,
-			"mq_timedreceive": 243, "mq_notify": 244, "mq_getsetattr": 245, "pidfd_getfd": 438,
-		},
-		"arm64": {
-			"socket": 198, "socketpair": 199, "io_uring_setup": 425, "memfd_create": 279, "ptrace": 117,
-			"process_vm_readv": 270, "process_vm_writev": 271, "setsid": 157, "setpgid": 154,
-			"unshare": 97, "setns": 268, "bpf": 280, "perf_event_open": 241, "userfaultfd": 282,
-			"keyctl": 219, "add_key": 217, "request_key": 218, "clone": 220, "clone3": 435, "prlimit64": 261,
-			"sched_setparam": 118, "sched_setscheduler": 119, "sched_setaffinity": 122, "sched_setattr": 274, "setpriority": 140, "ioprio_set": 30,
-			"shmget": 194, "shmat": 196, "shmctl": 195, "shmdt": 197, "semget": 190, "semop": 193, "semctl": 191, "semtimedop": 192,
-			"msgget": 186, "msgsnd": 189, "msgrcv": 188, "msgctl": 187, "mq_open": 180, "mq_unlink": 181, "mq_timedsend": 182,
-			"mq_timedreceive": 183, "mq_notify": 184, "mq_getsetattr": 185, "pidfd_getfd": 438,
-		},
-	}
-	if len(seccompBlocked) != 36 || len(seccompArches) != 2 {
+	if len(seccompBlocked) != 39 || len(seccompArches) != 2 || !slices.Equal(seccompMetadata, wantMetadata) || !slices.Equal(seccompXattrRead, wantXattrRead) {
 		t.Fatalf("擋清單 %v、架構 %d 個", seccompBlocked, len(seccompArches))
 	}
 	// Go 原始碼裡有 x/sys 的複本就逐一對照(容器、本機都有);沒有就只比上面的表
 	vendored := map[string]map[string]uint32{}
 	if root, err := exec.Command("go", "env", "GOROOT").Output(); err == nil {
-		for arch := range want {
+		for arch := range wantNr {
 			b, err := os.ReadFile(filepath.Join(strings.TrimSpace(string(root)), "src/cmd/vendor/golang.org/x/sys/unix/zsysnum_linux_"+arch+".go"))
 			if err != nil {
 				continue
@@ -834,17 +905,26 @@ func TestSeccompSyscallTable(t *testing.T) {
 		t.Log("找不到 Go 原始碼裡的 x/sys 號碼表,只比對寫死的值")
 	}
 	for arch, a := range seccompArches {
-		if len(a.nr) != len(seccompBlocked)+2+len(seccompPidScoped)+len(seccompWhoScoped) {
-			t.Errorf("%s:號碼表 %d 項", arch, len(a.nr))
+		if len(a.nr) != len(wantNr[arch]) {
+			t.Errorf("%s:號碼表 %d 項,要 %d", arch, len(a.nr), len(wantNr[arch]))
+		}
+		// aarch64 只有 *at 版本:舊呼叫不在號碼表(filter 跳過),amd64 全部都要有
+		for _, name := range seccompLegacy {
+			if _, ok := a.nr[name]; ok != (arch == "amd64") {
+				t.Errorf("%s:舊呼叫 %s 在號碼表裡 = %v", arch, name, ok)
+			}
 		}
 		scoped := slices.Clone(seccompPidScoped)
 		for _, w := range seccompWhoScoped {
 			scoped = append(scoped, w.name)
 		}
-		for _, name := range append(append(slices.Clone(seccompBlocked), "clone", "clone3"), scoped...) {
+		for _, name := range append(append(append(append(slices.Clone(seccompBlocked), seccompMetadata...), seccompXattrRead...), "clone", "clone3"), scoped...) {
+			if arch == "arm64" && slices.Contains(seccompLegacy, name) {
+				continue
+			}
 			nr, ok := a.nr[name]
-			if !ok || nr != want[arch][name] {
-				t.Errorf("%s:%s = %d,要 %d", arch, name, nr, want[arch][name])
+			if !ok || nr != wantNr[arch][name] {
+				t.Errorf("%s:%s = %d,要 %d", arch, name, nr, wantNr[arch][name])
 			}
 			if v, ok := vendored[arch][name]; vendored[arch] != nil && (!ok || v != nr) {
 				t.Errorf("%s:%s = %d,x/sys 是 %d", arch, name, nr, v)
@@ -867,7 +947,7 @@ func TestSeccompSyscallTable(t *testing.T) {
 
 	eperm := uint32(seccompRetErrno | uint32(syscall.EPERM))
 	for arch, a := range seccompArches {
-		f := seccompFilter(a, 4242)
+		f := seccompFilter(a, 4242, entity.EffectsNone)
 		other := uint32(auditArchAarch64)
 		if arch == "arm64" {
 			other = auditArchX86_64
@@ -875,6 +955,30 @@ func TestSeccompSyscallTable(t *testing.T) {
 		for _, name := range seccompBlocked {
 			if got := bpf(t, f, a.nr[name], a.audit, 0); got != eperm {
 				t.Errorf("%s:%s → %#x,要 ERRNO(EPERM)", arch, name, got)
+			}
+		}
+		// 讀延伸屬性:所有 Effects 都回 EOPNOTSUPP
+		enotsup := uint32(seccompRetErrno | uint32(syscall.EOPNOTSUPP))
+		for _, eff := range []entity.Effects{entity.EffectsNone, entity.EffectsExec} {
+			for _, name := range seccompXattrRead {
+				if got := bpf(t, seccompFilter(a, 4242, eff), a.nr[name], a.audit, 0); got != enotsup {
+					t.Errorf("%s:%s:%s → %#x,要 ERRNO(EOPNOTSUPP)", arch, eff, name, got)
+				}
+			}
+		}
+		// 中繼資料:exec 放行,其他 Effects 一律 EPERM
+		for _, eff := range []entity.Effects{entity.EffectsNone, entity.EffectsNetwork, entity.EffectsFSRead, entity.EffectsFSWrite, entity.EffectsFS, entity.EffectsExec} {
+			want := eperm
+			if eff == entity.EffectsExec {
+				want = seccompRetAllow
+			}
+			fe := seccompFilter(a, 4242, eff)
+			for _, name := range seccompMetadata {
+				if nr, ok := a.nr[name]; ok {
+					if got := bpf(t, fe, nr, a.audit, 0); got != want {
+						t.Errorf("%s:%s:%s → %#x,要 %#x", arch, eff, name, got, want)
+					}
+				}
 			}
 		}
 		// clone3 → ENOSYS(glibc 退回 clone);clone 不帶 namespace 旗標放行(Go runtime、fork 都用它),帶任一個 → EPERM;
@@ -886,7 +990,7 @@ func TestSeccompSyscallTable(t *testing.T) {
 		// prlimit64、sched_set*:pid(第一個參數)是 0 或自己 → ALLOW,其他 pid → EPERM
 		for _, name := range seccompPidScoped {
 			for pid, want := range map[uint32]uint32{0: seccompRetAllow, 4242: seccompRetAllow, 1: eperm, 4241: eperm} {
-				if got := bpf(t, seccompFilter(a, 4242), a.nr[name], a.audit, pid); got != want {
+				if got := bpf(t, seccompFilter(a, 4242, entity.EffectsNone), a.nr[name], a.audit, pid); got != want {
 					t.Errorf("%s:%s(%d) → %#x,要 %#x", arch, name, pid, got, want)
 				}
 			}
@@ -898,7 +1002,7 @@ func TestSeccompSyscallTable(t *testing.T) {
 				{w.which, 0}: seccompRetAllow, {w.which, 4242}: seccompRetAllow, {w.which, 1}: eperm,
 				{w.which + 1, 0}: eperm, {w.which + 2, 0}: eperm, {w.which + 1, 4242}: eperm,
 			} {
-				if got := bpf(t, seccompFilter(a, 4242), a.nr[w.name], a.audit, args[0], args[1]); got != want {
+				if got := bpf(t, seccompFilter(a, 4242, entity.EffectsNone), a.nr[w.name], a.audit, args[0], args[1]); got != want {
 					t.Errorf("%s:%s(%d, %d) → %#x,要 %#x", arch, w.name, args[0], args[1], got, want)
 				}
 			}
@@ -925,13 +1029,26 @@ func TestSeccompSyscallTable(t *testing.T) {
 		for _, w := range seccompWhoScoped {
 			blocked[a.nr[w.name]] = true
 		}
-		for _, name := range seccompBlocked {
+		for _, name := range append(slices.Clone(seccompBlocked), seccompXattrRead...) {
 			blocked[a.nr[name]] = true
 		}
+		// exec 的 filter 只多放行中繼資料;其他呼叫兩種 filter 一樣
+		fx := seccompFilter(a, 4242, entity.EffectsExec)
+		meta := map[uint32]bool{}
+		for _, name := range seccompMetadata {
+			if nr, ok := a.nr[name]; ok {
+				meta[nr] = true
+			}
+		}
 		for nr := uint32(0); nr < 500; nr++ {
-			if !blocked[nr] {
+			if !blocked[nr] && !meta[nr] {
 				if got := bpf(t, f, nr, a.audit, 0); got != seccompRetAllow {
 					t.Fatalf("%s:%d → %#x,要 ALLOW", arch, nr, got)
+				}
+			}
+			if !blocked[nr] {
+				if got := bpf(t, fx, nr, a.audit, 0); got != seccompRetAllow {
+					t.Fatalf("%s:exec:%d → %#x,要 ALLOW", arch, nr, got)
 				}
 			}
 		}
@@ -1123,5 +1240,190 @@ func TestLandlockExecRuleNeedsRegularFile(t *testing.T) {
 	echo, _ := filepath.EvalSymlinks("/bin/echo")
 	if err := landlockAddFile(fd, llRule{echo, llReadExec}); err != nil {
 		t.Errorf("一般檔案帶執行權照常:%v", err)
+	}
+}
+
+// 中繼資料:landlock 不管 chmod、chown、utimensat、setxattr,seccomp 看不到路徑,所以 exec 以外的工具整組擋。
+// 情境:工具把開放範圍外的稽核檔 chmod 0,之後每一筆稽核都寫不進去。exec 工具照常可用(契約的已知限制)。
+func TestSandboxLinuxMetadataBlocked(t *testing.T) {
+	p := filepath.Join(realTemp(t), "audit.log")
+	t0 := time.Unix(1.5e9, 0)
+	reset := func() {
+		t.Helper()
+		_ = os.Chmod(p, 0o600) // 上一輪可能被改成 0
+		err := os.WriteFile(p, []byte("x"), 0o600)
+		if err == nil {
+			err = os.Chtimes(p, t0, t0)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	unchanged := func() bool {
+		fi, err := os.Stat(p)
+		return err == nil && fi.Mode().Perm() == 0o600 && fi.ModTime().Equal(t0)
+	}
+	args := map[string]any{"path": p}
+	sweepNotDenied := func(eff entity.Effects, c map[string]any) {
+		t.Helper()
+		for name, v := range c["sweep"].(map[string]any) {
+			if strings.Contains(v.(string), scDenied) || v == "" {
+				t.Errorf("%s:%s 應走到核心(不合法的參數):%q", eff, name, v)
+			}
+		}
+	}
+	// 對照:沒上鎖時真的改得到
+	reset()
+	open, _ := newTR(t, nil)
+	c := content(t, runWith(open, "meta", entity.EffectsNone, args, deniedCtx()))
+	if c["chmod"] != "" || c["chtimes"] != "" || c["chown"] != "" || unchanged() {
+		t.Fatalf("對照:沒上鎖時要改得到:%v", c)
+	}
+	sweepNotDenied("對照", c)
+	r, _ := newLinuxTR(t, nil)
+	for _, eff := range []entity.Effects{entity.EffectsNone, entity.EffectsNetwork, entity.EffectsFSRead, entity.EffectsFSWrite, entity.EffectsFS, entity.EffectsExec} {
+		reset()
+		c := content(t, runWith(r, "meta", eff, args, deniedCtx()))
+		if eff == entity.EffectsExec {
+			if c["chmod"] != "" || c["chtimes"] != "" || unchanged() {
+				t.Errorf("exec:中繼資料呼叫要照常可用:%v", c)
+			}
+			sweepNotDenied(eff, c)
+			continue
+		}
+		for _, k := range []string{"chmod", "chtimes", "chown", "setxattr", "fchmodat2"} {
+			if !strings.Contains(c[k].(string), scDenied) {
+				t.Errorf("%s:%s 沒被擋:%v", eff, k, c[k])
+			}
+		}
+		sweep := c["sweep"].(map[string]any)
+		for _, name := range wantMetadata {
+			if _, ok := wantNr[runtime.GOARCH][name]; ok && !strings.Contains(fmt.Sprint(sweep[name]), scDenied) {
+				t.Errorf("%s:%s 沒被擋:%v", eff, name, sweep[name])
+			}
+		}
+		if !unchanged() {
+			t.Errorf("%s:檔案的權限或時間被改了", eff)
+		}
+	}
+}
+
+// exec 工具執行的常見程式在新的 seccomp 規則下照常可用:cp -p、tar -x 會改權限與時間,ls -l 會讀延伸屬性(ACL、SELinux),
+// git init 會建檔、改權限。結束狀態 0 而且沒有錯誤訊息。(git commit 寫物件要讀 /dev/urandom,exec 工具讀不到,
+// 跟這裡的規則無關。)
+func TestSandboxLinuxExecCommonTools(t *testing.T) {
+	var progs []string
+	for _, n := range []string{"/bin/ls", "/bin/cp", "/bin/tar", "/usr/bin/git"} {
+		p, err := filepath.EvalSymlinks(n)
+		if err != nil {
+			if n == "/usr/bin/git" {
+				t.Log("沒有 git,跳過")
+				continue
+			}
+			t.Fatal(err)
+		}
+		progs = append(progs, p)
+	}
+	wd := realTemp(t)
+	src := filepath.Join(wd, "src")
+	t0 := time.Unix(1e9, 0)
+	if err := os.Mkdir(src, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "a.txt"), []byte("內容"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(src, "a.txt"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(src, "a.txt"), t0, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(wd, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := newLinuxTR(t, progs)
+	tc := deniedCtx()
+	tc.WriteDirs = []string{wd} // 工作目錄
+	run := func(a ...string) string {
+		t.Helper()
+		c := content(t, runWith(r, "run", entity.EffectsExec, argv(a...), tc))
+		if c["err"] != "" {
+			t.Errorf("%v:%v %q", a, c["err"], c["out"])
+		}
+		return c["out"].(string)
+	}
+	if out := run(progs[0], "-l", "src"); !strings.Contains(out, "a.txt") || strings.Contains(out, "ls:") {
+		t.Errorf("ls -l:%q", out)
+	}
+	if out := run(progs[1], "-p", "src/a.txt", "b.txt"); out != "" {
+		t.Errorf("cp -p:%q", out)
+	}
+	if out := run(progs[2], "-cf", "a.tar", "src"); out != "" {
+		t.Errorf("tar -c:%q", out)
+	}
+	if out := run(progs[2], "-xpf", "a.tar", "-C", "x"); out != "" {
+		t.Errorf("tar -x:%q", out)
+	}
+	for _, f := range []string{"b.txt", "x/src/a.txt"} {
+		fi, err := os.Stat(filepath.Join(wd, f))
+		if err != nil || fi.Mode().Perm() != 0o640 || !fi.ModTime().Equal(t0) {
+			t.Errorf("%s 沒保留權限與時間:%v %v", f, fi, err)
+		}
+	}
+	if len(progs) == 4 {
+		if out := run(progs[3], "init", "-q", "repo"); out != "" {
+			t.Errorf("git init:%q", out)
+		}
+		if out := run(progs[3], "-C", "repo", "status", "--porcelain"); out != "" {
+			t.Errorf("git status:%q", out)
+		}
+	}
+}
+
+// 觀察開放範圍外的路徑:inotify 收得到檔名、getxattr 讀得到 user.* 的值,所有工具(包括 exec)都擋;
+// 讀延伸屬性回 EOPNOTSUPP(程式當成不支援)。stat、readlink 擋不了(契約的已知限制),這裡釘住實際行為。
+func TestSandboxLinuxObserveBlocked(t *testing.T) {
+	dir := realTemp(t) // 開放範圍外,例如 ~/.ssh
+	file, link := filepath.Join(dir, "id_ed25519"), filepath.Join(dir, "l")
+	if err := os.WriteFile(file, []byte("秘密"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("目標", link); err != nil {
+		t.Fatal(err)
+	}
+	args := map[string]any{"dir": dir, "file": file, "link": link}
+	const notSup = "operation not supported"
+	open, _ := newTR(t, nil)
+	c := content(t, runWith(open, "observe", entity.EffectsNone, args, deniedCtx()))
+	if c["inotify"] != "" {
+		t.Fatalf("對照:沒上鎖時 inotify 要加得上:%v", c)
+	}
+	for name, v := range c["sweep"].(map[string]any) {
+		if v == "" || strings.Contains(v.(string), scDenied) || v == notSup {
+			t.Fatalf("對照:%s 要走到核心:%q", name, v)
+		}
+	}
+	r, _ := newLinuxTR(t, nil)
+	for _, eff := range []entity.Effects{entity.EffectsNone, entity.EffectsNetwork, entity.EffectsFSRead, entity.EffectsFSWrite, entity.EffectsFS, entity.EffectsExec} {
+		c := content(t, runWith(r, "observe", eff, args, deniedCtx()))
+		if !strings.Contains(c["inotify"].(string), scDenied) {
+			t.Errorf("%s:inotify_add_watch 沒被擋:%v", eff, c["inotify"])
+		}
+		if c["getxattr"] != notSup || c["listxattr"] != notSup {
+			t.Errorf("%s:讀延伸屬性要回 EOPNOTSUPP:%v %v", eff, c["getxattr"], c["listxattr"])
+		}
+		for name, v := range c["sweep"].(map[string]any) {
+			want := scDenied
+			if slices.Contains(wantXattrRead, name) {
+				want = notSup
+			}
+			if v != want {
+				t.Errorf("%s:%s = %q,要 %q", eff, name, v, want)
+			}
+		}
+		if c["stat"] != "" || c["readlink"] != "目標" {
+			t.Errorf("%s:stat、readlink 不擋(已知限制),行為變了:%v", eff, c)
+		}
 	}
 }

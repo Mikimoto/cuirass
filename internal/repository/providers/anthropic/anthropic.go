@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"iter"
 	"net/http"
 	"net/url"
@@ -225,7 +224,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 			}})
 		}
 		fail := func(text string) {
-			stopReason, errorMessage = "error", repository.RedactKey(text, p.cfg.APIKey)
+			stopReason, errorMessage = "error", p.cfg.RedactFinal(text)
 			finish()
 		}
 		// catch 區塊:已中止 → aborted(不帶 errorMessage)
@@ -284,15 +283,12 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 		if res.StatusCode >= 300 {
 			text := ""
 			if res.StatusCode >= 400 {
-				// 讀到一半出錯就整段丟掉:斷線切出的半截 key 會短於規則門檻遮不到
-				if b, err := io.ReadAll(res.Body); err == nil {
-					text = string(b)
-				}
+				text = repository.ReadErrorBody(p.cfg, res.Body)
 			}
 			msg := fmt.Sprintf("HTTP %d", res.StatusCode)
 			if text != "" {
 				// 先遮再截:先截可能把秘密切成短於規則門檻的半截
-				msg += ": " + entity.SliceUTF16(repository.RedactKey(text, p.cfg.APIKey), 500)
+				msg += ": " + entity.SliceUTF16(p.cfg.RedactError(text), 500)
 			}
 			fail(msg)
 			return
@@ -308,6 +304,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 		}
 		inProgress := map[any]*partial{}
 		ended := false
+		noArgs := false // 有 tool_use 區塊沒收到任何參數:正常結束時是沒有參數的工具,max_tokens 時分不出是不是被截斷
 		for ev, err := range repository.ParseSSE(res.Body) {
 			if err != nil {
 				caught(errText(err))
@@ -405,13 +402,17 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 					continue
 				}
 				delete(inProgress, key)
-				if pp.part.Type == entity.PartToolCall && pp.json != "" {
-					// 壞 JSON 或不是物件:args 留空物件,讓工具參數驗證擋掉
-					var a any
-					if json.Unmarshal([]byte(pp.json), &a) == nil {
-						if obj, ok := a.(map[string]any); ok {
-							pp.part.Args = obj
+				if pp.part.Type == entity.PartToolCall {
+					if pp.json == "" {
+						noArgs = true
+					} else {
+						// 壞 JSON(例如被 max_tokens 截斷)或不是物件:整則以 error 結束,不能帶著 {} 交出去執行(審查 M-g)
+						var obj map[string]any
+						if json.Unmarshal([]byte(pp.json), &obj) != nil || obj == nil {
+							fail("工具呼叫的參數不完整或不是 JSON 物件")
+							return
 						}
+						pp.part.Args = obj
 					}
 				}
 				content = append(content, pp.part)
@@ -422,10 +423,34 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 						bad("delta.stop_reason")
 						return
 					}
+					if s == "max_tokens" {
+						cut := noArgs
+						for _, pp := range inProgress { // 還沒結束的 tool_use 區塊
+							cut = cut || pp.part.Type == entity.PartToolCall
+						}
+						if cut {
+							fail("工具呼叫被 max_tokens 截斷")
+							return
+						}
+					}
 					ended = true
 					stopReason = "stop"
 					if r, ok := stopReasons[s]; ok {
 						stopReason = r
+					} else {
+						// 不認得的 stop_reason(model_context_window_exceeded、refusal…)不算正常結束:
+						// 帶工具呼叫時以 error 結束,工具不執行;沒有工具呼叫時照舊當 stop
+						tool := false
+						for _, pt := range content {
+							tool = tool || pt.Type == entity.PartToolCall
+						}
+						for _, pp := range inProgress {
+							tool = tool || pp.part.Type == entity.PartToolCall
+						}
+						if tool {
+							fail("不認得的 stop_reason " + entity.SliceUTF16(p.cfg.RedactError(s), 100) + ",工具呼叫不執行") // 先遮再截
+							return
+						}
 					}
 				}
 				if ot := prop(prop(d, "usage"), "output_tokens"); ot != undefined {
@@ -446,7 +471,8 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 				if m := prop(e, "message"); m != undefined && m != nil {
 					msg = jsString(m)
 				}
-				fail(typ + ": " + msg)
+				// 先遮再截到 500 字,與 HTTP 錯誤本文一致(審查 L3)
+				fail(entity.SliceUTF16(p.cfg.RedactError(typ+": "+msg), 500))
 				return
 			}
 		}

@@ -29,7 +29,7 @@ func TestResolvePrivacyInvalidHosts(t *testing.T) {
 		// 審查 m1:http/https 也一樣。go 1.27 的 url.Parse 預設就拒收;GODEBUG=urlstrictcolons=0 時照收,要自己擋
 		"http://::1:11434", "https://0:0::1:443/", "HTTP://::1:0", "http://0:0::1:11434", "http://u@::1:11434/v1",
 	} {
-		if p, o := ResolvePrivacy(u, nil, nil); p != Remote || o {
+		if p, o := ResolvePrivacy(u, nil, nil, ""); p != Remote || o {
 			t.Errorf("%s:得到 %s/%v,應為 remote", u, p, o)
 		}
 	}
@@ -93,7 +93,7 @@ var privacyMustMatch = []string{
 }
 
 func privacyCase(u string) map[string]any {
-	p, o := ResolvePrivacy(u, nil, nil)
+	p, o := ResolvePrivacy(u, nil, nil, "")
 	return map[string]any{"privacy": string(p), "override": o}
 }
 
@@ -171,7 +171,10 @@ func TestPrivacy(t *testing.T) {
 		p Privacy
 		o bool
 	}
-	rp := func(u string, p *Privacy, h map[string]string) res { a, b := ResolvePrivacy(u, p, h); return res{a, b} }
+	rp := func(u string, p *Privacy, h map[string]string) res {
+		a, b := ResolvePrivacy(u, p, h, "")
+		return res{a, b}
+	}
 	t.Run("hostIsLoopback", func(t *testing.T) {
 		for _, h := range []string{"localhost", "LOCALHOST", "::1", "[::1]", "127.0.0.1", "127.1.2.3"} {
 			if !HostIsLoopback(h) {
@@ -221,4 +224,25 @@ func TestPrivacy(t *testing.T) {
 			t.Error(r)
 		}
 	})
+}
+
+// 審查 M-j:有 API key 的 loopback provider 可能是轉發到雲端的閘道(key 就是雲端的憑證),沒明填 Privacy 時
+// 跟有自訂 header 一樣當 remote(送出前遮蔽)。明填 local 照舊 local。
+func TestResolvePrivacyAPIKey(t *testing.T) {
+	cases := []struct {
+		privacy *Privacy
+		key     string
+		want    Privacy
+	}{
+		{nil, "", Local},
+		{nil, "k", Remote},
+		{nil, "sk-abcdefghijklmnop", Remote},
+		{ptr(Local), "sk-abcdefghijklmnop", Local},
+		{ptr(Remote), "", Remote},
+	}
+	for _, c := range cases {
+		if p, o := ResolvePrivacy("http://127.0.0.1:11434/v1", c.privacy, nil, c.key); p != c.want || o {
+			t.Errorf("privacy=%v key=%q:得到 %s/%v,應為 %s", c.privacy, c.key, p, o, c.want)
+		}
+	}
 }

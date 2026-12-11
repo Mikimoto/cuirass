@@ -1,4 +1,4 @@
-//go:build test && (linux || darwin)
+//go:build cuirass_internal_test && (linux || darwin)
 
 package sandbox
 
@@ -12,7 +12,7 @@ import (
 	"github.com/Mikimoto/cuirass/internal/usecase"
 )
 
-// 測試掛鉤只在 test build:正式 binary 沒有 nolock 分支,也不帶 GOCOVERDIR。
+// 測試掛鉤只在專案專用的 cuirass_internal_test build:正式 binary 與下游專案的 -tags test 建置都沒有 nolock 分支,也不帶 GOCOVERDIR。
 func init() {
 	testHooks = &hooks{
 		nolock: func() bool { return os.Getenv("CUIRASS_SANDBOX_TEST") == "nolock" },
