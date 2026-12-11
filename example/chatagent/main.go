@@ -56,7 +56,10 @@ func provider() (*cuirass.Provider, error) {
 		{ToolCall: &cuirass.StubCall{Name: "get_price", Args: map[string]any{"symbol": "2330"}}},
 		{Text: "台積電收盤價 1000 元"},
 	}
-	return cuirass.NewStubProvider(cuirass.StubOptions{Name: "stub", Script: &script}), nil
+	return cuirass.NewStubProvider(cuirass.StubOptions{
+		Name: "stub", Script: &script,
+		FinalText: "離線示範已結束;設定 ANTHROPIC_API_KEY 才能繼續對話。", // 劇本用完後的回答
+	}), nil
 }
 
 func run(ctx context.Context, in io.Reader, out io.Writer, p *cuirass.Provider) error {

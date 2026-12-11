@@ -80,10 +80,12 @@ func TestChatOfflineDemo(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := run(context.Background(), strings.NewReader("2330 收盤價?\n"), &out, p); err != nil {
+	if err := run(context.Background(), strings.NewReader("2330 收盤價?\n還有嗎\n"), &out, p); err != nil {
 		t.Fatal(err)
 	}
-	if s := out.String(); !strings.Contains(s, "[工具] get_price") || !strings.Contains(s, "台積電收盤價 1000 元") {
+	// 劇本第一輪就用完;第二輪要說清楚離線示範結束,不能看起來像工具出錯
+	if s := out.String(); !strings.Contains(s, "[工具] get_price") || !strings.Contains(s, "台積電收盤價 1000 元") ||
+		!strings.Contains(s, "離線示範已結束") || strings.Contains(s, "stub:") {
 		t.Fatalf("%q", s)
 	}
 }
