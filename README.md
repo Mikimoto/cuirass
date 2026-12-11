@@ -180,7 +180,7 @@ go get github.com/Mikimoto/cuirass@vX.Y.Z
 |---|---|
 | `tests/` | 使用者角度的測試,只能用公開 API(`layers_test.go` 會擋 import internal);掃原始碼的守門測試(分層、對外連線、公開 API 形狀) |
 | `tests/internal/<路徑>` | 需要 internal 的外部測試,路徑對應原始碼;`tests/internal/root` 是根套件,透過 `testing.go`(只在 `cuirass_internal_test` tag 建置存在;不用通用的 `test` tag,下游專案用 `-tags test` 跑自己的測試時才不會匯出不經送出管線的旁路)拿未匯出成員 |
-| `example/` | 教學範例,也是測試:`ExampleNew`、自己寫一個 coding agent(`example/codingagent`)、會動手退款但有煞車的客服(`example/refundagent`) |
+| `example/` | 教學範例,也是測試:`ExampleNew`、最小的終端機對話 agent(`example/chatagent`)、自己寫一個 coding agent(`example/codingagent`)、會動手退款但有煞車的客服(`example/refundagent`) |
 
 ### 行為契約(IMP)
 
