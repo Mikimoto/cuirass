@@ -114,7 +114,11 @@ func PrepareRequest(o PrepareInput) (LLMRequest, error) {
 				}
 				o.MaskSet.Add(snap)
 			}
-			masked = entity.MaskMessages(msgs, o.MaskSet, o.Masking.HideResult, o.Units...)
+			names := make([]string, len(o.Tools))
+			for i, t := range o.Tools {
+				names[i] = t.Name
+			}
+			masked = entity.MaskMessages(msgs, o.MaskSet, names, o.Masking.HideResult, o.Units...)
 			return nil
 		})
 		if err != nil {

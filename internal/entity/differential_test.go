@@ -133,8 +133,9 @@ func TestDifferentialGolden(t *testing.T) {
 	t.Logf("差異測試 %d 筆,不一致 %d 筆", len(cases), fails)
 }
 
-// maskSuperset:golden 凍結時遮蔽只認緊接的 K/M/B;現在多認隔空白的後綴、中文複合單位與單位尺度比對(寧可多遮)。
-// 所以 mask 只要求:golden 遮的 Go 都遮,Go 多遮的只能是一段數字(含全形、千分位、小數點)。
+// maskSuperset:golden 凍結時遮蔽只認緊接的 K/M/B;現在多認隔空白的後綴、中文複合單位、單位尺度比對,
+// 以及接在 . 或「數字,」後面的數字與分組數字(1.234.567,89、1 234 567;寧可多遮)。
+// 所以 mask 只要求:golden 遮的 Go 都遮,Go 多遮的只能是一段數字(含全形、分組符號、小數點,可以蓋過 golden 的 MASK)。
 func maskSuperset(gold, got []byte) bool {
 	var g, o string
 	if json.Unmarshal(gold, &g) != nil || json.Unmarshal(got, &o) != nil {
@@ -142,23 +143,32 @@ func maskSuperset(gold, got []byte) bool {
 	}
 	gr, or, m := []rune(g), []rune(o), []rune(MASK)
 	isNum := func(r rune) bool {
-		return r >= '0' && r <= '9' || r >= '０' && r <= '９' || strings.ContainsRune(",，.．", r)
+		return r >= '0' && r <= '9' || r >= '０' && r <= '９' || strings.ContainsRune(",，.．'’_ \u00a0\u2009\u202f", r) || r == m[0]
 	}
-	i, j := 0, 0
-	for i < len(gr) && j < len(or) {
-		if gr[i] == or[j] {
-			i, j = i+1, j+1
-			continue
+	isCore := func(r rune) bool { return r >= '0' && r <= '9' || r >= '０' && r <= '９' || r == m[0] }
+	// 回溯比對:Go 的一個 MASK 可以對到 golden 的一段數字;記憶化避免指數爆炸。
+	memo := map[[2]int]bool{}
+	var match func(i, j int) bool
+	match = func(i, j int) bool {
+		if i == len(gr) && j == len(or) {
+			return true
 		}
-		if j+len(m) > len(or) || string(or[j:j+len(m)]) != MASK || !isNum(gr[i]) {
-			return false
+		key := [2]int{i, j}
+		if v, ok := memo[key]; ok {
+			return v
 		}
-		for i < len(gr) && isNum(gr[i]) {
-			i++
+		ok := i < len(gr) && j < len(or) && gr[i] == or[j] && match(i+1, j+1)
+		if !ok && j+len(m) <= len(or) && string(or[j:j+len(m)]) == MASK {
+			core := false
+			for k := i; !ok && k < len(gr) && isNum(gr[k]); k++ {
+				core = core || isCore(gr[k])
+				ok = core && match(k+1, j+len(m))
+			}
 		}
-		j += len(m)
+		memo[key] = ok
+		return ok
 	}
-	return i == len(gr) && j == len(or)
+	return match(0, 0)
 }
 
 func reflectEqual(a, b any) bool {
