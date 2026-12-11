@@ -3,6 +3,8 @@
 package sandbox
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -11,9 +13,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/Mikimoto/cuirass/internal/entity"
 )
@@ -435,5 +440,63 @@ func TestSandboxDarwinTempReadable(t *testing.T) {
 	}
 	if c := content(t, runWith(r, "tmprw", entity.EffectsNone, nil, deniedCtx())); !strings.Contains(c["err"].(string), denied) {
 		t.Errorf("none 寫進了暫存目錄:%v", c)
+	}
+}
+
+// procargsMarker:TestSandboxDarwinParentProcargsReadable 放進測試 process 啟動環境的記號。
+const procargsMarker = "CUIRASS_PROCARGS_MARKER"
+
+func init() {
+	extraTools = append(extraTools, entity.ToolDef{Name: "procargs", Effects: entity.EffectsNone,
+		Execute: func(_ context.Context, args map[string]any, _ entity.ToolCtx) (entity.ToolOutput, error) {
+			pid, _ := args["pid"].(float64)
+			v, _ := args["value"].(string)
+			want := procargsMarker + "=" + v
+			b, err := procargs(int(pid))
+			return out(map[string]any{"err": errStr(err), "seen": bytes.Contains(b, []byte(want)), "own": slices.Contains(os.Environ(), want)})
+		}})
+}
+
+// procargs 用 sysctl(CTL_KERN, KERN_PROCARGS2, pid) 讀 pid 啟動時的 argv 與環境變數區塊。
+// go.mod 沒有 golang.org/x/sys,直接走 syscall:先問長度,再讀。
+func procargs(pid int) ([]byte, error) {
+	const ctlKern, kernProcargs2 = 1, 49
+	mib := [3]int32{ctlKern, kernProcargs2, int32(pid)}
+	n := uintptr(0)
+	if _, _, e := syscall.Syscall6(syscall.SYS___SYSCTL, uintptr(unsafe.Pointer(&mib[0])), uintptr(len(mib)), 0, uintptr(unsafe.Pointer(&n)), 0, 0); e != 0 {
+		return nil, e
+	}
+	b := make([]byte, n)
+	if _, _, e := syscall.Syscall6(syscall.SYS___SYSCTL, uintptr(unsafe.Pointer(&mib[0])), uintptr(len(mib)), uintptr(unsafe.Pointer(&b[0])), uintptr(unsafe.Pointer(&n)), 0, 0); e != 0 {
+		return nil, e
+	}
+	return b[:n], nil
+}
+
+// 已知限制(契約 tool-sandbox):macOS 上任何工具(連 none)都能用 sysctl KERN_PROCARGS2 讀父 process
+// (以及同使用者的其他非系統 process)啟動時的環境變數與 argv;sandbox-exec 的 profile 擋不到(拿掉 sysctl-read 也一樣)。
+// 這個測試釘住現況:哪天 macOS 擋住了,它會失敗,到時要改契約、README 與範例的說明。
+// 記號要在 process 啟動時就在環境裡(t.Setenv 改的不會出現在 KERN_PROCARGS2),所以重新執行測試 binary 帶上記號。
+func TestSandboxDarwinParentProcargsReadable(t *testing.T) {
+	if v := os.Getenv(procargsMarker); v != "" {
+		r, _ := newDarwinTR(t, nil)
+		c := content(t, runWith(r, "procargs", entity.EffectsNone, map[string]any{"pid": float64(os.Getpid()), "value": v}, deniedCtx()))
+		if c["err"] != "" {
+			t.Fatalf("沙箱裡的 sysctl KERN_PROCARGS2 失敗了(%v):macOS 可能已經擋住,請更新契約 tool-sandbox、tool-http-auth 與 README 的說明", c["err"])
+		}
+		if c["own"] != false {
+			t.Fatalf("沙箱的子 process 不該繼承父 process 的環境變數:%v", c)
+		}
+		if c["seen"] != true {
+			t.Fatalf("讀得到父 process 的啟動資訊,卻沒看到記號:%v", c)
+		}
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestSandboxDarwinParentProcargsReadable$", "-test.count=1", "-test.v")
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "CUIRASS_SANDBOX") })
+	cmd.Env = append(env, procargsMarker+"=marker-"+strconv.Itoa(os.Getpid()))
+	b, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(b), "--- PASS: TestSandboxDarwinParentProcargsReadable") {
+		t.Fatalf("%v\n%s", err, b)
 	}
 }

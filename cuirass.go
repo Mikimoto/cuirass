@@ -272,7 +272,7 @@ func LeaksPrompt(text, prompt string, allow []string) bool {
 	return entity.LeaksPrompt(text, prompt, allow)
 }
 
-// StripUnsafeLinks 只放行 https:// 連結,其他協定換成 [連結已移除]。
+// StripUnsafeLinks 只放行 https:// 連結,其他協定換成 [連結已移除];markdown 圖片與 <img> 一律換成 [圖片已移除];其他 HTML 標籤的 < 換成 &lt;。
 func StripUnsafeLinks(text string) string { return entity.StripUnsafeLinks(text) }
 
 // NormalizeLeak 是外洩比對前的正規化(NFKC、小寫、去標點與空白等)。

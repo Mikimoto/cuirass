@@ -3,7 +3,7 @@ id: tool-http-auth
 tests: [TestHTTPAuthInjectsDeclared, TestCheckHTTPHeadersTrimsValue, TestHTTPAuthOverridesToolHeader, TestHTTPAuthRedactsEcho, TestHTTPAuthRedactsBareToken, TestSecretReplacerBareToken, TestSecretReplacerOverlap, TestHTTPErrorRedactsGoQuotedKey, TestSecretReplacerGoQuoted, TestHTTPAuthDropsKeyInHeaderName, TestHTTPAuthNoEncodingOrRange, TestHTTPAuthNewErrors, TestHTTPAuthToolResultRedacted, TestHTTPAuthToolResultRedactsBareToken, TestToolResultRedactsEscapedBareToken, TestRedactWith, TestToolResultKeyInsideKeyName, TestToolDeclsCopied]
 behaviors: [http-auth-inject, http-auth-redact]
 ---
-# 宣告 `HTTPAuth` 的工具經 `tc.HTTP` 連到該主機時，父 process 注入金鑰，工具看不到值
+# 宣告 `HTTPAuth` 的工具經 `tc.HTTP` 連到該主機時，父 process 注入金鑰，工具經 `tc.HTTP` 看不到值（macOS 的限制見「注入」）
 
 ## 義務
 
@@ -22,7 +22,7 @@ behaviors: [http-auth-inject, http-auth-redact]
 
 - 只有宣告了某主機的工具，`tc.HTTP` 連到那個主機時才加上它的 header；請求仍要先通過 `tool-egress-allowlist` 的所有檢查。沒宣告的工具連同一個主機也不加。
 - 工具自己在 `HTTPOptions` 帶了同名 header（名稱不分大小寫）→ 以 `HTTPHeaders` 的值為準。
-- 注入在父 process 做，依註冊時的宣告判斷，不看子 process 送來的任何欄位。沙箱裡的工具拿不到金鑰值。
+- 注入在父 process 做，依註冊時的宣告判斷，不看子 process 送來的任何欄位。金鑰值不經 IPC 送進沙箱。限制：macOS 上沙箱裡的工具讀得到 agent process 啟動時的環境變數與 argv（見 `tool-sandbox`），金鑰是從那裡讀來的就擋不住；macOS 上請從檔案或鑰匙圈讀金鑰。
 
 遮蔽（`http-auth-redact`）
 
@@ -38,10 +38,10 @@ behaviors: [http-auth-inject, http-auth-redact]
 
 ## 原因
 
-所有工具都進沙箱之後，工具要帶 API 金鑰只能把金鑰放進參數或程式碼，模型或子 process 就看得到。由父 process 依宣告注入，金鑰只留在父 process。
+所有工具都進沙箱之後，工具要帶 API 金鑰只能把金鑰放進參數或程式碼，模型或子 process 就看得到。由父 process 依宣告注入，金鑰不經 IPC 送進子 process（macOS 上金鑰不要放在啟動的環境變數或 argv，見上面的限制）。
 
 只對宣告過的工具、只對指定主機注入：避免別的工具（或被提示注入的模型改了 URL）把金鑰帶到別處。工具帶的同名 header 以設定為準，模型改不掉金鑰的去向。
 
 先遮再交出回應：伺服器可能把收到的 header 回顯在回應裡，不遮的話金鑰會經工具結果流進模型。
 
-其他需要金鑰的情況（資料庫密碼等）走主機呼叫（見 `host-call`），金鑰留在父 process。
+其他需要金鑰的情況（資料庫密碼等）走主機呼叫（見 `host-call`），金鑰不送進子 process（macOS 上同樣不要放在啟動的環境變數或 argv）。
