@@ -23,7 +23,8 @@ func TestMain(m *testing.M) {
 func rootTools() []cuirass.ToolDef {
 	return append([]cuirass.ToolDef{e2eGetPrice, rootWhich("sandbox"),
 		rootProbe("root_none", cuirass.EffectsNone), rootProbe("root_net", cuirass.EffectsNetwork),
-		rootProbe("root_fs", cuirass.EffectsFS), rootProbe("root_exec", cuirass.EffectsExec), {
+		rootProbe("root_fs", cuirass.EffectsFS), rootProbe("root_exec", cuirass.EffectsExec),
+		rootChmod("root_chmod_none", cuirass.EffectsNone), rootChmod("root_chmod_write", cuirass.EffectsFSWrite), {
 			Name: "root_echo", Description: "回傳 text 與執行它的 process id",
 			Parameters: cuirass.Schema{"type": "object", "additionalProperties": false, "required": []any{"text"},
 				"properties": map[string]any{"text": map[string]any{"type": "string"}}},
@@ -89,6 +90,30 @@ func rootProbe(name string, eff cuirass.Effects) cuirass.ToolDef {
 				r["exec_listed"] = err.Error()
 			}
 			r["exec_unlisted"] = res(exec.Command("/bin/ls", "/").Run())
+			return cuirass.ToolOutput{Content: "done", Details: r}, nil
+		},
+	}
+}
+
+// rootChmod 把 path 改成 mode;有 content 時再經 tc.Write 寫 path。結果("ok" 或錯誤字串)放進 Details。
+func rootChmod(name string, eff cuirass.Effects) cuirass.ToolDef {
+	str := map[string]any{"type": "string"}
+	return cuirass.ToolDef{
+		Name: name, Description: "改檔案權限再寫", Effects: eff,
+		Parameters: cuirass.Schema{"type": "object", "additionalProperties": false, "required": []any{"path", "mode"},
+			"properties": map[string]any{"path": str, "mode": map[string]any{"type": "number"}, "content": str}},
+		Execute: func(ctx context.Context, a map[string]any, tc cuirass.ToolCtx) (cuirass.ToolOutput, error) {
+			res := func(err error) string {
+				if err != nil {
+					return err.Error()
+				}
+				return "ok"
+			}
+			path := a["path"].(string)
+			r := map[string]any{"chmod": res(os.Chmod(path, os.FileMode(a["mode"].(float64))))}
+			if c, ok := a["content"].(string); ok {
+				r["write"] = res(tc.Write(ctx, path, c))
+			}
 			return cuirass.ToolOutput{Content: "done", Details: r}, nil
 		},
 	}

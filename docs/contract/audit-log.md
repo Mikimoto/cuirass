@@ -1,6 +1,6 @@
 ---
 id: audit-log
-tests: [TestExecuteToolCall, TestEgressBlockAuditedViaRoot, TestRunTurn, TestResolveProviderPrivacy, TestCreateProviderLocalOverrideErrors, TestFileAudit, TestAuditFilePerms, TestAuditFileSymlinkRefused, TestAuditFileFiltersArgs, TestAuditFileNonFiniteNumbers, TestAuditFileOptionalFields, TestAuditFileWritesName, TestAuditFileConcurrent, TestAuditFileFIFORefused, TestAuditFileFIFOWithReaderRefused, TestAuditFileWarnReentrant, TestAuditFileNoNofollowRefuses, TestFilterAuditArgs, TestAgent, TestAgentRegistrationChecks, TestAgentToolDefCopied, TestToolExecAbortBeforeExecute, TestToolExecAuditHaltEvent, TestFSReaderBlocksEscape, TestFSReadAuditDefaultHalt, TestFSReadViaRoot, TestBlockAuditPanicSink, TestPrivacyOverrideAuditPanicSink, TestFSWriterBlocksEscape, TestFSWriterValidity, TestFSWriterAuditsSuccess, TestConsentGrantedRuns, TestConsentDeniedReasons, TestConsentGrantedAuditFailHalts, TestFSWriteAuditHaltsByDefault]
+tests: [TestExecuteToolCall, TestEgressBlockAuditedViaRoot, TestRunTurn, TestResolveProviderPrivacy, TestCreateProviderLocalOverrideErrors, TestFileAudit, TestAuditFilePerms, TestAuditFileSymlinkRefused, TestAuditFileFiltersArgs, TestAuditFileNonFiniteNumbers, TestAuditFileOptionalFields, TestAuditFileWritesName, TestAuditFileConcurrent, TestAuditFileFIFORefused, TestAuditFileFIFOWithReaderRefused, TestAuditFileWarnReentrant, TestAuditFileNoNofollowRefuses, TestAuditFileSurvivesChmod, TestAuditFileReopensReplaced, TestAuditFileWarnsAgainAfterRecovery, TestAuditFileSurvivesUnreachableDir, TestAuditFileRepairsModeOnOpen, TestAuditFileChmodRace, TestAuditFileRejectsHardlink, TestAuditFileClose, TestSandboxToolCannotChmod, TestFilterAuditArgs, TestAgent, TestAgentRegistrationChecks, TestAgentToolDefCopied, TestToolExecAbortBeforeExecute, TestToolExecAuditHaltEvent, TestFSReaderBlocksEscape, TestFSReadAuditDefaultHalt, TestFSReadViaRoot, TestBlockAuditPanicSink, TestPrivacyOverrideAuditPanicSink, TestFSWriterBlocksEscape, TestFSWriterValidity, TestFSWriterAuditsSuccess, TestConsentGrantedRuns, TestConsentDeniedReasons, TestConsentGrantedAuditFailHalts, TestFSWriteAuditHaltsByDefault]
 behaviors: [audit-events, audit-declared-args-only, audit-file-safe]
 ---
 # 稽核記錄關鍵事件，只記工具宣告的參數，檔案稽核安全落地
@@ -50,10 +50,17 @@ behaviors: [audit-events, audit-declared-args-only, audit-file-safe]
 - 建立時不碰檔案系統。每次 `Write` 在 `dir/audit.log` 尾端附加一行 JSON（JSON Lines），含 UTC 毫秒時間 `ts`（`2006-01-02T15:04:05.000Z`）與事件欄位，空值欄位不寫。
 - 寫入端再做一次清理：所有字串欄位（`kind`、`tool`、`host`、`reason`、`from`、`to`、`agent`、`name`）先機密遮蔽再壓單行；`args` 再套一次上述的過濾規則。JSON 寫不出來的數字（NaN、±Inf）寫成 `null`，事件不丟。不轉義 `<`、`>`、`&`。
 - 目錄權限 `0700`、檔案 `0600`。目錄或檔案已存在而權限太寬時，每次寫入都收回。
+- 第一次寫入時開檔，之後重用同一個 `O_APPEND` 的 handle。每次寫入先建好目錄並收回 `0700`，再 `Lstat` 路徑（不跟 symlink）：
+  - 路徑仍是 handle 開著的那個一般檔案 → 經 handle 收回 `0600` 再寫。所以檔案或目錄被改成不可寫、不可進入（例如 `exec` 工具 `chmod 0`），稽核照樣寫得進去。
+  - 路徑不存在（含路徑中段不是資料夾）、換成別的檔、symlink 或非一般檔案 → 關掉舊 handle，照下面的規則重新開檔（外部輪替日誌後寫進新檔）。
+  - 建目錄、改目錄權限或 `Lstat` 因其他原因失敗（例如上層目錄暫時不可進入）→ 不丟 handle，照樣經它寫。寫入或收回權限失敗也不丟 handle。
+  - 沒有 handle 時開檔被拒（權限不足，例如 `audit.log` 被改成 `0`）：`audit.log` 是一般檔案就經 `os.Root` 改回 `0600`（不跟 symlink 走出稽核目錄；不是自己的檔改不了），再開一次。
+  - 已知限制：沒有 handle 時（新的 sink、重啟後第一次寫入、輪替之後）稽核目錄的上層不可進入，寫入會失敗、照下面的規則 `warn`，`AuditFailure` 是 `halt` 的工具就不執行；上層恢復後的下一次寫入就恢復。沒有 handle 時稽核目錄本身被並行改成不可進入（改回權限與開檔之間），那一筆也會失敗、照規則 `warn`；拿到 handle 之後就不受影響。`Lstat` 失敗的期間確認不了路徑上還是同一個檔，資料寫進 handle 開著的那個檔（這段期間它被搬走的話，就寫進搬走的檔）。開檔時 `audit.log` 的 hardlink 數不是 1（可能是稽核目錄外某個檔的 hardlink）時，不改權限也不寫入，照下面的規則 `warn`。這是開檔當下的檢查：沒有 handle 時，`audit.log` 若是目錄外某個檔的 hardlink、在開檔之後與檢查之前被移除，hardlink 數變成 1，那一行會附加進那個檔。前提是有稽核目錄的寫入權（本來就能換掉 `audit.log`）；檢查之後再用 `Lstat` 確認也擋不住連結在確認之後才被移除，所以不加。修權限前先用 `O_DIRECTORY|O_NONBLOCK` 開稽核目錄，再從 fd 路徑（Linux 的 `/proc/self/fd`、macOS 的 `/dev/fd`）開，目錄被換成 FIFO 也不會卡住；沒有 fd 路徑時（FreeBSD 等其他 Unix、沒有 `/proc` 的 Linux）退回照名稱再開一次，兩次開啟之間目錄被換成沒有寫端的 FIFO（要有上層目錄的寫入權）仍會卡住，這時拿著稽核鎖，之後的寫入也會卡住。Linux 上改回權限是對同一個 `O_PATH` handle 檢查與 chmod，中間被換掉也改不到別的檔；沒有 `/proc` 時不修。其他 Unix 沒有 `O_PATH`，檢查與 chmod 之間 `audit.log` 被換成目錄外某個檔的 hardlink（要有稽核目錄的寫入權）時，那個檔的權限可能被改成 0600，但開檔時再檢查一次，不會寫進去。
 - 以 `O_NOFOLLOW` 開檔：`audit.log` 是 symlink 時拒寫，`Write` 回 `false`，不寫到連結目標，也不改動目標權限。`audit.log` 不是一般檔案（如 FIFO）時立刻拒寫，不阻塞。
 - 沒有 `O_NOFOLLOW` 的平台（非 unix，如 Windows）一律拒寫，`Write` 回 `false`。
-- 寫入失敗時回 `false`，並呼叫 `warn` 一次，訊息以 `audit 寫入失敗:` 開頭；之後的失敗不再重複 `warn`。`warn` 傳 `nil` 時寫到標準 log，前綴 `cuirass audit:`，不會沒聲音。`warn` panic 不外洩。`warn` 在鎖外呼叫，回頭寫同一個 sink 不會死鎖。
+- 寫入失敗時回 `false`，並呼叫 `warn`，訊息以 `audit 寫入失敗:` 開頭。連續的失敗只 `warn` 一次；成功寫入過一次之後再失敗，會再 `warn` 一次。`warn` 傳 `nil` 時寫到標準 log，前綴 `cuirass audit:`，不會沒聲音。`warn` panic 不外洩。`warn` 在鎖外呼叫，回頭寫同一個 sink 不會死鎖。
 - 多個 goroutine 同時寫，每行完整不交錯。
+- 回傳的 sink 實作 `io.Closer`：呼叫端以型別斷言 `sink.(io.Closer)` 取得 `Close()`，關掉重用的 handle。`Close` 之後的 `Write` 一律回 `false`，照上面的規則 `warn`（訊息含 `已關閉`），不會重新開檔；重複 `Close` 回 `nil`。`Close` 與 `Write` 用同一把鎖。`Agent.Dispose` 不關 sink：sink 可能被多個 agent 共用，由建立它的呼叫端負責關閉。沒呼叫 `Close` 時，handle 在 sink 被回收時由 runtime 關閉。
 - 稽核目錄本身是不是 symlink、上層目錄有沒有被換掉，不檢查。
 
 ## 原因
