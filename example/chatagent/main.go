@@ -36,7 +36,7 @@ func main() {
 	cuirass.SandboxMain([]cuirass.ToolDef{getPrice})
 	p, err := provider()
 	if err == nil {
-		err = run(os.Stdin, os.Stdout, p)
+		err = run(context.Background(), os.Stdin, os.Stdout, p)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "錯誤:", err)
@@ -59,7 +59,7 @@ func provider() (*cuirass.Provider, error) {
 	return cuirass.NewStubProvider(cuirass.StubOptions{Name: "stub", Script: &script}), nil
 }
 
-func run(in io.Reader, out io.Writer, p *cuirass.Provider) error {
+func run(ctx context.Context, in io.Reader, out io.Writer, p *cuirass.Provider) error {
 	agent, err := cuirass.New(cuirass.AgentOptions{
 		Providers: []*cuirass.Provider{p},
 		System:    func() string { return "你是台股助理。" },
@@ -73,6 +73,7 @@ func run(in io.Reader, out io.Writer, p *cuirass.Provider) error {
 	defer agent.Dispose()
 
 	var streamed strings.Builder
+	final := false
 	agent.On(func(e cuirass.Event) {
 		switch e.Type {
 		case cuirass.EventTextDelta: // 邊收邊印,這是還沒檢查過的暫時文字
@@ -87,7 +88,11 @@ func run(in io.Reader, out io.Writer, p *cuirass.Provider) error {
 				streamed.Reset()
 				return
 			}
+			final = true
 			fmt.Fprintln(out)
+			if e.Message.ErrorMessage != "" { // 例如金鑰錯、連不上;Prompt 不回 error,錯誤在這裡
+				fmt.Fprintln(out, "錯誤:", e.Message.ErrorMessage)
+			}
 			// 最終回答經過輸出檢查,可能被改寫或攔下:跟串流不同時以它為準
 			if text := cuirass.TextOf(*e.Message); text != streamed.String() {
 				fmt.Fprintln(out, "(上面的文字已被檢查改寫,以這段為準)\n"+text)
@@ -95,6 +100,11 @@ func run(in io.Reader, out io.Writer, p *cuirass.Provider) error {
 			if e.Message.Unverified {
 				fmt.Fprintln(out, "⚠ 這則回答未能完成核對")
 			}
+		case cuirass.EventTurnEnd: // 逾時或中止時沒有最終回答,已印的串流沒經過檢查
+			if !final {
+				fmt.Fprintf(out, "\n(這輪沒有完成:%s,上面的文字未經檢查)\n", e.Reason)
+			}
+			final = false
 			streamed.Reset()
 		}
 	})
@@ -105,7 +115,7 @@ func run(in io.Reader, out io.Writer, p *cuirass.Provider) error {
 		if line == "" {
 			return nil
 		}
-		if err := agent.Prompt(context.Background(), line); err != nil {
+		if err := agent.Prompt(ctx, line); err != nil {
 			return err
 		}
 	}

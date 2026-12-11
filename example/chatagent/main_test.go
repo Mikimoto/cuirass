@@ -4,6 +4,9 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -21,7 +24,7 @@ func chat(t *testing.T, input string, steps ...cuirass.StubStep) string {
 	t.Helper()
 	p := cuirass.NewStubProvider(cuirass.StubOptions{Name: "stub", Script: &steps})
 	var out bytes.Buffer
-	if err := run(strings.NewReader(input), &out, p); err != nil {
+	if err := run(context.Background(), strings.NewReader(input), &out, p); err != nil {
 		t.Fatal(err)
 	}
 	return out.String()
@@ -77,10 +80,63 @@ func TestChatOfflineDemo(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := run(strings.NewReader("2330 收盤價?\n"), &out, p); err != nil {
+	if err := run(context.Background(), strings.NewReader("2330 收盤價?\n"), &out, p); err != nil {
 		t.Fatal(err)
 	}
 	if s := out.String(); !strings.Contains(s, "[工具] get_price") || !strings.Contains(s, "台積電收盤價 1000 元") {
+		t.Fatalf("%q", s)
+	}
+}
+
+// provider 回錯(例如金鑰打錯)時要印出錯誤,不能只印一行空白。
+func TestChatProviderError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}`))
+	}))
+	defer srv.Close()
+	p, err := cuirass.CreateProvider(cuirass.ProviderConfig{
+		Name: "claude", API: "anthropic-messages", Model: "m", BaseURL: srv.URL, APIKey: "bad",
+	}, cuirass.CreateDeps{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := run(context.Background(), strings.NewReader("hi\n"), &out, p); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "錯誤:") {
+		t.Fatalf("%q", out.String())
+	}
+}
+
+// cancelOn 在輸出出現 mark 時取消 ctx,模擬使用者中途中止。
+type cancelOn struct {
+	bytes.Buffer
+	mark   string
+	cancel context.CancelFunc
+}
+
+func (w *cancelOn) Write(b []byte) (int, error) {
+	n, err := w.Buffer.Write(b)
+	if strings.Contains(w.String(), w.mark) {
+		w.cancel()
+	}
+	return n, err
+}
+
+// 這輪被中止、沒有最終回答時,要說上面的文字未經檢查。
+func TestChatTurnAborted(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	script := []cuirass.StubStep{
+		{ToolCall: &cuirass.StubCall{Name: "get_price", Args: map[string]any{"symbol": "2330"}}},
+		{Text: "台積電收盤價 1000 元"},
+	}
+	p := cuirass.NewStubProvider(cuirass.StubOptions{Name: "stub", Script: &script})
+	out := &cancelOn{mark: "[工具]", cancel: cancel}
+	_ = run(ctx, strings.NewReader("x\n"), out, p)
+	if s := out.String(); !strings.Contains(s, "這輪沒有完成") || strings.Contains(s, "1000 元") {
 		t.Fatalf("%q", s)
 	}
 }
