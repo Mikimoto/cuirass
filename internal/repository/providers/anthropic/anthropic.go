@@ -224,7 +224,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 			}})
 		}
 		fail := func(text string) {
-			stopReason, errorMessage = "error", p.cfg.RedactError(text)
+			stopReason, errorMessage = "error", p.cfg.RedactFinal(text)
 			finish()
 		}
 		// catch 區塊:已中止 → aborted(不帶 errorMessage)

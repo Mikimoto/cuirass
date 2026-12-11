@@ -330,7 +330,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 			if ctx.Err() != nil {
 				stopReason = "aborted"
 			} else {
-				stopReason, errorMessage = "error", p.cfg.RedactError(err.Error())
+				stopReason, errorMessage = "error", p.cfg.RedactFinal(err.Error())
 			}
 		}
 		yield(usecase.LLMEvent{Type: usecase.LLMEventDone, Message: &entity.Message{

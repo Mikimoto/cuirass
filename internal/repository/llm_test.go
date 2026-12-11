@@ -318,3 +318,23 @@ func TestRedactErrorTooLong(t *testing.T) {
 		t.Fatalf("got ...%q", got[len(got)-30:])
 	}
 }
+
+// CodeRabbit PR #24:金鑰是標記的一段(REDACTED)時,最後一次遮蔽會把 [REDACTED] 再遮一次而變長;
+// 遮完不能比 500 與遮之前長度的較大者長。短的訊息遮完變長照常保留。
+func TestRedactFinalNoGrowth(t *testing.T) {
+	c := ProviderConfig{APIKey: "REDACTED"}
+	cut := entity.SliceUTF16(c.RedactError("400: "+strings.Repeat("REDACTED ", 100)), 500)
+	if n := entity.UTF16Len(c.RedactError(cut)); n <= 500 {
+		t.Fatalf("前提不成立:再遮一次應該變長,得到 %d", n)
+	}
+	if got := c.RedactFinal(cut); entity.UTF16Len(got) > 500 {
+		t.Fatalf("長度 %d 超過 500", entity.UTF16Len(got))
+	}
+	long := strings.Repeat("x", 600)
+	if got := c.RedactFinal(long + " REDACTED"); entity.UTF16Len(got) > 609 || strings.Contains(got[600:], " REDACTED") {
+		t.Fatalf("%q", got[590:])
+	}
+	if got := c.RedactFinal("dial: REDACTED"); got != "dial: [REDACTED]" {
+		t.Fatalf("短訊息 %q", got)
+	}
+}

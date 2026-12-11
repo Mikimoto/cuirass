@@ -114,6 +114,17 @@ func ReadErrorBody(c ProviderConfig, r io.Reader) string {
 	return s
 }
 
+// RedactFinal 是錯誤送出前(ErrorMessage)的最後一次遮蔽:網路、解碼等沒經過前面遮蔽的錯誤靠這次遮。
+// 秘密是 [REDACTED] 標記的一段時(例如金鑰就是 REDACTED),已遮已截的訊息會再變長(CodeRabbit PR #24);
+// 遮完超過 500 與遮之前長度的較大者就照 UTF-16 截掉。截的是遮完的文字,不會留下半截秘密。
+func (c ProviderConfig) RedactFinal(s string) string {
+	out := c.RedactError(s)
+	if limit := max(500, entity.UTF16Len(s)); entity.UTF16Len(out) > limit {
+		out = entity.SliceUTF16(out, limit)
+	}
+	return out
+}
+
 // RedactError 遮 provider 錯誤訊息:每個 Headers 值(可能是 proxy 的憑證,伺服器會在錯誤本文回顯)與 APIKey 的
 // secretForms 都當成秘密,經 entity.RedactWith 在原文上取命中範圍的聯集一次換成 [REDACTED],內建規則也在原文上跑:
 // 先換掉一個秘密的話,包含它的另一個秘密(header 是 APIKey 的一段)與規則(header 值是 JSON 鍵名 password)會比對不到。
