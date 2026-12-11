@@ -8,3 +8,5 @@ ANTHROPIC_API_KEY=... go run ./example/chatagent # 接真的 Claude
 ```
 
 輸入空行或 Ctrl-D 結束。
+
+入門簡報（逐段講這個範例）：https://claude.ai/artifact/XninhjRmLrP5fzjZvqMMJe
