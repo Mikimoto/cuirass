@@ -87,18 +87,20 @@ func run(ctx context.Context, in io.Reader, out io.Writer, p *cuirass.Provider) 
 		case cuirass.EventToolBlocked:
 			fmt.Fprintf(out, "[工具被擋] %s:%s\n", e.Name, e.Reason)
 		case cuirass.EventMessage:
-			if !e.Final { // 帶工具呼叫的中間訊息:這段串流不算進最終回答
-				streamed.Reset()
+			if streamed.Len() > 0 {
+				fmt.Fprintln(out)
+			}
+			// 每則訊息(含帶工具呼叫的中間訊息)都經過輸出檢查,可能被改寫或攔下:跟串流不同時以它為準
+			if text := cuirass.TextOf(*e.Message); text != streamed.String() {
+				fmt.Fprintln(out, "(上面的文字已被檢查改寫,以這段為準)\n"+text)
+			}
+			streamed.Reset()
+			if !e.Final { // 帶工具呼叫的中間訊息:工具跑完還有下一則
 				return
 			}
 			final = true
-			fmt.Fprintln(out)
 			if e.Message.ErrorMessage != "" { // 例如金鑰錯、連不上;Prompt 不回 error,錯誤在這裡
 				fmt.Fprintln(out, "錯誤:", e.Message.ErrorMessage)
-			}
-			// 最終回答經過輸出檢查,可能被改寫或攔下:跟串流不同時以它為準
-			if text := cuirass.TextOf(*e.Message); text != streamed.String() {
-				fmt.Fprintln(out, "(上面的文字已被檢查改寫,以這段為準)\n"+text)
 			}
 			if e.Message.Unverified {
 				fmt.Fprintln(out, "⚠ 這則回答未能完成核對")

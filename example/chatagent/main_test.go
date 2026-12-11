@@ -142,3 +142,52 @@ func TestChatTurnAborted(t *testing.T) {
 		t.Fatalf("%q", s)
 	}
 }
+
+// sse 把 Anthropic Messages 串流事件寫成 SSE。
+func sse(w http.ResponseWriter, events ...string) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	for _, e := range events {
+		_, _ = w.Write([]byte("data: " + e + "\n\n"))
+	}
+}
+
+// 模型先寫文字再呼叫工具時,中間訊息也經過連結清理:畫面要換成清理後的版本。
+func TestChatIntermediateMessageRewritten(t *testing.T) {
+	const start = `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"m","content":[],"usage":{"input_tokens":1,"output_tokens":1}}}`
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		if calls == 1 {
+			sse(w, start,
+				`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+				`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"看 [這](javascript:alert(1))"}}`,
+				`{"type":"content_block_stop","index":0}`,
+				`{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t1","name":"get_price","input":{}}}`,
+				`{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"symbol\":\"2330\"}"}}`,
+				`{"type":"content_block_stop","index":1}`,
+				`{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":1}}`,
+				`{"type":"message_stop"}`)
+			return
+		}
+		sse(w, start,
+			`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"完"}}`,
+			`{"type":"content_block_stop","index":0}`,
+			`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}`,
+			`{"type":"message_stop"}`)
+	}))
+	defer srv.Close()
+	p, err := cuirass.CreateProvider(cuirass.ProviderConfig{
+		Name: "claude", API: "anthropic-messages", Model: "m", BaseURL: srv.URL, APIKey: "k",
+	}, cuirass.CreateDeps{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := run(context.Background(), strings.NewReader("x\n"), &out, p); err != nil {
+		t.Fatal(err)
+	}
+	if s := out.String(); !strings.Contains(s, "以這段為準") || !strings.Contains(s, "[連結已移除]") || !strings.Contains(s, "完") {
+		t.Fatalf("%q", s)
+	}
+}
