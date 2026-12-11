@@ -275,7 +275,7 @@ func TestGoogleProvider(t *testing.T) {
 		eq(t, msg.StopReason, "toolUse")
 	})
 
-	// 審查 Important #1 的對照:google 沒有「型別不符就略過」的路徑,解不進 struct 一律 error
+	// 審查 Important #1 的對照:google 沒有「型別不符就略過」的路徑,解不進 struct 或 args 不是物件一律 error
 	t.Run("合法 JSON 型別不符 → error,不略過", func(t *testing.T) {
 		ok := `data: {"candidates":[{"content":{"parts":[{"text":"x"}]},"finishReason":"STOP"}]}` + "\n\n"
 		for _, bad := range []string{

@@ -130,7 +130,8 @@ func (p *Provider) MaxTokens() int {
 }
 
 // chunk 是串流 data 的 JSON。數字用 float64 接;part 的 text/thought/thoughtSignature 用 any,照 typeof 判斷。
-// 其他欄位型別不符(例如 functionCall.args 不是物件)→ 解碼失敗 → error(不帶著怪值往下走)。
+// 其他欄位型別不符(例如 finishReason 不是字串)→ 解碼失敗 → error(不帶著怪值往下走)。
+// functionCall.args 用 RawMessage 接,不是物件或是 null 由 Stream 另外判斷,同樣以 error 結束。
 type chunk struct {
 	Candidates []struct {
 		Content *struct {
