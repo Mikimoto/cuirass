@@ -266,19 +266,21 @@ func TestAnthropicProvider(t *testing.T) {
 		eq(t, msg.Content, []entity.Part{{Type: entity.PartText, Text: "你好,世界"}})
 	})
 
-	t.Run("壞 JSON 事件略過、壞 tool args 留空物件、怪 index 不 panic", func(t *testing.T) {
+	// 壞 tool args 以前留空物件、交給工具參數驗證;沒有必填欄位的工具照樣會執行,改成整則 error(審查 M-g)
+	t.Run("壞 JSON 事件略過、怪 index 不 panic、壞 tool args → error", func(t *testing.T) {
 		body := "data: {not json\n\n" +
 			"data: {\"type\":\"content_block_start\",\"index\":{},\"content_block\":{\"type\":\"text\"}}\n\n" +
 			"data: {\"type\":\"content_block_delta\",\"index\":[1],\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}\n\n" +
 			"data: {\"type\":\"content_block_start\",\"index\":\"a\",\"content_block\":{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"n\"}}\n\n" +
 			"data: {\"type\":\"content_block_delta\",\"index\":\"a\",\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"[1,\"}}\n\n" +
-			"data: {\"type\":\"content_block_stop\",\"index\":\"a\"}\n\n" +
 			"data: {\"type\":\"content_block_stop\",\"index\":{}}\n\n" +
+			"data: {\"type\":\"content_block_stop\",\"index\":\"a\"}\n\n" +
 			"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n"
 		client, _ := capture(t, sse(body))
 		_, msg := run(ctx, req([]entity.Message{user("x")}, nil), client)
-		eq(t, msg.StopReason, "toolUse")
-		eq(t, msg.Content, []entity.Part{{Type: entity.PartToolCall, ID: "t1", Name: "n", Args: map[string]any{}}})
+		eq(t, msg.StopReason, "error")
+		eq(t, msg.ErrorMessage, "工具呼叫的參數不完整或不是 JSON 物件")
+		eq(t, msg.Content, []entity.Part{})
 		eq(t, msg.Usage, &entity.Usage{Input: 0, Output: 0})
 	})
 
@@ -408,5 +410,93 @@ func TestLocalDialsLoopbackOnly(t *testing.T) {
 	}
 	if done == nil || done.StopReason != "error" || !strings.Contains(done.ErrorMessage, repository.ErrNotLoopback.Error()) {
 		t.Fatalf("%#v", done)
+	}
+}
+
+// 審查 L3:串流裡的 error 事件訊息與其他路徑一樣先遮再截到 500 字(UTF-16),秘密跨截斷點不留半截。
+func TestAnthropicStreamErrorTruncated(t *testing.T) {
+	const key = "sk-abcdefghijklmnopqrstuvwxyz0123"
+	msgText := strings.Repeat("😀", 240) + " " + key + " " + strings.Repeat("x", 900) // key 跨第 500 個 code unit
+	body := `data: {"type":"error","error":{"type":"overloaded_error","message":"` + msgText + `"}}` + "\n\n"
+	client, _ := capture(t, sse(body))
+	_, msg := run(context.Background(), req([]entity.Message{user("x")}, nil), client)
+	eq(t, msg.StopReason, "error")
+	if n := entity.UTF16Len(msg.ErrorMessage); n > 500 {
+		t.Fatalf("錯誤訊息 %d 個 code unit", n)
+	}
+	for _, frag := range []string{"sk-", "abcdefgh", "0123"} {
+		if strings.Contains(msg.ErrorMessage, frag) {
+			t.Fatalf("留下秘密片段 %q:%s", frag, msg.ErrorMessage)
+		}
+	}
+	if !strings.HasPrefix(msg.ErrorMessage, "overloaded_error: 😀") {
+		t.Fatal(msg.ErrorMessage)
+	}
+}
+
+// 審查 M-g:被 max_tokens 截斷的工具呼叫不能帶著 {} 參數交出去執行。參數 JSON 解不開或不是物件、
+// 或 stop_reason 是 max_tokens 時 tool_use 區塊還沒結束或沒收到任何參數,一律以 error 結束。
+// 沒有參數的工具(input 是 "" 或 {})在正常的 tool_use 結束時照常。
+func TestAnthropicToolCallTruncated(t *testing.T) {
+	ctx := context.Background()
+	start := `data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"n","input":{}}}` + "\n\n"
+	delta := func(js string) string {
+		b, _ := json.Marshal(js)
+		return `data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":` + string(b) + `}}` + "\n\n"
+	}
+	stop := `data: {"type":"content_block_stop","index":0}` + "\n\n"
+	end := func(r string) string {
+		return `data: {"type":"message_delta","delta":{"stop_reason":"` + r + `"}}` + "\n\n"
+	}
+	cases := []struct{ name, body, want string }{
+		{"半截 JSON → 區塊結束 → max_tokens", start + delta(`{"path":"/etc/pa`) + stop + end("max_tokens"), "error"},
+		{"半截 JSON 但 stop_reason 是 tool_use", start + delta(`{"path":"/etc/pa`) + stop + end("tool_use"), "error"},
+		{"max_tokens 時區塊還沒結束", start + delta(`{"path":`) + end("max_tokens"), "error"},
+		{"區塊沒收到參數就結束 → max_tokens", start + stop + end("max_tokens"), "error"},
+		{"參數不是物件", start + delta(`[1]`) + stop + end("tool_use"), "error"},
+		{"沒有參數的工具:沒有 delta", start + stop + end("tool_use"), "toolUse"},
+		{"沒有參數的工具:空字串", start + delta("") + stop + end("tool_use"), "toolUse"},
+		{"沒有參數的工具:{}", start + delta("{}") + stop + end("tool_use"), "toolUse"},
+		{"完整參數", start + delta(`{"path":"a"}`) + stop + end("tool_use"), "toolUse"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			client, _ := capture(t, sse(c.body))
+			_, msg := run(ctx, req([]entity.Message{user("x")}, nil), client)
+			eq(t, msg.StopReason, c.want)
+			if c.want == "error" && !strings.Contains(msg.ErrorMessage, "工具呼叫") {
+				t.Fatal(msg.ErrorMessage)
+			}
+		})
+	}
+}
+
+// 驗證 REFUTED:不認得的 stop_reason(例如 model_context_window_exceeded)以前當 stop,帶著 {} 參數的工具照樣執行。
+// 有工具呼叫時一律 error;沒有工具呼叫時照舊當 stop。
+func TestAnthropicUnknownStopReasonToolCall(t *testing.T) {
+	ctx := context.Background()
+	tool := `data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"n","input":{}}}` + "\n\n" +
+		`data: {"type":"content_block_stop","index":0}` + "\n\n"
+	text := `data: {"type":"content_block_start","index":0,"content_block":{"type":"text"}}` + "\n\n" +
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}` + "\n\n" +
+		`data: {"type":"content_block_stop","index":0}` + "\n\n"
+	end := func(r string) string {
+		return `data: {"type":"message_delta","delta":{"stop_reason":"` + r + `"}}` + "\n\n"
+	}
+	cases := []struct{ name, body, want string }{
+		{"工具 + model_context_window_exceeded", tool + end("model_context_window_exceeded"), "error"},
+		{"工具 + refusal", tool + end("refusal"), "error"},
+		{"文字 + refusal:照舊 stop", text + end("refusal"), "stop"},
+		{"無參數工具 + tool_use:照常", tool + end("tool_use"), "toolUse"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			client, _ := capture(t, sse(c.body))
+			_, msg := run(ctx, req([]entity.Message{user("x")}, nil), client)
+			eq(t, msg.StopReason, c.want)
+			if c.want == "error" && !strings.Contains(msg.ErrorMessage, "stop_reason") {
+				t.Fatal(msg.ErrorMessage)
+			}
+		})
 	}
 }

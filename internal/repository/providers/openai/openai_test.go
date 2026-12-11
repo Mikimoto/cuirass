@@ -340,3 +340,95 @@ func TestOpenAIStreamError(t *testing.T) {
 		}
 	})
 }
+
+// 審查 M-f:串流沒有 finish_reason 也沒有 [DONE] 就結束(斷線、proxy 截斷)時以 error 結束,斷點前收到的工具呼叫不執行。
+// 只送其中一個的服務(相容實作、本機服務)照常完成。
+func TestOpenAIStreamIncomplete(t *testing.T) {
+	ctx := context.Background()
+	call := `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"quote","arguments":"{}"}}]}}]}` + "\n\n"
+	finish := `data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}` + "\n\n"
+	toolCall := []entity.Part{{Type: entity.PartToolCall, ID: "call_1", Name: "quote", Args: map[string]any{}}}
+	t.Run("兩個都沒有:error,工具呼叫不交出", func(t *testing.T) {
+		client, _ := capture(t, sse(call))
+		m := done(t, run(ctx, cfg(repository.Compat{}), req(), client))
+		eq(t, m.StopReason, "error")
+		eq(t, m.Content, []entity.Part{})
+		if !strings.Contains(m.ErrorMessage, "串流提前結束") {
+			t.Fatal(m.ErrorMessage)
+		}
+	})
+	t.Run("只有 finish_reason", func(t *testing.T) {
+		client, _ := capture(t, sse(call+finish))
+		m := done(t, run(ctx, cfg(repository.Compat{}), req(), client))
+		eq(t, m.StopReason, "toolUse")
+		eq(t, m.Content, toolCall)
+	})
+	t.Run("只有 [DONE]", func(t *testing.T) {
+		client, _ := capture(t, sse(call+"data: [DONE]\n\n"))
+		m := done(t, run(ctx, cfg(repository.Compat{}), req(), client))
+		eq(t, m.StopReason, "toolUse")
+		eq(t, m.Content, toolCall)
+	})
+	t.Run("AppleFM 也一樣", func(t *testing.T) {
+		client, _ := capture(t, sse(`data: {"choices":[{"delta":{"content":"半截"}}]}`+"\n\n"))
+		m := done(t, run(ctx, cfg(repository.Compat{AppleFM: true}), req(), client))
+		eq(t, m.StopReason, "error")
+	})
+}
+
+// 審查 M-g 同類:finish_reason 是 length 時,參數還是空字串或解不開的工具呼叫是被截斷的,以 error 結束,不以 {} 執行。
+func TestOpenAIToolCallTruncated(t *testing.T) {
+	ctx := context.Background()
+	call := func(args string) string {
+		b, _ := json.Marshal(args)
+		return `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"quote","arguments":` + string(b) + `}}]}}]}` + "\n\n"
+	}
+	finish := func(r string) string {
+		return `data: {"choices":[{"delta":{},"finish_reason":"` + r + `"}]}` + "\n\ndata: [DONE]\n\n"
+	}
+	cases := []struct{ name, body, want string }{
+		{"length + 空參數", call("") + finish("length"), "error"},
+		{"length + 半截參數", call(`{"symbol":"23`) + finish("length"), "error"},
+		{"tool_calls + 空參數:沒有參數的工具照常", call("") + finish("tool_calls"), "toolUse"},
+		{"length + 完整參數", call(`{"symbol":"2330"}`) + finish("length"), "toolUse"},
+		{"tool_calls + 參數是 null", call("null") + finish("tool_calls"), "error"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			client, _ := capture(t, sse(c.body))
+			m := done(t, run(ctx, cfg(repository.Compat{}), req(), client))
+			eq(t, m.StopReason, c.want)
+			if c.want == "error" {
+				eq(t, m.Content, []entity.Part{})
+			}
+		})
+	}
+}
+
+// 驗證 REFUTED:finish_reason 是 content_filter 這類不認得的值時,空參數的工具呼叫以前當 toolUse 以 {} 執行。
+// 有工具呼叫時只認 stop、tool_calls、function_call、length(與只送 [DONE]),其他一律 error。
+func TestOpenAIUnknownFinishToolCall(t *testing.T) {
+	ctx := context.Background()
+	call := `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"quote","arguments":""}}]}}]}` + "\n\n"
+	finish := func(r string) string {
+		return `data: {"choices":[{"delta":{},"finish_reason":"` + r + `"}]}` + "\n\ndata: [DONE]\n\n"
+	}
+	cases := []struct{ name, body, want string }{
+		{"content_filter", call + finish("content_filter"), "error"},
+		{"不認得的值", call + finish("weird"), "error"},
+		{"stop + 工具(相容服務)", call + finish("stop"), "toolUse"},
+		{"function_call", call + finish("function_call"), "toolUse"},
+		{"只有 [DONE]", call + "data: [DONE]\n\n", "toolUse"},
+		{"content_filter 沒有工具:照舊 stop", `data: {"choices":[{"delta":{"content":"x"}}]}` + "\n\n" + finish("content_filter"), "stop"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			client, _ := capture(t, sse(c.body))
+			m := done(t, run(ctx, cfg(repository.Compat{}), req(), client))
+			eq(t, m.StopReason, c.want)
+			if c.want == "error" {
+				eq(t, m.Content, []entity.Part{})
+			}
+		})
+	}
+}

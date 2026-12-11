@@ -265,9 +265,9 @@ func TestNetworkSites(t *testing.T) {
 	// 每種建置設定各型別檢查一次:本機、windows,再加 linux/darwin 中本機以外的那一個。build tag 排除的檔
 	// (例如 auditfile_other.go、stage1_linux.go)也要過型別檢查;都沒選到的檔直接失敗,新加的 tag 檔不會默默只剩 import 檢查。
 	// 別的 GOOS 的檔用本機的標準函式庫型別檢查;因此失敗的只有 importOnlyFallback 列的檔能退回只檢查 import。
-	// 所有設定都帶 test tag,否則 testing.go 這類只在測試建置才編的檔都選不到。
+	// 所有設定都帶 test 與 cuirass_internal_test tag,否則 testing.go 這類只在測試建置才編的檔都選不到。
 	cur := build.Default
-	cur.BuildTags = append(slices.Clone(cur.BuildTags), "test")
+	cur.BuildTags = append(slices.Clone(cur.BuildTags), "test", "cuirass_internal_test")
 	contexts := []*build.Context{&cur}
 	var goos []string
 	for _, g := range []string{"windows", "linux", "darwin"} {

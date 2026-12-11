@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"iter"
 	"net/http"
 	"net/url"
@@ -131,14 +130,16 @@ func (p *Provider) MaxTokens() int {
 }
 
 // chunk 是串流 data 的 JSON。數字用 float64 接;part 的 text/thought/thoughtSignature 用 any,照 typeof 判斷。
-// 其他欄位型別不符(例如 functionCall.args 不是物件)→ 解碼失敗 → error(不帶著怪值往下走)。
+// 其他欄位型別不符(例如 finishReason 不是字串)→ 解碼失敗 → error(不帶著怪值往下走)。
+// functionCall.args 用 RawMessage 接,不是物件或是 null 由 Stream 另外判斷,同樣以 error 結束。
 type chunk struct {
 	Candidates []struct {
 		Content *struct {
 			Parts []struct {
 				FunctionCall *struct {
-					Name string         `json:"name"`
-					Args map[string]any `json:"args"`
+					Name string `json:"name"`
+					// Args 用 RawMessage 才分得出沒送(len 0 → {})和 "args":null(error)
+					Args json.RawMessage `json:"args"`
 				} `json:"functionCall"`
 				Text             any `json:"text"`
 				Thought          any `json:"thought"`
@@ -151,6 +152,11 @@ type chunk struct {
 		PromptTokenCount     float64 `json:"promptTokenCount"`
 		CandidatesTokenCount float64 `json:"candidatesTokenCount"`
 	} `json:"usageMetadata"`
+	// Error:HTTP 200 的串流裡也可能回報錯誤。不是物件也不是 null → 解碼失敗 → error(審查 M-f);null 解成 nil,當成沒有錯誤。
+	Error *struct {
+		Message string `json:"message"`
+		Status  string `json:"status"`
+	} `json:"error"`
 }
 
 func errText(err error) string {
@@ -169,6 +175,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 		var usage *entity.Usage
 		var text, thinking strings.Builder
 		calls := 0
+		finished := false // 收到 STOP 或 MAX_TOKENS(審查 M-f)
 		flushText := func() {
 			if thinking.Len() > 0 {
 				content = append(content, entity.Part{Type: entity.PartThinking, Text: thinking.String()})
@@ -228,13 +235,9 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 				return false, fmt.Errorf("HTTP %d 轉址,不跟隨", res.StatusCode)
 			}
 			if res.StatusCode < 200 || res.StatusCode >= 300 {
-				// 讀到一半出錯就整段丟掉
-				detail := ""
-				if b, err := io.ReadAll(res.Body); err == nil {
-					detail = string(b)
-				}
+				detail := repository.ReadErrorBody(p.cfg, res.Body)
 				// 先遮再截:先截可能把秘密切成短於規則門檻的半截
-				return false, errors.New("HTTP " + strconv.Itoa(res.StatusCode) + ": " + entity.SliceUTF16(repository.RedactKey(detail, p.cfg.APIKey), 500))
+				return false, errors.New("HTTP " + strconv.Itoa(res.StatusCode) + ": " + entity.SliceUTF16(p.cfg.RedactError(detail), 500))
 			}
 			if res.Body == http.NoBody {
 				return false, errors.New("回應沒有 body")
@@ -250,6 +253,14 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 				if j == nil { // 讀 null 的屬性當錯誤
 					return false, errors.New("串流事件是 null")
 				}
+				if e := j.Error; e != nil {
+					status := e.Status
+					if status == "" {
+						status = "error"
+					}
+					// 先遮再截:先截可能把秘密切成短於規則門檻的半截
+					return false, errors.New(entity.SliceUTF16(p.cfg.RedactError(status+": "+e.Message), 500))
+				}
 				if u := j.UsageMetadata; u != nil {
 					usage = &entity.Usage{Input: int(u.PromptTokenCount), Output: int(u.CandidatesTokenCount)}
 				}
@@ -261,9 +272,15 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 					for _, part := range c.Content.Parts {
 						if fc := part.FunctionCall; fc != nil {
 							flushText()
-							args := fc.Args
-							if args == nil {
-								args = map[string]any{}
+							args := map[string]any{}
+							if len(fc.Args) > 0 {
+								// "args":null 解成 nil map:不能當 {} 交給工具(必填欄位會被略過)
+								if err := json.Unmarshal(fc.Args, &args); err != nil {
+									return false, errors.New("工具呼叫參數不是 JSON 物件")
+								}
+								if args == nil {
+									return false, errors.New("工具呼叫參數是 null")
+								}
 							}
 							sig, _ := part.ThoughtSignature.(string)
 							content = append(content, entity.Part{Type: entity.PartToolCall, ID: fmt.Sprintf("%s-%d", fc.Name, calls), Name: fc.Name, Args: args, Signature: sig})
@@ -283,9 +300,21 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 						}
 					}
 				}
-				if c.FinishReason == "MAX_TOKENS" {
-					stopReason = "length"
+				switch c.FinishReason {
+				case "":
+				case "STOP":
+					finished = true
+				case "MAX_TOKENS":
+					finished, stopReason = true, "length"
+				default: // SAFETY、MALFORMED_FUNCTION_CALL 等:不是正常的回答,工具呼叫不執行
+					return false, errors.New(entity.SliceUTF16(p.cfg.RedactError("異常結束:finishReason "+c.FinishReason), 500))
 				}
+			}
+			if !finished { // 斷線或被截斷:斷點前的工具呼叫不交出去執行
+				return false, errors.New("串流提前結束(沒有收到 finishReason)")
+			}
+			if calls > 0 && stopReason == "length" { // 可能是被截斷的呼叫,不交出去執行(審查 M-g 同類)
+				return false, errors.New("工具呼叫被 MAX_TOKENS 截斷")
 			}
 			flushText()
 			if calls > 0 && stopReason == "stop" {
@@ -301,7 +330,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 			if ctx.Err() != nil {
 				stopReason = "aborted"
 			} else {
-				stopReason, errorMessage = "error", repository.RedactKey(err.Error(), p.cfg.APIKey)
+				stopReason, errorMessage = "error", p.cfg.RedactFinal(err.Error())
 			}
 		}
 		yield(usecase.LLMEvent{Type: usecase.LLMEventDone, Message: &entity.Message{

@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/build"
 	"go/parser"
+	"go/token"
 	"go/types"
 	"path/filepath"
 	"slices"
@@ -190,6 +191,61 @@ func TestNoLLMTypesExported(t *testing.T) {
 	for _, n := range []string{"LLMProvider", "LLMRequest", "LLMEvent", "ToolSpec", "LlmProvider", "LlmRequest", "LlmEvent"} {
 		if scope.Lookup(n) != nil {
 			t.Errorf("根套件不可匯出 %s", n)
+		}
+	}
+}
+
+// 審查 M-k:根套件給 tests/internal/root 用的旁路(ToInternal、WrapProvider 不經送出管線)只能在專案自己的
+// build tag 下存在。下游專案常用 -tags test 跑自己的測試,只帶 test 時根套件不能有這些名稱。
+func TestTestTagExportsNoBypass(t *testing.T) {
+	t.Chdir(repoRoot)
+	ctx := build.Default
+	ctx.BuildTags = []string{"test"}
+	bp, err := ctx.ImportDir(".", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	for _, name := range bp.GoFiles {
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range f.Decls {
+			if fd, ok := d.(*ast.FuncDecl); ok && (fd.Name.Name == "ToInternal" || fd.Name.Name == "WrapProvider") {
+				t.Errorf("%s:只帶 -tags test 就匯出 %s", name, fd.Name.Name)
+			}
+		}
+	}
+}
+
+// 驗證 REFUTED(M-k 同類):沙箱的 nolock 測試掛鉤(CUIRASS_SANDBOX_TEST=nolock 時子 process 不上鎖)只能在
+// cuirass_internal_test tag 下存在。只帶 test tag 建置時,sandbox 套件不能有設定 testHooks 的檔。
+func TestTestTagSandboxKeepsLock(t *testing.T) {
+	t.Chdir(repoRoot)
+	for _, goos := range []string{"linux", "darwin"} {
+		ctx := build.Default
+		ctx.GOOS, ctx.BuildTags = goos, []string{"test"}
+		bp, err := ctx.ImportDir("internal/repository/sandbox", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fset := token.NewFileSet()
+		for _, name := range bp.GoFiles {
+			f, err := parser.ParseFile(fset, filepath.Join(bp.Dir, name), nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ast.Inspect(f, func(n ast.Node) bool {
+				if as, ok := n.(*ast.AssignStmt); ok {
+					for _, l := range as.Lhs {
+						if id, ok := l.(*ast.Ident); ok && id.Name == "testHooks" {
+							t.Errorf("%s/%s:只帶 -tags test 就設定 testHooks(nolock 旁路)", goos, name)
+						}
+					}
+				}
+				return true
+			})
 		}
 	}
 }

@@ -30,7 +30,7 @@
 
 ## 送出管線與遮蔽（send-pipeline-masking）
 
-- `single-send-pipeline`：所有送進 provider 的請求（含 `VerifyCtx.Ask`）都經過同一條送出管線，公開 API 沒有看到或改走請求的管道
+- `single-send-pipeline`：所有送進 provider 的請求（含 `VerifyCtx.Ask`）都經過同一條送出管線，公開 API 沒有看到或改走請求的管道；測試用旁路只在 `cuirass_internal_test` tag 下存在
 - `remote-masking`：`Details` 先 JSON 正規化再交給 `Masking.Collect`；有設 `Masking` 時，送到 remote provider 前遮掉 local 訊息的敏感數字（含歐式、空白、撇號、底線分組的數字，以及 toolCall 參數鍵名與 tool call ID 裡的數字）；local 訊息裡未宣告或含敏感數字的工具名稱換成 `masked_tool`；遮蔽失敗就丟掉 local 訊息並寫 `mask_fallback`
 
 ## 工具授權（tool-call-gate）
@@ -84,11 +84,20 @@
 
 ## local provider（local-provider-loopback-only）
 
-- `local-provider-loopback-only`：`Privacy: local` 的 provider 只能連 loopback，`CreateProvider` 與撥號時都檢查；privacy 值無法辨識一律當 remote
+- `local-provider-loopback-only`：`Privacy: local` 的 provider 只能連 loopback，`CreateProvider` 與撥號時都檢查；privacy 值無法辨識一律當 remote；沒明填時有自訂 `Headers` 或 `APIKey` 一律當 remote
 
 ## provider 串流錯誤（provider-stream-error）
 
 - `provider-stream-error`：OpenAI 相容串流中途回報錯誤（頂層 `error` 或 `finish_reason: "error"`）時，回覆以 `error` 結束並帶錯誤訊息，不當成空的正常回答
+- `provider-stream-incomplete`：串流不完整（OpenAI 相容沒收到 `finish_reason` 也沒收到 `[DONE]`；Google 沒收到 `finishReason`、串流裡有 `error`、結束原因不是 `STOP`/`MAX_TOKENS`；Anthropic 的工具參數 JSON 解不開或不是物件、`max_tokens` 時工具區塊沒結束或沒收到參數；OpenAI 相容 `length` 時工具參數是空字串或解不開；Google `MAX_TOKENS` 時帶 `functionCall`、`functionCall` 明確帶 `"args": null`；帶工具呼叫而結束原因不認得）時，回覆以 `error` 結束，工具呼叫不執行
+
+## provider 錯誤訊息（provider-error-redact）
+
+- `provider-error-redact`：provider 的 `ErrorMessage` 先遮 `APIKey`、每個 `Headers` 值（含 `<scheme> <token>` 的 token、常見編碼形式）與內建規則（在原文上取聯集），再截到 500 字；超過 64 KiB 的訊息整段換成固定文字；短於 8 字的值不換
+
+## provider 回應上限（provider-response-limits）
+
+- `provider-response-limits`：HTTP 錯誤本文最多讀 64 KiB；SSE 單行超過約 8 MiB、整則串流超過 64 MiB 時停止讀取，回覆以 `error` 結束並帶明確訊息
 
 ## Apple fm 工具參數（provider-applefm-schema）
 

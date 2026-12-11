@@ -46,8 +46,10 @@ func TestCreateProvider(t *testing.T) {
 			}
 		})
 	}
-	t.Run("loopback 預設 local", func(t *testing.T) {
-		if p := mustCreate(t, cfg("openai-completions", "http://localhost:1234"), CreateDeps{}); p.Privacy() != entity.Local {
+	t.Run("loopback 沒有 key 預設 local", func(t *testing.T) {
+		c := cfg("openai-completions", "http://localhost:1234")
+		c.APIKey = ""
+		if p := mustCreate(t, c, CreateDeps{}); p.Privacy() != entity.Local {
 			t.Fatal(p.Privacy())
 		}
 	})
@@ -88,7 +90,7 @@ func TestCreateProviderLocalOverrideErrors(t *testing.T) {
 // entity.ResolvePrivacy 不動:local + 遠端照舊回 (Local, true),回錯只在 CreateProvider(privacy golden 鎖住 ResolvePrivacy 的行為)。
 func TestResolvePrivacyUnchanged(t *testing.T) {
 	l := entity.Local
-	if p, override := entity.ResolvePrivacy("https://api.example.com", &l, nil); p != entity.Local || !override {
+	if p, override := entity.ResolvePrivacy("https://api.example.com", &l, nil, ""); p != entity.Local || !override {
 		t.Fatal(p, override)
 	}
 }
@@ -124,6 +126,7 @@ func TestCreateProviderPrivacyNullIsRemote(t *testing.T) {
 	for _, api := range apis {
 		a := &recAudit{}
 		c := cfg(api, "http://127.0.0.1:1234")
+		c.APIKey = "" // 有 key 本來就是 remote(審查 M-j),拿掉才看得出是 null 造成的
 		c.PrivacyNull = true
 		p := mustCreate(t, c, CreateDeps{Audit: a})
 		if p.Privacy() != entity.Remote {
@@ -134,7 +137,9 @@ func TestCreateProviderPrivacyNullIsRemote(t *testing.T) {
 		}
 	}
 	// 對照:同一個 loopback 設定沒明填 = local,證明上面不是 baseUrl 造成的 remote
-	if p := mustCreate(t, cfg("openai-completions", "http://127.0.0.1:1234"), CreateDeps{}); p.Privacy() != entity.Local {
+	c := cfg("openai-completions", "http://127.0.0.1:1234")
+	c.APIKey = ""
+	if p := mustCreate(t, c, CreateDeps{}); p.Privacy() != entity.Local {
 		t.Fatal(p.Privacy())
 	}
 }
@@ -157,8 +162,8 @@ func hostOf(raw string) string {
 
 func TestCreateProviderFromJSONPrivacyNull(t *testing.T) {
 	for in, want := range map[string]entity.Privacy{
-		`{"name":"p","api":"openai-completions","model":"m","apiKey":"k","privacy":null,"baseUrl":"http://127.0.0.1:1"}`: entity.Remote,
-		`{"name":"p","api":"openai-completions","model":"m","apiKey":"k","baseUrl":"http://127.0.0.1:1"}`:                entity.Local,
+		`{"name":"p","api":"openai-completions","model":"m","privacy":null,"baseUrl":"http://127.0.0.1:1"}`: entity.Remote,
+		`{"name":"p","api":"openai-completions","model":"m","baseUrl":"http://127.0.0.1:1"}`:                entity.Local,
 		// 審查 C1:大小寫不同的 privacy 鍵 → remote + 一筆稽核(Ruling G16)
 		`{"api":"openai-completions","Privacy":"local","baseUrl":"http://127.0.0.1:1","headers":{"a":"b"}}`: entity.Remote,
 		`{"api":"openai-completions","privacy":"remote","Privacy":"local","baseUrl":"http://127.0.0.1:1"}`:  entity.Remote,
@@ -180,6 +185,20 @@ func TestCreateProviderFromJSONPrivacyNull(t *testing.T) {
 		}
 		if len(a.ev) != wantEv || wantEv == 1 && (a.ev[0].Kind != "privacy_override" || a.ev[0].Host != hostOf(c.BaseURL)) {
 			t.Errorf("%s:%#v", in, a.ev)
+		}
+	}
+}
+
+// 審查 M-j:loopback 加 APIKey、沒明填 Privacy 的 provider 是 remote(送 remote 前遮蔽);沒有 key 才是 local。
+func TestCreateProviderAPIKeyDefaultsRemote(t *testing.T) {
+	for _, api := range apis {
+		c := cfg(api, "http://127.0.0.1:11434")
+		if p := mustCreate(t, c, CreateDeps{}); p.Privacy() != entity.Remote {
+			t.Errorf("%s:有 key 應是 remote,得到 %s", api, p.Privacy())
+		}
+		c.APIKey = ""
+		if p := mustCreate(t, c, CreateDeps{}); p.Privacy() != entity.Local {
+			t.Errorf("%s:沒 key 應是 local,得到 %s", api, p.Privacy())
 		}
 	}
 }

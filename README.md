@@ -174,12 +174,12 @@ go get github.com/Mikimoto/cuirass@vX.Y.Z
 | `mise run release <vX.Y.Z>` | 發版前檢查;預設只印出要做的事,加 `--yes` 才建 tag 與 release |
 | `mise run test:release` | 在暫存 repo 驗證 release 的檢查 |
 
-測試檔都帶 `test` build tag,直接跑要用 `go test -tags test ./...`;gopls 要設 `"buildFlags": ["-tags=test"]`。白箱測試留在 `internal/` 各套件目錄,其餘測試都放 `tests/`:
+測試檔都帶 `test` build tag,`tests/internal/root` 裡用到 `testing.go` 的測試、沙箱套件用到不上鎖測試掛鉤(`internal/repository/sandbox/testing_unix.go`)的測試另外要 `cuirass_internal_test`。直接跑要用 `go test -tags test,cuirass_internal_test ./...`(少了哪一個都會有測試直接失敗提醒);gopls 要設 `"buildFlags": ["-tags=test,cuirass_internal_test"]`。白箱測試留在 `internal/` 各套件目錄,其餘測試都放 `tests/`:
 
 | 目錄 | 放什麼 |
 |---|---|
 | `tests/` | 使用者角度的測試,只能用公開 API(`layers_test.go` 會擋 import internal);掃原始碼的守門測試(分層、對外連線、公開 API 形狀) |
-| `tests/internal/<路徑>` | 需要 internal 的外部測試,路徑對應原始碼;`tests/internal/root` 是根套件,透過 `testing.go`(只在 test tag 建置存在)拿未匯出成員 |
+| `tests/internal/<路徑>` | 需要 internal 的外部測試,路徑對應原始碼;`tests/internal/root` 是根套件,透過 `testing.go`(只在 `cuirass_internal_test` tag 建置存在;不用通用的 `test` tag,下游專案用 `-tags test` 跑自己的測試時才不會匯出不經送出管線的旁路)拿未匯出成員 |
 | `example/` | 教學範例,也是測試:`ExampleNew`、自己寫一個 coding agent(`example/codingagent`)、會動手退款但有煞車的客服(`example/refundagent`) |
 
 ### 行為契約(IMP)
@@ -398,8 +398,8 @@ pcc, err := cuirass.CreateProvider(cuirass.ProviderConfig{
 
 幾個要注意的地方:
 
-- **金鑰不要寫死**:用環境變數或 secret manager。provider 的錯誤訊息會先把這把金鑰遮掉才回傳。
-- **本機模型是 `local`,雲端是 `remote`**:沒填 `Privacy` 時,loopback 位址(localhost、127.x、::1)而且沒有自訂 `Headers` 的算 `local`,其他一律 `remote`。有設 `Masking` 時,`local` 輪的敏感數字送去 `remote` provider 之前會遮掉。明填 `Privacy: &local` 可以多一道保險:位址不是 loopback 就直接回錯,撥號時也只准連 loopback IP。反過來,本機轉發到雲端的服務(例如 `fm serve` 的 `pcc` 模型)位址是 loopback,要明填 `Privacy: &remote`。
+- **金鑰不要寫死**:用環境變數或 secret manager。provider 的錯誤訊息會先把這把金鑰與 `Headers` 的每個值(8 字以上;含去掉頭尾空白、JSON 與 URL 編碼後的形式)遮掉才回傳。
+- **本機模型是 `local`,雲端是 `remote`**:沒填 `Privacy` 時,loopback 位址(localhost、127.x、::1)而且沒有自訂 `Headers`、沒有 `APIKey` 的算 `local`,其他一律 `remote`(loopback 上要金鑰的服務可能是轉發到雲端的閘道)。本機模型要帶金鑰時,明填 `Privacy: &local`。有設 `Masking` 時,`local` 輪的敏感數字送去 `remote` provider 之前會遮掉。明填 `Privacy: &local` 可以多一道保險:位址不是 loopback 就直接回錯,撥號時也只准連 loopback IP。反過來,本機轉發到雲端的服務(例如 `fm serve` 的 `pcc` 模型)位址是 loopback,要明填 `Privacy: &remote`。
 - **同時接好幾家**:全部放進 `Providers`,`InitialProvider` 指定一開始用哪個(空字串 = 第一個),之後用 `agent.SetProvider("<Name>")` 切換,在輪與輪之間生效;名字找不到時回 `false`。
 
 ```go

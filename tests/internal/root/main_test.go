@@ -21,7 +21,7 @@ func TestMain(m *testing.M) {
 
 // rootTools 是這個測試 binary 用 SandboxMain 登記的工具;子 process 只找得到這裡的工具。
 func rootTools() []cuirass.ToolDef {
-	return append([]cuirass.ToolDef{e2eGetPrice, rootWhich("sandbox"),
+	return append([]cuirass.ToolDef{rootWhich("sandbox"),
 		rootProbe("root_none", cuirass.EffectsNone), rootProbe("root_net", cuirass.EffectsNetwork),
 		rootProbe("root_fs", cuirass.EffectsFS), rootProbe("root_exec", cuirass.EffectsExec),
 		rootChmod("root_chmod_none", cuirass.EffectsNone), rootChmod("root_chmod_write", cuirass.EffectsFSWrite), {
@@ -36,7 +36,8 @@ func rootTools() []cuirass.ToolDef {
 		}}, extraTools...)
 }
 
-// extraTools 是只在部分平台編得過的工具(用到 unix 的 syscall),由那些平台的測試檔在 init 加進來。
+// extraTools 是只在部分建置編得過的工具:用到 unix syscall 的(部分平台),以及 e2e_test.go 的(cuirass_internal_test tag),
+// 由那些測試檔在 init 加進來。
 var extraTools []cuirass.ToolDef
 
 // rootWhich 回固定的字串:SandboxMain 登記回 "sandbox" 的那份,TestSandboxUsesRegisteredTool 在 AgentOptions.Tools 給回 "options" 的那份。

@@ -1,4 +1,4 @@
-//go:build test && linux
+//go:build test && cuirass_internal_test && linux
 
 package sandbox
 
