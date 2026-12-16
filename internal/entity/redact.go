@@ -89,7 +89,7 @@ var defaultRedactPatterns = []RedactPattern{
 	// 注意 Go 的 (?i) 用 Unicode 摺疊(k 會配到 K 開爾文符號、s 配到 ſ),JS 非 u 模式只摺 ASCII;
 	// 這兩個標頭名稱沒有 k、s,結果相同。
 	NewRedactPattern("auth-header",
-		`(?i)((?:\b|_)(?:Proxy-)?Authorization)(["']?[`+jsWS+`]*:[`+jsWS+`]*["']?)[^`+jsWS+`"'\\]+(?:[ \t]+[^`+jsWS+`"'\\]+)?`,
+		`(?i)\b(Authorization|Proxy-Authorization)(["']?[`+jsWS+`]*:[`+jsWS+`]*["']?)[^`+jsWS+`"'\\]+(?:[ \t]+[^`+jsWS+`"'\\]+)?`,
 		"$1$2[REDACTED:auth-header]"),
 	{
 		// scheme://user:pass@host → 保留 scheme 與 host,只遮帳密
@@ -101,20 +101,31 @@ var defaultRedactPatterns = []RedactPattern{
 	NewRedactPattern("slack-token", `xox[abprs]-[\w-]{10,}`, "[REDACTED:slack-token]"),
 	// 必須在 openai-key 之前,否則 sk-ant- 會被當 openai 風格吃掉
 	NewRedactPattern("anthropic-key", `sk-ant-[\w-]{16,}`, "[REDACTED:api-key]"),
-	// OpenAI 風格 sk-/sk-proj- token。\b 把底線當成字的一部分,所以另外認底線;不能整個拿掉,否則 task-…、disk-… 會誤遮
-	NewRedactPattern("openai-key", `(\b|_)sk-(?:proj-)?[A-Za-z0-9_-]{16,}\b`, "$1[REDACTED:api-key]"),
-	// GitHub token:ghp_/gho_/ghu_/ghs_/ghr_ + 36+ 字元。GitHub、AWS 的前綴夠特別,前後不設邊界(x_ghp_…、AKIA…_old 也要遮)
-	NewRedactPattern("github-token", `gh[pousr]_[A-Za-z0-9]{36,}`, "[REDACTED:api-key]"),
-	// 必須在 aws-access-key-id 之前:那條沒有邊界,先跑會把含 AKIA… 的 Gemini 金鑰切半,露出剩下的段落
+	// OpenAI 風格 sk-/sk-proj- token
+	NewRedactPattern("openai-key", `\bsk-(?:proj-)?[A-Za-z0-9_-]{16,}\b`, "[REDACTED:api-key]"),
+	// GitHub token:ghp_/gho_/ghu_/ghs_/ghr_ + 36+ 字元
+	NewRedactPattern("github-token", `\bgh[pousr]_[A-Za-z0-9]{36,}\b`, "[REDACTED:api-key]"),
+	NewRedactPattern("aws-access-key-id", `\bAKIA[0-9A-Z]{16}\b`, "[REDACTED:api-key]"),
 	NewRedactPattern("gemini-key", `AIza[0-9A-Za-z_-]{35}`, "[REDACTED:gemini-key]"),
-	NewRedactPattern("aws-access-key-id", `AKIA[0-9A-Z]{16}`, "[REDACTED:api-key]"),
-	// email:需有 @ 與帶 TLD 的 domain,故 email_verified 這種欄名不會命中;後面緊接底線(a@b.com_bak)也算結尾
-	// 底線放在 la 組,不吃掉:緊接著的下一個 email(a@b.com_c@d.com)要從底線開始找
+	// email:需有 @ 與帶 TLD 的 domain,故 email_verified 這種欄名不會命中
+	// 後面緊接底線(a@b.com_bak)也算結尾。底線放在 la 組,不吃掉:緊接著的下一個 email(a@b.com_c@d.com)要從底線開始找
 	{
 		Name:    "email",
 		Replace: "[REDACTED:email]",
 		rule:    newLookRule(`\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?P<la>\b|_)`, nil, nil),
 	},
+
+	// 以下補上面漏掉的:\b 把底線當成字的一部分,x_ghp_…、AKIA…_old、HTTP_AUTHORIZATION: … 對不到。
+	// 一定要放在最後,不能直接放寬上面的規則:放寬的規則先跑,會把別條要整段遮的內容切半
+	// (Gemini 金鑰含 _sk-、email 帳號含 ghp_…),露出剩下的部分。放最後就只會遮得更多。
+	NewRedactPattern("auth-header",
+		`(?i)(_(?:Proxy-)?Authorization["']?[`+jsWS+`]*:[`+jsWS+`]*["']?)[^`+jsWS+`"'\\]+(?:[ \t]+[^`+jsWS+`"'\\]+)?`,
+		"$1[REDACTED:auth-header]"),
+	// 只多認底線;完全不設邊界的話,task-…、disk-… 會誤遮
+	NewRedactPattern("openai-key", `_sk-(?:proj-)?[A-Za-z0-9_-]{16,}\b`, "_[REDACTED:api-key]"),
+	// 前綴夠特別,前後都不設邊界
+	NewRedactPattern("github-token", `gh[pousr]_[A-Za-z0-9]{36,}`, "[REDACTED:api-key]"),
+	NewRedactPattern("aws-access-key-id", `AKIA[0-9A-Z]{16}`, "[REDACTED:api-key]"),
 }
 
 // RedactCount 是純函式:依序套用 patterns(nil = 預設)後回傳新字串與命中筆數。

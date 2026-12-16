@@ -87,6 +87,13 @@ func TestRedactTokenBoundary(t *testing.T) {
 		{"_alice@example.com", "[REDACTED:email]"},
 		{"HTTP_AUTHORIZATION: Bearer abcdefgh", "HTTP_AUTHORIZATION: [REDACTED:auth-header]"},
 		{"x_Proxy-Authorization: Basic abcdefgh", "x_Proxy-Authorization: [REDACTED:auth-header]"},
+		// 放寬的規則不能搶在原本的規則前面,把它們要整段遮的內容切半
+		{"HTTP_AUTHORIZATION: foo Authorization: sensitive-value", "HTTP_AUTHORIZATION: [REDACTED:auth-header] [REDACTED:auth-header]"},
+		{"alice" + gh + "@example.com", "[REDACTED:email]"},
+		{"alice" + aws + "@example.com", "[REDACTED:email]"},
+		{"AIza" + strings.Repeat("x", 10) + "_sk-" + strings.Repeat("a", 21), "[REDACTED:gemini-key]"},
+		// 標頭值裡的 token 先被別條遮掉,標頭照樣整段遮
+		{"HTTP_AUTHORIZATION: Bearer " + gh, "HTTP_AUTHORIZATION: [REDACTED:auth-header]"},
 	} {
 		if out := Redact(c.in); out != c.want {
 			t.Errorf("Redact(%q) = %q,要 %q", c.in, out, c.want)
