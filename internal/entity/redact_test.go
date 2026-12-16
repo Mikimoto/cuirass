@@ -66,6 +66,45 @@ func TestRedact(t *testing.T) {
 	})
 }
 
+// \b 把底線當成字的一部分:前後緊接底線的機密以前會漏。
+func TestRedactTokenBoundary(t *testing.T) {
+	gh, aws := "ghp_"+strings.Repeat("aB3d", 9), "AKIAABCDEFGH12345678"
+	sk, proj := "sk-"+strings.Repeat("aB3d", 6), "sk-proj-"+strings.Repeat("aB3d", 6)
+	for _, c := range []struct{ in, want string }{
+		{"x_" + gh, "x_[REDACTED:api-key]"},
+		{"x" + gh, "x[REDACTED:api-key]"},
+		{gh + "_old", "[REDACTED:api-key]_old"},
+		{"x_" + aws, "x_[REDACTED:api-key]"},
+		{"x" + aws + "y", "x[REDACTED:api-key]y"},
+		{aws + "_old", "[REDACTED:api-key]_old"},
+		{"my_" + sk, "my_[REDACTED:api-key]"},
+		{"_" + proj + " z", "_[REDACTED:api-key] z"},
+		// AWS 規則沒有邊界,不能先跑而把別家的金鑰切半
+		{"AIza" + strings.Repeat("x", 10) + aws + "zzzzz", "[REDACTED:gemini-key]"},
+		{"alice@example.com_bak", "[REDACTED:email]_bak"},
+		{"_alice@example.com", "[REDACTED:email]"},
+		{"HTTP_AUTHORIZATION: Bearer abcdefgh", "HTTP_AUTHORIZATION: [REDACTED:auth-header]"},
+		{"x_Proxy-Authorization: Basic abcdefgh", "x_Proxy-Authorization: [REDACTED:auth-header]"},
+	} {
+		if out := Redact(c.in); out != c.want {
+			t.Errorf("Redact(%q) = %q,要 %q", c.in, out, c.want)
+		}
+	}
+	// 一般文字不能跟著被遮
+	for _, s := range []string{
+		"task-management-system-overview-page", "disk-usage-report-for-production",
+		"preauthorization: approved", "pkg@v1.beta1", "TABLE users (id, email_verified)",
+	} {
+		if out := Redact(s); out != s {
+			t.Errorf("誤遮:Redact(%q) = %q", s, out)
+		}
+	}
+	// 設定的金鑰前面接底線:整把換掉,不留尾巴
+	if out, _ := RedactWith("x_"+sk+" z", SecretReplacer([]string{sk})); out != "x_[REDACTED:api-key] z" {
+		t.Errorf("金鑰外洩或留尾巴:%q", out)
+	}
+}
+
 func TestRedactCount(t *testing.T) {
 	t.Run("遮蔽私鑰、env 秘密、Anthropic key、JWT,並回傳筆數", func(t *testing.T) {
 		src := "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\nDB_PASSWORD=hunter2\nk=sk-ant-api03-AAAAAAAAAAAAAAAAAAAA\nt=eyJa.eyJb.sig"
