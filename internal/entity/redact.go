@@ -59,6 +59,20 @@ func connBefore(s string, i int) bool {
 	return !ok || !isSchemeChar(r)
 }
 
+// 補充的 auth-header 規則共用的片段。
+const (
+	authSep  = `[` + jsWS + `]*:[` + jsWS + `]*`
+	authRest = `(?:[ \t]+[^` + jsWS + `"'\\]+)?`
+	// 引號後的值。開頭不能是 , } ] ::那個引號其實是 JSON 字串的收尾引號(字串剛好以 X_AUTHORIZATION: 結尾)。
+	authQuoted = `[^` + jsWS + `"'\\,}\]:][^` + jsWS + `"'\\]*` + authRest
+	// 鍵有引號、值沒有(YAML)。JSON 的 true/false/null、數字、陣列、物件換掉就不是合法 JSON,所以只收三種:
+	// 不以數字或括號開頭的兩段、不以數字或括號開頭且滿 6 個字的一段、數字後面接 e 以外的字母。
+	// 結尾的 ] 是前面規則留下的標記 [REDACTED:…] 的尾巴,一起換掉。
+	authBare = `(?:` + authWord + `*[ \t]+` + authChar + `[^` + jsWS + `"'\\]*|` + authWord + `{5,}\]?|[0-9]+[a-df-z_]` + authChar + `*\]?)`
+	authChar = `[^` + jsWS + `"'\\,}\]]`
+	authWord = `[^` + jsWS + `"'\\,}\]\[{0-9-]` + authChar
+)
+
 func isWord(r rune) bool {
 	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || isDigit(r) || r == '_'
 }
@@ -139,19 +153,16 @@ var defaultRedactPatterns = []RedactPattern{
 	// 一定要放在最後,不能直接放寬上面的規則:放寬的規則先跑,會把別條要整段遮的內容切半
 	// (Gemini 金鑰含 _sk-、email 帳號含 ghp_…),露出剩下的部分。
 	// _Proxy-Authorization 不用列:連字號後面有 \b,上面的規則遮得到。
-	// 三個分支:
-	//   - 值有引號:引號後面不能是 , } ] ::那是 JSON 字串的收尾引號(字串剛好以 X_AUTHORIZATION: 結尾)。
-	//   - 鍵有引號、值沒有(YAML):要有兩段,或一段滿 6 個字。JSON 的 true/false/null 都不到 6 個字,換掉就不是合法 JSON。
-	//   - 都沒引號。
 	NewRedactPattern("auth-header",
-		`(?i)(?:(_Authorization(?:\\?["'])?[`+jsWS+`]*:[`+jsWS+`]*\\?["'])[^`+jsWS+`"'\\,}\]:][^`+jsWS+`"'\\]*(?:[ \t]+[^`+jsWS+`"'\\]+)?`+
-			`|(_Authorization\\?["'][`+jsWS+`]*:[`+jsWS+`]*)(?:[^`+jsWS+`"'\\,}\]]+[ \t]+[^`+jsWS+`"'\\,}\]][^`+jsWS+`"'\\]*|[^`+jsWS+`"'\\,}\]]{6,}\]?)`+
-			`|(_Authorization[`+jsWS+`]*:[`+jsWS+`]*)[^`+jsWS+`"'\\]+(?:[ \t]+[^`+jsWS+`"'\\]+)?)`,
+		`(?i)(?:(_Authorization(?:\\?["'])?`+authSep+`\\?["'])`+authQuoted+
+			`|(_Authorization\\?["']`+authSep+`)`+authBare+
+			`|(_Authorization`+authSep+`)[^`+jsWS+`"'\\]+`+authRest+`)`,
 		"$1$2$3[REDACTED:auth-header]"),
 	// 工具輸出裡包著 JSON 時,引號是 \":上面的規則遇到 \ 就停,沒有底線的 Authorization 也要補
 	NewRedactPattern("auth-header",
-		`(?i)(\bAuthorization(?:\\?["'])?[`+jsWS+`]*:[`+jsWS+`]*\\["'])[^`+jsWS+`"'\\,}\]:][^`+jsWS+`"'\\]*(?:[ \t]+[^`+jsWS+`"'\\]+)?`,
-		"$1[REDACTED:auth-header]"),
+		`(?i)(?:(\bAuthorization(?:(?:\\?["'])?`+authSep+`\\|\\["']`+authSep+`)["'])`+authQuoted+
+			`|(\bAuthorization\\["']`+authSep+`)`+authBare+`)`,
+		"$1$2[REDACTED:auth-header]"),
 	// 只多認底線;完全不設邊界的話,task-…、disk-… 會誤遮。底線用 $1 寫回,才認得出它是不是設定金鑰的一部分
 	NewRedactPattern("openai-key", `(_)sk-(?:proj-)?[A-Za-z0-9_-]{16,}\b`, "$1[REDACTED:api-key]"),
 	// 前綴夠特別,前後都不設邊界

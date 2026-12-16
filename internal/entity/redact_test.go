@@ -109,7 +109,18 @@ func TestRedactTokenBoundary(t *testing.T) {
 		// YAML:鍵有引號、值沒有
 		{`'http_authorization': Bearer abcdefgh`, `'http_authorization': [REDACTED:auth-header]`},
 		{`"HTTP_AUTHORIZATION": s3cr3tvalue`, `"HTTP_AUTHORIZATION": [REDACTED:auth-header]`},
-		{`"HTTP_AUTHORIZATION": ` + gh, `"HTTP_AUTHORIZATION": [REDACTED:auth-header]`}, // 值已先換成標記,連標記的 ] 一起換
+		{`"HTTP_AUTHORIZATION": ` + gh, `"HTTP_AUTHORIZATION": [REDACTED:api-key]`}, // 值已先換成標記,不再換一次
+		{`{"last_authorization":1734312345,"ok":true}`, `{"last_authorization":1734312345,"ok":true}`},
+		{`{"max_authorization":-123456.78e10}`, `{"max_authorization":-123456.78e10}`},
+		{`{"x_authorization":[123456]}`, `{"x_authorization":[123456]}`},
+		{`{"x_authorization":[ 1 ]}`, `{"x_authorization":[ 1 ]}`},
+		{`{"x_authorization":{ }}`, `{"x_authorization":{ }}`},
+		{`"x_authorization": 1x@` + aws, `"x_authorization": [REDACTED:auth-header]`},
+		{`"x_authorization": 0a1b2c3d4e5f`, `"x_authorization": [REDACTED:auth-header]`},
+		{`\"Authorization\": Bearer abcdefgh`, `\"Authorization\": [REDACTED:auth-header]`},
+		{`\"Proxy-Authorization\": Basic abcdefgh`, `\"Proxy-Authorization\": [REDACTED:auth-header]`},
+		{`\"Authorization\": 'Bearer abcdefgh'`, `\"Authorization\": '[REDACTED:auth-header]'`},
+		{`{\"authorization\":true,\"n\":1}`, `{\"authorization\":true,\"n\":1}`},
 		{`{"x_authorization": null }`, `{"x_authorization": null }`},
 		{`{"x_authorization":false}`, `{"x_authorization":false}`},
 		{`{"m":"\"http_authorization\":","ok":true}`, `{"m":"\"http_authorization\":","ok":true}`},
