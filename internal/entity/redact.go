@@ -1,6 +1,7 @@
 package entity
 
 import (
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -58,6 +59,99 @@ func connBefore(s string, i int) bool {
 	return !ok || !isSchemeChar(r)
 }
 
+// 補充的 auth-header 規則共用的片段。值遮到行尾或引號為止:AWS4-HMAC-SHA256 這類值有很多段,
+// 同一行也可能還有第二個標頭,只遮固定段數會露出後面的。
+const (
+	authSep = `(?:[` + jsWS + `]|\\t)*:(?:[` + jsWS + `]|\\t)*`
+	authEsc = `\\u[0-9a-fA-F]{4}|\\[/\\]` // JSON 跳脫後仍屬於值的字元(& 是 \u0026)
+	// 值裡的一個字元、雙引號與單引號裡的內容。單引號裡也不收 ":沒跳脫的 " 在 JSON 裡是字串的邊界。
+	authChar = `(?:[^` + jsWS + `"'\\]|` + authEsc + `)`
+	authDq   = `(?:[^"\\\r\n]|` + authEsc + `|\\t)*`
+	authSq   = `(?:[^"'\\\r\n]|` + authEsc + `|\\t)*`
+	// 引號後的第一個字。不能是 , } ] ::那個引號其實是 JSON 字串的收尾引號(字串剛好以 X_AUTHORIZATION: 結尾)。
+	authFirst = `[^` + jsWS + `"'\\,}\]:]`
+	// 一段。: 或 = 後面接引號時是下一個標頭或參數(token="…"),連引號裡的值一起算。
+	authParam = authChar + `*[:=][ \t]*`
+	authSeg   = `(?:(?:` + authParam + `(?:\\"(?:` + authFirst + authDq + `)?\\"|"(?:` + authFirst + authDq + `)?"|'(?:` + authFirst + authSq + `)?'))+` + authChar + `*` +
+		`|` + authParam + `\\?["']` + authFirst + authChar + `*` +
+		`|` + authChar + `+)`
+	authRest = `(?:(?:[ \t]|\\t)+` + authSeg + `)*`
+	// 引號後的值。
+	authQuoted = authFirst + authChar + `*` + authRest
+	// 鍵有引號、值沒有(YAML)。不收陣列與物件;true/false/null 與數字由 authAt 排除。
+	authBare = `[^` + jsWS + `"'\\,}\]\[{]` + authChar + `*` + authRest
+)
+
+// authJSONLiteral:鍵有引號、值是 JSON 的 true/false/null 或數字。換掉就不是合法 JSON。
+var authJSONLiteral = regexp.MustCompile(`(?i)^_?Authorization\\?["']` + authSep +
+	`(?:true|false|null|-?[0-9][0-9.e+-]*)(?:[` + jsWS + `]*(?:[,}\]\\]|\z)|[ \t]*[\r\n])`)
+
+// authAt:s[i] 起是鍵名 key,而且值不是 JSON 常值。值可以很長,所以要先確認起點才比對(見 lookRule.anchored)。
+func authAt(s string, i int, key string) bool {
+	return len(s)-i > len(key) && strings.EqualFold(s[i:i+len(key)], key) && !authJSONLiteral.MatchString(s[i:])
+}
+
+func authBefore(s string, i int) bool { return s[i] == '_' && authAt(s, i, "_authorization") }
+
+// authPlainBefore 給沒有底線的 Authorization:前面要是字的邊界(有底線的已經由另一條規則遮過)。
+func authPlainBefore(s string, i int) bool {
+	if s[i]|0x20 != 'a' {
+		return false
+	}
+	r, _, ok := prevRune(s, i)
+	return !(ok && isWord(r)) && authAt(s, i, "authorization")
+}
+
+func noRune(rune) bool { return false }
+
+func isWord(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || isDigit(r) || r == '_'
+}
+
+// emailBefore 取代開頭的 \b,另外收兩種起點:
+//   - 底線:前一個 email 停在底線前時,下一個從底線開始。
+//   - JSON 跳脫(\n、\u003c)之後:跳脫的字母不算帳號,吃掉它 JSON 就解析不了。
+func emailBefore(s string, i int) bool {
+	if jsonEscapeEnd(s, i) > 0 {
+		return false
+	}
+	if i >= 2 && jsonEscapeEnd(s, i-1) == i || i >= 6 && jsonEscapeEnd(s, i-5) == i {
+		return true
+	}
+	r, _, ok := prevRune(s, i)
+	return s[i] == '_' || (ok && isWord(r)) != isWord(rune(s[i]))
+}
+
+// skipEmail 回傳 emailBefore 不成立時下一個可能的起點:跳脫的結尾,或整段標點之後。
+// 不用 skipRun:它會多跳一個字元,那個字元正好是下一個起點。
+func skipEmail(s string, i int) int {
+	if end := jsonEscapeEnd(s, i); end > 0 {
+		return end
+	}
+	return i + max(1, len(s[i:])-len(strings.TrimLeft(s[i:], ".%+-")))
+}
+
+// jsonEscapeEnd:s[i] 是 JSON 跳脫裡反斜線後的字母時,回傳跳脫的結尾,否則 0。
+// \n@functools.lru_cache 因此不算 email:那是換行加 decorator。
+func jsonEscapeEnd(s string, i int) int {
+	end := i + 1
+	switch s[i] {
+	case 'b', 'f', 'n', 'r', 't':
+	case 'u':
+		end = i + 5
+		if end > len(s) || strings.Trim(s[i+1:end], "0123456789abcdefABCDEF") != "" {
+			return 0
+		}
+	default:
+		return 0
+	}
+	slashes := i - len(strings.TrimRight(s[:i], `\`))
+	if slashes%2 == 0 {
+		return 0
+	}
+	return end
+}
+
 // DefaultRedactPatterns 回預設規則的複本。
 func DefaultRedactPatterns() []RedactPattern { return slices.Clone(defaultRedactPatterns) }
 
@@ -108,7 +202,39 @@ var defaultRedactPatterns = []RedactPattern{
 	NewRedactPattern("aws-access-key-id", `\bAKIA[0-9A-Z]{16}\b`, "[REDACTED:api-key]"),
 	NewRedactPattern("gemini-key", `AIza[0-9A-Za-z_-]{35}`, "[REDACTED:gemini-key]"),
 	// email:需有 @ 與帶 TLD 的 domain,故 email_verified 這種欄名不會命中
-	NewRedactPattern("email", `\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b`, "[REDACTED:email]"),
+	// 後面緊接底線(a@b.com_bak)也算結尾。底線放在 la 組,不吃掉:緊接著的下一個 email(a@b.com_c@d.com)要從底線開始找
+	{
+		Name:    "email",
+		Replace: "[REDACTED:email]",
+		rule: lookRule{
+			re:     regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?P<la>\b|_)`),
+			before: emailBefore, skipAt: skipEmail, la: 1,
+		},
+	},
+
+	// 以下補上面漏掉的:\b 把底線當成字的一部分,x_ghp_…、AKIA…_old、HTTP_AUTHORIZATION: … 對不到。
+	// 一定要放在最後,不能直接放寬上面的規則:放寬的規則先跑,會把別條要整段遮的內容切半
+	// (Gemini 金鑰含 _sk-、email 帳號含 ghp_…),露出剩下的部分。
+	// _Proxy-Authorization 不用列:連字號後面有 \b,上面的規則遮得到。
+	{
+		Name:    "auth-header",
+		Replace: "$1$2$3[REDACTED:auth-header]",
+		rule: newAnchoredRule(`(?i)(?:(_Authorization(?:\\?["'])?`+authSep+`\\?["'])`+authQuoted+
+			`|(_Authorization\\?["']`+authSep+`)`+authBare+
+			`|(_Authorization`+authSep+`)`+authSeg+authRest+`)`, authBefore, noRune),
+	},
+	// 工具輸出裡包著 JSON 時,引號是 \":上面的規則遇到 \ 就停,沒有底線的 Authorization 也要補
+	{
+		Name:    "auth-header",
+		Replace: "$1$2[REDACTED:auth-header]",
+		rule: newAnchoredRule(`(?i)(?:(Authorization(?:(?:\\?["'])?`+authSep+`\\|\\["']`+authSep+`)["'])`+authQuoted+
+			`|(Authorization\\["']`+authSep+`)`+authBare+`)`, authPlainBefore, noRune),
+	},
+	// 只多認底線;完全不設邊界的話,task-…、disk-… 會誤遮。底線用 $1 寫回,才認得出它是不是設定金鑰的一部分
+	NewRedactPattern("openai-key", `(_)sk-(?:proj-)?[A-Za-z0-9_-]{16,}`, "$1[REDACTED:api-key]"),
+	// 前綴夠特別,前後都不設邊界
+	NewRedactPattern("github-token", `gh[pousr]_[A-Za-z0-9]{36,}`, "[REDACTED:api-key]"),
+	NewRedactPattern("aws-access-key-id", `AKIA[0-9A-Z]{16}`, "[REDACTED:api-key]"),
 }
 
 // RedactCount 是純函式:依序套用 patterns(nil = 預設)後回傳新字串與命中筆數。

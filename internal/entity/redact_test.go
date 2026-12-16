@@ -66,6 +66,141 @@ func TestRedact(t *testing.T) {
 	})
 }
 
+// 值可以一路遮到行尾,起點不成立時不能先掃完整行才發現(二次方:150KB 要 26 秒)。
+func TestRedactAuthHeaderLinear(t *testing.T) {
+	for _, unit := range []string{`xAuthorization:\"a `, `_authorization":1 b:"a `, `_authorization: a="b `, `_authorization: a='b `} {
+		start := time.Now()
+		Redact(strings.Repeat(unit, 150_000/len(unit)))
+		if d := time.Since(start); d > 5*time.Second {
+			t.Errorf("%q 重複 150KB 花了 %v", unit, d)
+		}
+	}
+}
+
+// \b 把底線當成字的一部分:前後緊接底線的機密以前會漏。
+func TestRedactTokenBoundary(t *testing.T) {
+	gh, aws := "ghp_"+strings.Repeat("aB3d", 9), "AKIAABCDEFGH12345678"
+	sk, proj := "sk-"+strings.Repeat("aB3d", 6), "sk-proj-"+strings.Repeat("aB3d", 6)
+	for _, c := range []struct{ in, want string }{
+		{"x_" + gh, "x_[REDACTED:api-key]"},
+		{"x" + gh, "x[REDACTED:api-key]"},
+		{gh + "_old", "[REDACTED:api-key]_old"},
+		{"x_" + aws, "x_[REDACTED:api-key]"},
+		{"x" + aws + "y", "x[REDACTED:api-key]y"},
+		{aws + "_old", "[REDACTED:api-key]_old"},
+		{"my_" + sk, "my_[REDACTED:api-key]"},
+		{"_" + proj + " z", "_[REDACTED:api-key] z"},
+		// AWS 規則沒有邊界,不能先跑而把別家的金鑰切半
+		{"AIza" + strings.Repeat("x", 10) + aws + "zzzzz", "[REDACTED:gemini-key]"},
+		{"alice@example.com_bak", "[REDACTED:email]_bak"},
+		// 兩個 email 只隔一個底線:底線不能被前一個吃掉,否則後一個沒有起點
+		{"alice@example.com_bob@corp.com", "[REDACTED:email][REDACTED:email]"},
+		{"_alice@example.com", "[REDACTED:email]"},
+		{"HTTP_AUTHORIZATION: Bearer abcdefgh", "HTTP_AUTHORIZATION: [REDACTED:auth-header]"},
+		{"x_Proxy-Authorization: Basic abcdefgh", "x_Proxy-Authorization: [REDACTED:auth-header]"},
+		// 放寬的規則不能搶在原本的規則前面,把它們要整段遮的內容切半
+		{"HTTP_AUTHORIZATION: foo Authorization: sensitive-value", "HTTP_AUTHORIZATION: [REDACTED:auth-header]"},
+		{"alice" + gh + "@example.com", "[REDACTED:email]"},
+		{"alice" + aws + "@example.com", "[REDACTED:email]"},
+		{"AIza" + strings.Repeat("x", 10) + "_sk-" + strings.Repeat("a", 21), "[REDACTED:gemini-key]"},
+		// 標頭值裡的 token 先被別條遮掉,標頭照樣整段遮
+		{"HTTP_AUTHORIZATION: Bearer " + gh, "HTTP_AUTHORIZATION: [REDACTED:auth-header]"},
+		// 第二個 email 的帳號只有標點
+		{"alice@example.com-@internal.corp.com", "[REDACTED:email][REDACTED:email]"},
+		{"--@example.com", "--@example.com"},
+		{" --a@example.com", " --[REDACTED:email]"},
+		// JSON:鍵有引號時只遮字串值,true 照留(換掉就不是合法 JSON)
+		{`{"http_authorization":"Bearer abcdefgh"}`, `{"http_authorization":"[REDACTED:auth-header]"}`},
+		{`{"a":"HTTP_AUTHORIZATION: ","z":true}`, `{"a":"HTTP_AUTHORIZATION: ","z":true}`}, // 值是空的:收尾引號不是值的開頭
+		{`HTTP_AUTHORIZATION: "Bearer abcdefgh"`, `HTTP_AUTHORIZATION: "[REDACTED:auth-header]"`},
+		// 工具輸出裡包著 JSON 或設定檔:序列化後引號變成 \"
+		{`HTTP_AUTHORIZATION: \"Bearer abcdefgh\"`, `HTTP_AUTHORIZATION: \"[REDACTED:auth-header]\"`},
+		{`{\"Authorization\": \"Bearer abcdefgh\"}`, `{\"Authorization\": \"[REDACTED:auth-header]\"}`},
+		{`Proxy-Authorization: \"Basic abcdefgh\"`, `Proxy-Authorization: \"[REDACTED:auth-header]\"`},
+		// YAML:鍵有引號、值沒有
+		{`'http_authorization': Bearer abcdefgh`, `'http_authorization': [REDACTED:auth-header]`},
+		{`"HTTP_AUTHORIZATION": s3cr3tvalue`, `"HTTP_AUTHORIZATION": [REDACTED:auth-header]`},
+		{`"HTTP_AUTHORIZATION": ` + gh, `"HTTP_AUTHORIZATION": [REDACTED:api-key]`}, // 值已先換成標記,不再換一次
+		{`{"last_authorization":1734312345,"ok":true}`, `{"last_authorization":1734312345,"ok":true}`},
+		{`{"max_authorization":-123456.78e10}`, `{"max_authorization":-123456.78e10}`},
+		{`{"x_authorization":[123456]}`, `{"x_authorization":[123456]}`},
+		{`{"x_authorization":[ 1 ]}`, `{"x_authorization":[ 1 ]}`},
+		{`{"x_authorization":{ }}`, `{"x_authorization":{ }}`},
+		{`"x_authorization": 1x@` + aws, `"x_authorization": [REDACTED:auth-header]`},
+		{`"x_authorization": 0a1b2c3d4e5f`, `"x_authorization": [REDACTED:auth-header]`},
+		{`\"Authorization\": Bearer abcdefgh`, `\"Authorization\": [REDACTED:auth-header]`},
+		{`\"Proxy-Authorization\": Basic abcdefgh`, `\"Proxy-Authorization\": [REDACTED:auth-header]`},
+		{`\"Authorization\": 'Bearer abcdefgh'`, `\"Authorization\": '[REDACTED:auth-header]'`},
+		{`{\"authorization\":true,\"n\":1}`, `{\"authorization\":true,\"n\":1}`},
+		// 同一行有第二個標頭:連同它的值一起遮
+		{"HTTP_AUTHORIZATION: foo HTTP_AUTHORIZATION: sensitive-value", "HTTP_AUTHORIZATION: [REDACTED:auth-header]"},
+		{`HTTP_AUTHORIZATION: foo HTTP_AUTHORIZATION: "sensitive-value"`, `HTTP_AUTHORIZATION: [REDACTED:auth-header]`},
+		{`HTTP_AUTHORIZATION: HTTP_AUTHORIZATION: "sensitive-value"`, `HTTP_AUTHORIZATION: [REDACTED:auth-header]`},
+		{"HTTP_AUTHORIZATION: AWS4-HMAC-SHA256 Credential=a/b, SignedHeaders=host, Signature=abc\nHost: x", "HTTP_AUTHORIZATION: [REDACTED:auth-header]\nHost: x"},
+		// 短值照樣遮,只有 JSON 常值與數字例外
+		{"'http_authorization': t0k3n", "'http_authorization': [REDACTED:auth-header]"},
+		{`\"Authorization\": t0k3n`, `\"Authorization\": [REDACTED:auth-header]`},
+		{"'http_authorization': truex", "'http_authorization': [REDACTED:auth-header]"},
+		{"'http_authorization': true\nx: 1", "'http_authorization': true\nx: 1"},
+		// 以連字號結尾
+		{"my_sk-" + strings.Repeat("a", 15) + "-", "my_[REDACTED:api-key]"},
+		{"my_sk-" + strings.Repeat("a", 20) + "-", "my_[REDACTED:api-key]"},
+		// email 前面的 JSON 跳脫不能吃掉,否則整份 JSON 解析不了
+		{`{"a":"x\nbob@corp.com_bak"}`, `{"a":"x\n[REDACTED:email]_bak"}`},
+		{`{"a":"\u003cbob@corp.com\u003e"}`, `{"a":"\u003c[REDACTED:email]\u003e"}`},
+		{`{"a":"C:\\nbob@corp.com"}`, `{"a":"C:\\[REDACTED:email]"}`},
+		// Python 的 decorator 不是 email
+		{`{"src":"import functools\n@functools.lru_cache\ndef f(): pass"}`, `{"src":"import functools\n@functools.lru_cache\ndef f(): pass"}`},
+		{`{"src":"\n@torch.no_grad()"}`, `{"src":"\n@torch.no_grad()"}`},
+		// 值裡有 JSON 跳脫
+		{`{"a":"HTTP_AUTHORIZATION: Bearer\ts3cr3tvalue"}`, `{"a":"HTTP_AUTHORIZATION: [REDACTED:auth-header]"}`},
+		{`{"a":"HTTP_AUTHORIZATION: Bearer ab\u0026cd\/ef\nHost: x"}`, `{"a":"HTTP_AUTHORIZATION: [REDACTED:auth-header]\nHost: x"}`},
+		// 參數的值有引號
+		{`HTTP_AUTHORIZATION: Token token="abcdef"`, `HTTP_AUTHORIZATION: [REDACTED:auth-header]`},
+		{`HTTP_AUTHORIZATION: Digest username="bob", uri="/a b",response="deadbeef"`, `HTTP_AUTHORIZATION: [REDACTED:auth-header]`},
+		{`{"a":"HTTP_AUTHORIZATION: Digest username=\"bob\", response=\"deadbeef\"","z":1}`, `{"a":"HTTP_AUTHORIZATION: [REDACTED:auth-header]","z":1}`},
+		{`HTTP_AUTHORIZATION: OAuth realm="", oauth_token="s3cr3t", sig=''`, `HTTP_AUTHORIZATION: [REDACTED:auth-header]`},
+		{`{"a":"HTTP_AUTHORIZATION: OAuth realm=\"\", oauth_token=\"s3cr3t\""}`, `{"a":"HTTP_AUTHORIZATION: [REDACTED:auth-header]"}`},
+		{`HTTP_AUTHORIZATION: Digest realm="Bob's", response="s3cr3t"`, `HTTP_AUTHORIZATION: [REDACTED:auth-header]`},
+		{`{"a":"HTTP_AUTHORIZATION: Digest username=\"CORP\\bob\", response=\"s3cr3t\"","z":1}`, `{"a":"HTTP_AUTHORIZATION: [REDACTED:auth-header]","z":1}`},
+		{`{"a":"HTTP_AUTHORIZATION: ab\\","z":1}`, `{"a":"HTTP_AUTHORIZATION: [REDACTED:auth-header]","z":1}`},
+		{`{"a":"HTTP_AUTHORIZATION:\tBearer s3cr3t"}`, `{"a":"HTTP_AUTHORIZATION:\t[REDACTED:auth-header]"}`},
+		{`"{\n\t\"Authorization\":\t\"Bearer s3cr3t\"\n}"`, `"{\n\t\"Authorization\":\t\"[REDACTED:auth-header]\"\n}"`},
+		{`"{\n\t\"x_authorization\":\ttrue\n}"`, `"{\n\t\"x_authorization\":\ttrue\n}"`},
+		{`{"a":"HTTP_AUTHORIZATION: Token token='abc' x=","z":"y"}`, `{"a":"HTTP_AUTHORIZATION: [REDACTED:auth-header]","z":"y"}`},
+		{`{"x_authorization": null }`, `{"x_authorization": null }`},
+		{`{"x_authorization":false}`, `{"x_authorization":false}`},
+		{`{"m":"\"http_authorization\":","ok":true}`, `{"m":"\"http_authorization\":","ok":true}`},
+		{`{"m":"'http_authorization':","ok":true}`, `{"m":"'http_authorization':","ok":true}`},
+		{`{"requires_authorization":true,"z":"x"}`, `{"requires_authorization":true,"z":"x"}`},
+	} {
+		if out := Redact(c.in); out != c.want {
+			t.Errorf("Redact(%q) = %q,要 %q", c.in, out, c.want)
+		}
+	}
+	// 一般文字不能跟著被遮
+	for _, s := range []string{
+		"task-management-system-overview-page", "disk-usage-report-for-production",
+		"preauthorization: approved", "pkg@v1.beta1", "TABLE users (id, email_verified)",
+	} {
+		if out := Redact(s); out != s {
+			t.Errorf("誤遮:Redact(%q) = %q", s, out)
+		}
+	}
+	// 設定的金鑰前面接底線:整把換掉,不留尾巴
+	if out, _ := RedactWith("x_"+sk+" z", SecretReplacer([]string{sk})); out != "x_[REDACTED:api-key] z" {
+		t.Errorf("金鑰外洩或留尾巴:%q", out)
+	}
+	// 設定的金鑰以底線結尾:底線是金鑰的一部分,不能被替代文字寫回來
+	if out, _ := RedactWith("hunter2_"+sk, SecretReplacer([]string{"hunter2_"})); strings.Contains(out, "_") {
+		t.Errorf("金鑰的底線外洩:%q", out)
+	}
+	// 原本的標頭規則已經遮過的,不再遮一次
+	if out, n := RedactCount("x_Proxy-Authorization: Basic abcdefgh then more", nil); out != "x_Proxy-Authorization: [REDACTED:auth-header] then more" || n != 1 {
+		t.Errorf("重複遮蔽:%q,%d 筆", out, n)
+	}
+}
+
 func TestRedactCount(t *testing.T) {
 	t.Run("遮蔽私鑰、env 秘密、Anthropic key、JWT,並回傳筆數", func(t *testing.T) {
 		src := "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\nDB_PASSWORD=hunter2\nk=sk-ant-api03-AAAAAAAAAAAAAAAAAAAA\nt=eyJa.eyJb.sig"

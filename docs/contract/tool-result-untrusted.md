@@ -1,6 +1,6 @@
 ---
 id: tool-result-untrusted
-tests: [TestRedactWithKeyFirstCount, TestRedactDetailsFallbackKeepsKeyRules, TestRedactDetailsFallbackLiteralKey, TestExecuteToolCall, TestToolExecPanicIsBlock, TestToolExecIsErrorSkipsCollect, TestToolExecContentMarshalPanic, TestToolExecRedactBeforeTruncate, TestTruncateBytes, TestRedact, TestRedactCount, TestJSONSecret, TestUntrusted]
+tests: [TestRedactWithKeyFirstCount, TestRedactDetailsFallbackKeepsKeyRules, TestRedactDetailsFallbackLiteralKey, TestExecuteToolCall, TestToolExecPanicIsBlock, TestToolExecIsErrorSkipsCollect, TestToolExecContentMarshalPanic, TestToolExecRedactBeforeTruncate, TestTruncateBytes, TestRedact, TestRedactTokenBoundary, TestRedactCount, TestJSONSecret, TestUntrusted]
 behaviors: [tool-result-redact, tool-result-untrusted, tool-result-size-limit]
 ---
 # 工具結果先遮機密、再截斷、最後包成不可信資料區塊才進模型
@@ -13,6 +13,10 @@ behaviors: [tool-result-redact, tool-result-untrusted, tool-result-size-limit]
   - 無法序列化（含序列化時 panic），結果改成 `{"ok":false,"error":"工具結果無法序列化"}`，`IsError` 為 true，原內容不外流。
 - 遮蔽：
   - 預設規則遮私鑰、`NAME=值` 的環境變數秘密、JSON 鍵名以 key / token / secret / password / passwd / pwd 結尾的字串值、`Authorization` 類標頭、連線字串帳密、JWT、Slack、Anthropic、OpenAI、GitHub、AWS、Gemini 的 token 與 email。
+  - 前後緊接底線的機密照樣遮（`x_ghp_…`、`AKIA…_old`、`my_sk-…`、`a@b.com_bak`、`HTTP_AUTHORIZATION: …`）。GitHub、AWS 的 token 前後緊接英數字也遮。`sk-` 前面緊接英數字時不遮，否則 `task-…`、`disk-…` 這類一般文字會被誤遮。
+  - `Authorization` 的鍵或值外面包著 `\"`（工具輸出裡有 JSON 或設定檔，序列化後的樣子）照樣遮。
+  - 鍵名以 `_authorization` 結尾或鍵包著 `\"` 時，值遮到行尾、引號或 `\n` 這類 JSON 換行跳脫為止，同一行後面的文字也一起遮；`token="…"` 這類參數連引號裡的值一起遮。鍵有引號、值是沒引號的 `true`/`false`/`null`、數字、陣列或物件時不當成標頭值，JSON 維持合法。
+  - email 前面緊接 JSON 跳脫（`\n`、`\u003c`）時只遮 email，跳脫保留，JSON 維持合法。跳脫後面直接接 `@`（`\n@functools.lru_cache`）不算 email。
   - 錯誤也走同一條管線：工具回 error、丟例外或 panic，訊息文字照樣遮蔽，格式是 `{"ok":false,"error":<訊息>}`。
   - 有遮蔽時寫一筆稽核 `redacted`，`Count` 是命中筆數；沒命中不寫。金鑰先換成 `[REDACTED]` 之後規則才遮到的內容也算遮蔽（例如帳號含 `@`、又剛好是金鑰的連線字串，密碼要等帳號換掉後才對得上規則）：原文上的規則沒命中、只有這種遮蔽時，`Count` 是多遮掉的段數，照樣寫稽核。
   - 成功結果的 `ToolExecResult.Details` 也經過同一組遮蔽；`IsError` 時是 nil。遮蔽後仍是合法 JSON：金鑰值切到數字或 `true`/`false`/`null` 時，命中的值換成字串 `[REDACTED]`，其他欄位保留。依鍵名的規則（例如 `"password":"…"`）照樣生效；遮蔽後仍解析不了就整份丟掉（nil）。
