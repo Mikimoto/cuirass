@@ -224,8 +224,9 @@ func NullAudit() AuditSink { return entity.NullAudit() }
 func Redact(text string) string { return entity.Redact(text) }
 
 // ResolvePrivacy 判斷 provider 的隱私等級:明填優先(無法辨識的值當 remote);沒明填時有自訂 header、有 API key 或非 loopback 一律 remote。
-// 結果與 CreateProvider 相同(傳入同一份設定的 BaseURL、Privacy、Headers、APIKey)。
-// 第二個回傳值 override = 明填 local 但 baseURL 不是 loopback。
+// 規則與 CreateProvider 相同(傳入同一份設定的 BaseURL、Privacy、Headers、APIKey),但有兩處要自己處理:
+//   - 設定的 PrivacyNull 為 true(JSON 寫 "privacy": null)時,CreateProvider 當 remote;這個函式沒有對應的參數,Privacy 是 nil 就照沒填判斷。
+//   - 明填 local 但 baseURL 不是 loopback 時,CreateProvider 回錯;這個函式回 Local,第二個回傳值 override 為 true。
 func ResolvePrivacy(baseURL string, privacy *Privacy, headers map[string]string, apiKey string) (Privacy, bool) {
 	return entity.ResolvePrivacy(baseURL, privacy, headers, apiKey)
 }
