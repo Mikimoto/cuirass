@@ -88,7 +88,7 @@ func TestRedactTokenBoundary(t *testing.T) {
 		{"HTTP_AUTHORIZATION: Bearer abcdefgh", "HTTP_AUTHORIZATION: [REDACTED:auth-header]"},
 		{"x_Proxy-Authorization: Basic abcdefgh", "x_Proxy-Authorization: [REDACTED:auth-header]"},
 		// 放寬的規則不能搶在原本的規則前面,把它們要整段遮的內容切半
-		{"HTTP_AUTHORIZATION: foo Authorization: sensitive-value", "HTTP_AUTHORIZATION: [REDACTED:auth-header] [REDACTED:auth-header]"},
+		{"HTTP_AUTHORIZATION: foo Authorization: sensitive-value", "HTTP_AUTHORIZATION: [REDACTED:auth-header]"},
 		{"alice" + gh + "@example.com", "[REDACTED:email]"},
 		{"alice" + aws + "@example.com", "[REDACTED:email]"},
 		{"AIza" + strings.Repeat("x", 10) + "_sk-" + strings.Repeat("a", 21), "[REDACTED:gemini-key]"},
@@ -121,6 +121,24 @@ func TestRedactTokenBoundary(t *testing.T) {
 		{`\"Proxy-Authorization\": Basic abcdefgh`, `\"Proxy-Authorization\": [REDACTED:auth-header]`},
 		{`\"Authorization\": 'Bearer abcdefgh'`, `\"Authorization\": '[REDACTED:auth-header]'`},
 		{`{\"authorization\":true,\"n\":1}`, `{\"authorization\":true,\"n\":1}`},
+		// 同一行有第二個標頭:連同它的值一起遮
+		{"HTTP_AUTHORIZATION: foo HTTP_AUTHORIZATION: sensitive-value", "HTTP_AUTHORIZATION: [REDACTED:auth-header]"},
+		{`HTTP_AUTHORIZATION: foo HTTP_AUTHORIZATION: "sensitive-value"`, `HTTP_AUTHORIZATION: [REDACTED:auth-header]"`},
+		{`HTTP_AUTHORIZATION: HTTP_AUTHORIZATION: "sensitive-value"`, `HTTP_AUTHORIZATION: [REDACTED:auth-header]"`},
+		{"HTTP_AUTHORIZATION: AWS4-HMAC-SHA256 Credential=a/b, SignedHeaders=host, Signature=abc\nHost: x", "HTTP_AUTHORIZATION: [REDACTED:auth-header]\nHost: x"},
+		// 短值照樣遮,只有 JSON 常值與數字例外
+		{"'http_authorization': t0k3n", "'http_authorization': [REDACTED:auth-header]"},
+		{`\"Authorization\": t0k3n`, `\"Authorization\": [REDACTED:auth-header]`},
+		{"'http_authorization': truex", "'http_authorization': [REDACTED:auth-header]"},
+		{"'http_authorization': true\nx: 1", "'http_authorization': true\nx: 1"},
+		// 以連字號結尾
+		{"my_sk-" + strings.Repeat("a", 15) + "-", "my_[REDACTED:api-key]"},
+		{"my_sk-" + strings.Repeat("a", 20) + "-", "my_[REDACTED:api-key]"},
+		// email 前面的 JSON 跳脫不能吃掉,否則整份 JSON 解析不了
+		{`{"a":"x\nbob@corp.com_bak"}`, `{"a":"x\n[REDACTED:email]_bak"}`},
+		{`{"a":"\u003cbob@corp.com\u003e"}`, `{"a":"\u003c[REDACTED:email]\u003e"}`},
+		{`{"a":"C:\\nbob@corp.com"}`, `{"a":"C:\\[REDACTED:email]"}`},
+		{`\n@corp.com`, `\[REDACTED:email]`}, // 跳脫後面沒有帳號:當成 n@corp.com,寧可多遮
 		{`{"x_authorization": null }`, `{"x_authorization": null }`},
 		{`{"x_authorization":false}`, `{"x_authorization":false}`},
 		{`{"m":"\"http_authorization\":","ok":true}`, `{"m":"\"http_authorization\":","ok":true}`},
