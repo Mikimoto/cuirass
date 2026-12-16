@@ -139,12 +139,19 @@ var defaultRedactPatterns = []RedactPattern{
 	// 一定要放在最後,不能直接放寬上面的規則:放寬的規則先跑,會把別條要整段遮的內容切半
 	// (Gemini 金鑰含 _sk-、email 帳號含 ghp_…),露出剩下的部分。
 	// _Proxy-Authorization 不用列:連字號後面有 \b,上面的規則遮得到。
-	// 鍵有引號(JSON)時值也要有引號:"requires_authorization":true 換掉 true 就不是合法 JSON。
-	// 鍵沒引號、值有引號時,引號後面不能是 , } ] ::那是 JSON 字串的收尾引號(字串剛好以 X_AUTHORIZATION: 結尾)。
+	// 三個分支:
+	//   - 值有引號:引號後面不能是 , } ] ::那是 JSON 字串的收尾引號(字串剛好以 X_AUTHORIZATION: 結尾)。
+	//   - 鍵有引號、值沒有(YAML):要有兩段,或一段滿 6 個字。JSON 的 true/false/null 都不到 6 個字,換掉就不是合法 JSON。
+	//   - 都沒引號。
 	NewRedactPattern("auth-header",
-		`(?i)(?:(_Authorization(?:\\?["'][`+jsWS+`]*:[`+jsWS+`]*\\?["']|[`+jsWS+`]*:[`+jsWS+`]*))[^`+jsWS+`"'\\]+`+
-			`|(_Authorization[`+jsWS+`]*:[`+jsWS+`]*["'])[^`+jsWS+`"'\\,}\]:][^`+jsWS+`"'\\]*)(?:[ \t]+[^`+jsWS+`"'\\]+)?`,
-		"$1$2[REDACTED:auth-header]"),
+		`(?i)(?:(_Authorization(?:\\?["'])?[`+jsWS+`]*:[`+jsWS+`]*\\?["'])[^`+jsWS+`"'\\,}\]:][^`+jsWS+`"'\\]*(?:[ \t]+[^`+jsWS+`"'\\]+)?`+
+			`|(_Authorization\\?["'][`+jsWS+`]*:[`+jsWS+`]*)(?:[^`+jsWS+`"'\\,}\]]+[ \t]+[^`+jsWS+`"'\\,}\]][^`+jsWS+`"'\\]*|[^`+jsWS+`"'\\,}\]]{6,}\]?)`+
+			`|(_Authorization[`+jsWS+`]*:[`+jsWS+`]*)[^`+jsWS+`"'\\]+(?:[ \t]+[^`+jsWS+`"'\\]+)?)`,
+		"$1$2$3[REDACTED:auth-header]"),
+	// 工具輸出裡包著 JSON 時,引號是 \":上面的規則遇到 \ 就停,沒有底線的 Authorization 也要補
+	NewRedactPattern("auth-header",
+		`(?i)(\bAuthorization(?:\\?["'])?[`+jsWS+`]*:[`+jsWS+`]*\\["'])[^`+jsWS+`"'\\,}\]:][^`+jsWS+`"'\\]*(?:[ \t]+[^`+jsWS+`"'\\]+)?`,
+		"$1[REDACTED:auth-header]"),
 	// 只多認底線;完全不設邊界的話,task-…、disk-… 會誤遮。底線用 $1 寫回,才認得出它是不是設定金鑰的一部分
 	NewRedactPattern("openai-key", `(_)sk-(?:proj-)?[A-Za-z0-9_-]{16,}\b`, "$1[REDACTED:api-key]"),
 	// 前綴夠特別,前後都不設邊界

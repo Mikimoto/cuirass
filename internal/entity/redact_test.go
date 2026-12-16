@@ -102,6 +102,18 @@ func TestRedactTokenBoundary(t *testing.T) {
 		{`{"http_authorization":"Bearer abcdefgh"}`, `{"http_authorization":"[REDACTED:auth-header]"}`},
 		{`{"a":"HTTP_AUTHORIZATION: ","z":true}`, `{"a":"HTTP_AUTHORIZATION: ","z":true}`}, // 值是空的:收尾引號不是值的開頭
 		{`HTTP_AUTHORIZATION: "Bearer abcdefgh"`, `HTTP_AUTHORIZATION: "[REDACTED:auth-header]"`},
+		// 工具輸出裡包著 JSON 或設定檔:序列化後引號變成 \"
+		{`HTTP_AUTHORIZATION: \"Bearer abcdefgh\"`, `HTTP_AUTHORIZATION: \"[REDACTED:auth-header]\"`},
+		{`{\"Authorization\": \"Bearer abcdefgh\"}`, `{\"Authorization\": \"[REDACTED:auth-header]\"}`},
+		{`Proxy-Authorization: \"Basic abcdefgh\"`, `Proxy-Authorization: \"[REDACTED:auth-header]\"`},
+		// YAML:鍵有引號、值沒有
+		{`'http_authorization': Bearer abcdefgh`, `'http_authorization': [REDACTED:auth-header]`},
+		{`"HTTP_AUTHORIZATION": s3cr3tvalue`, `"HTTP_AUTHORIZATION": [REDACTED:auth-header]`},
+		{`"HTTP_AUTHORIZATION": ` + gh, `"HTTP_AUTHORIZATION": [REDACTED:auth-header]`}, // 值已先換成標記,連標記的 ] 一起換
+		{`{"x_authorization": null }`, `{"x_authorization": null }`},
+		{`{"x_authorization":false}`, `{"x_authorization":false}`},
+		{`{"m":"\"http_authorization\":","ok":true}`, `{"m":"\"http_authorization\":","ok":true}`},
+		{`{"m":"'http_authorization':","ok":true}`, `{"m":"'http_authorization':","ok":true}`},
 		{`{"requires_authorization":true,"z":"x"}`, `{"requires_authorization":true,"z":"x"}`},
 	} {
 		if out := Redact(c.in); out != c.want {
