@@ -62,16 +62,17 @@ func connBefore(s string, i int) bool {
 // 補充的 auth-header 規則共用的片段。值遮到行尾或引號為止:AWS4-HMAC-SHA256 這類值有很多段,
 // 同一行也可能還有第二個標頭,只遮固定段數會露出後面的。
 const (
-	authSep = `[` + jsWS + `]*:[` + jsWS + `]*`
-	authEsc = `\\u[0-9a-fA-F]{4}|\\/` // JSON 跳脫後仍屬於值的字元(& 是 \u0026)
-	// 值裡的一個字元、引號裡的一個字元。引號裡也不收 ":沒跳脫的 " 在 JSON 裡是字串的邊界。
+	authSep = `(?:[` + jsWS + `]|\\t)*:(?:[` + jsWS + `]|\\t)*`
+	authEsc = `\\u[0-9a-fA-F]{4}|\\[/\\]` // JSON 跳脫後仍屬於值的字元(& 是 \u0026)
+	// 值裡的一個字元、雙引號與單引號裡的內容。單引號裡也不收 ":沒跳脫的 " 在 JSON 裡是字串的邊界。
 	authChar = `(?:[^` + jsWS + `"'\\]|` + authEsc + `)`
-	authIn   = `(?:[^"'\\\r\n]|` + authEsc + `|\\t)*`
+	authDq   = `(?:[^"\\\r\n]|` + authEsc + `|\\t)*`
+	authSq   = `(?:[^"'\\\r\n]|` + authEsc + `|\\t)*`
 	// 引號後的第一個字。不能是 , } ] ::那個引號其實是 JSON 字串的收尾引號(字串剛好以 X_AUTHORIZATION: 結尾)。
 	authFirst = `[^` + jsWS + `"'\\,}\]:]`
 	// 一段。: 或 = 後面接引號時是下一個標頭或參數(token="…"),連引號裡的值一起算。
 	authParam = authChar + `*[:=][ \t]*`
-	authSeg   = `(?:(?:` + authParam + `(?:\\"` + authFirst + authIn + `\\"|"` + authFirst + authIn + `"|'` + authFirst + authIn + `'))+` + authChar + `*` +
+	authSeg   = `(?:(?:` + authParam + `(?:\\"(?:` + authFirst + authDq + `)?\\"|"(?:` + authFirst + authDq + `)?"|'(?:` + authFirst + authSq + `)?'))+` + authChar + `*` +
 		`|` + authParam + `\\?["']` + authFirst + authChar + `*` +
 		`|` + authChar + `+)`
 	authRest = `(?:(?:[ \t]|\\t)+` + authSeg + `)*`

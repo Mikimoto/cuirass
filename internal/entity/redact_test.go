@@ -66,7 +66,6 @@ func TestRedact(t *testing.T) {
 	})
 }
 
-// \b 把底線當成字的一部分:前後緊接底線的機密以前會漏。
 // 值可以一路遮到行尾,起點不成立時不能先掃完整行才發現(二次方:150KB 要 26 秒)。
 func TestRedactAuthHeaderLinear(t *testing.T) {
 	for _, unit := range []string{`xAuthorization:\"a `, `_authorization":1 b:"a `, `_authorization: a="b `, `_authorization: a='b `} {
@@ -78,6 +77,7 @@ func TestRedactAuthHeaderLinear(t *testing.T) {
 	}
 }
 
+// \b 把底線當成字的一部分:前後緊接底線的機密以前會漏。
 func TestRedactTokenBoundary(t *testing.T) {
 	gh, aws := "ghp_"+strings.Repeat("aB3d", 9), "AKIAABCDEFGH12345678"
 	sk, proj := "sk-"+strings.Repeat("aB3d", 6), "sk-proj-"+strings.Repeat("aB3d", 6)
@@ -159,6 +159,14 @@ func TestRedactTokenBoundary(t *testing.T) {
 		{`HTTP_AUTHORIZATION: Token token="abcdef"`, `HTTP_AUTHORIZATION: [REDACTED:auth-header]`},
 		{`HTTP_AUTHORIZATION: Digest username="bob", uri="/a b",response="deadbeef"`, `HTTP_AUTHORIZATION: [REDACTED:auth-header]`},
 		{`{"a":"HTTP_AUTHORIZATION: Digest username=\"bob\", response=\"deadbeef\"","z":1}`, `{"a":"HTTP_AUTHORIZATION: [REDACTED:auth-header]","z":1}`},
+		{`HTTP_AUTHORIZATION: OAuth realm="", oauth_token="s3cr3t", sig=''`, `HTTP_AUTHORIZATION: [REDACTED:auth-header]`},
+		{`{"a":"HTTP_AUTHORIZATION: OAuth realm=\"\", oauth_token=\"s3cr3t\""}`, `{"a":"HTTP_AUTHORIZATION: [REDACTED:auth-header]"}`},
+		{`HTTP_AUTHORIZATION: Digest realm="Bob's", response="s3cr3t"`, `HTTP_AUTHORIZATION: [REDACTED:auth-header]`},
+		{`{"a":"HTTP_AUTHORIZATION: Digest username=\"CORP\\bob\", response=\"s3cr3t\"","z":1}`, `{"a":"HTTP_AUTHORIZATION: [REDACTED:auth-header]","z":1}`},
+		{`{"a":"HTTP_AUTHORIZATION: ab\\","z":1}`, `{"a":"HTTP_AUTHORIZATION: [REDACTED:auth-header]","z":1}`},
+		{`{"a":"HTTP_AUTHORIZATION:\tBearer s3cr3t"}`, `{"a":"HTTP_AUTHORIZATION:\t[REDACTED:auth-header]"}`},
+		{`"{\n\t\"Authorization\":\t\"Bearer s3cr3t\"\n}"`, `"{\n\t\"Authorization\":\t\"[REDACTED:auth-header]\"\n}"`},
+		{`"{\n\t\"x_authorization\":\ttrue\n}"`, `"{\n\t\"x_authorization\":\ttrue\n}"`},
 		{`{"a":"HTTP_AUTHORIZATION: Token token='abc' x=","z":"y"}`, `{"a":"HTTP_AUTHORIZATION: [REDACTED:auth-header]","z":"y"}`},
 		{`{"x_authorization": null }`, `{"x_authorization": null }`},
 		{`{"x_authorization":false}`, `{"x_authorization":false}`},
