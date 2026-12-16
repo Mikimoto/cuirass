@@ -62,16 +62,22 @@ func connBefore(s string, i int) bool {
 // 補充的 auth-header 規則共用的片段。值遮到行尾或引號為止:AWS4-HMAC-SHA256 這類值有很多段,
 // 同一行也可能還有第二個標頭,只遮固定段數會露出後面的。
 const (
-	authSep  = `[` + jsWS + `]*:[` + jsWS + `]*`
-	authChar = `[^` + jsWS + `"'\\]`
+	authSep = `[` + jsWS + `]*:[` + jsWS + `]*`
+	authEsc = `\\u[0-9a-fA-F]{4}|\\/` // JSON 跳脫後仍屬於值的字元(& 是 \u0026)
+	// 值裡的一個字元、引號裡的一個字元。引號裡也不收 ":沒跳脫的 " 在 JSON 裡是字串的邊界。
+	authChar = `(?:[^` + jsWS + `"'\\]|` + authEsc + `)`
+	authIn   = `(?:[^"'\\\r\n]|` + authEsc + `|\\t)*`
 	// 引號後的第一個字。不能是 , } ] ::那個引號其實是 JSON 字串的收尾引號(字串剛好以 X_AUTHORIZATION: 結尾)。
 	authFirst = `[^` + jsWS + `"'\\,}\]:]`
-	// 一段。以 : 結尾、後面接引號時是下一個標頭,連引號裡的值一起算。
-	authSeg  = `(?:` + authChar + `*:[ \t]*\\?["']` + authFirst + authChar + `*|` + authChar + `+)`
-	authRest = `(?:[ \t]+` + authSeg + `)*`
+	// 一段。: 或 = 後面接引號時是下一個標頭或參數(token="…"),連引號裡的值一起算。
+	authParam = authChar + `*[:=][ \t]*`
+	authSeg   = `(?:(?:` + authParam + `(?:\\"` + authFirst + authIn + `\\"|"` + authFirst + authIn + `"|'` + authFirst + authIn + `'))+` + authChar + `*` +
+		`|` + authParam + `\\?["']` + authFirst + authChar + `*` +
+		`|` + authChar + `+)`
+	authRest = `(?:(?:[ \t]|\\t)+` + authSeg + `)*`
 	// 引號後的值。
 	authQuoted = authFirst + authChar + `*` + authRest
-	// 鍵有引號、值沒有(YAML)。不收陣列與物件;true/false/null 與數字由 authBefore 排除。
+	// 鍵有引號、值沒有(YAML)。不收陣列與物件;true/false/null 與數字由 authAt 排除。
 	authBare = `[^` + jsWS + `"'\\,}\]\[{]` + authChar + `*` + authRest
 )
 
@@ -79,15 +85,23 @@ const (
 var authJSONLiteral = regexp.MustCompile(`(?i)^_?Authorization\\?["']` + authSep +
 	`(?:true|false|null|-?[0-9][0-9.e+-]*)(?:[` + jsWS + `]*(?:[,}\]\\]|\z)|[ \t]*[\r\n])`)
 
-func authBefore(s string, i int) bool { return !authJSONLiteral.MatchString(s[i:]) }
+// authAt:s[i] 起是鍵名 key,而且值不是 JSON 常值。值可以很長,所以要先確認起點才比對(見 lookRule.anchored)。
+func authAt(s string, i int, key string) bool {
+	return len(s)-i > len(key) && strings.EqualFold(s[i:i+len(key)], key) && !authJSONLiteral.MatchString(s[i:])
+}
+
+func authBefore(s string, i int) bool { return s[i] == '_' && authAt(s, i, "_authorization") }
 
 // authPlainBefore 給沒有底線的 Authorization:前面要是字的邊界(有底線的已經由另一條規則遮過)。
 func authPlainBefore(s string, i int) bool {
+	if s[i]|0x20 != 'a' {
+		return false
+	}
 	r, _, ok := prevRune(s, i)
-	return !(ok && isWord(r)) && authBefore(s, i)
+	return !(ok && isWord(r)) && authAt(s, i, "authorization")
 }
 
-func nextByte(_ string, i int) int { return i + 1 }
+func noRune(rune) bool { return false }
 
 func isWord(r rune) bool {
 	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || isDigit(r) || r == '_'
@@ -117,7 +131,7 @@ func skipEmail(s string, i int) int {
 }
 
 // jsonEscapeEnd:s[i] 是 JSON 跳脫裡反斜線後的字母時,回傳跳脫的結尾,否則 0。
-// 後面沒有帳號的字(\n@x.com)時也回 0:可能是一般文字的 n@x.com,寧可多遮。
+// \n@functools.lru_cache 因此不算 email:那是換行加 decorator。
 func jsonEscapeEnd(s string, i int) int {
 	end := i + 1
 	switch s[i] {
@@ -131,7 +145,7 @@ func jsonEscapeEnd(s string, i int) int {
 		return 0
 	}
 	slashes := i - len(strings.TrimRight(s[:i], `\`))
-	if slashes%2 == 0 || end >= len(s) || s[end] == '@' {
+	if slashes%2 == 0 {
 		return 0
 	}
 	return end
@@ -204,22 +218,16 @@ var defaultRedactPatterns = []RedactPattern{
 	{
 		Name:    "auth-header",
 		Replace: "$1$2$3[REDACTED:auth-header]",
-		rule: lookRule{
-			re: regexp.MustCompile(`(?i)(?:(_Authorization(?:\\?["'])?` + authSep + `\\?["'])` + authQuoted +
-				`|(_Authorization\\?["']` + authSep + `)` + authBare +
-				`|(_Authorization` + authSep + `)` + authSeg + authRest + `)`),
-			before: authBefore, skipAt: nextByte, la: -1,
-		},
+		rule: newAnchoredRule(`(?i)(?:(_Authorization(?:\\?["'])?`+authSep+`\\?["'])`+authQuoted+
+			`|(_Authorization\\?["']`+authSep+`)`+authBare+
+			`|(_Authorization`+authSep+`)`+authSeg+authRest+`)`, authBefore, noRune),
 	},
 	// 工具輸出裡包著 JSON 時,引號是 \":上面的規則遇到 \ 就停,沒有底線的 Authorization 也要補
 	{
 		Name:    "auth-header",
 		Replace: "$1$2[REDACTED:auth-header]",
-		rule: lookRule{
-			re: regexp.MustCompile(`(?i)(?:(Authorization(?:(?:\\?["'])?` + authSep + `\\|\\["']` + authSep + `)["'])` + authQuoted +
-				`|(Authorization\\["']` + authSep + `)` + authBare + `)`),
-			before: authPlainBefore, skipAt: nextByte, la: -1,
-		},
+		rule: newAnchoredRule(`(?i)(?:(Authorization(?:(?:\\?["'])?`+authSep+`\\|\\["']`+authSep+`)["'])`+authQuoted+
+			`|(Authorization\\["']`+authSep+`)`+authBare+`)`, authPlainBefore, noRune),
 	},
 	// 只多認底線;完全不設邊界的話,task-…、disk-… 會誤遮。底線用 $1 寫回,才認得出它是不是設定金鑰的一部分
 	NewRedactPattern("openai-key", `(_)sk-(?:proj-)?[A-Za-z0-9_-]{16,}`, "$1[REDACTED:api-key]"),

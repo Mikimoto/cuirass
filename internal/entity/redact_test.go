@@ -67,6 +67,17 @@ func TestRedact(t *testing.T) {
 }
 
 // \b 把底線當成字的一部分:前後緊接底線的機密以前會漏。
+// 值可以一路遮到行尾,起點不成立時不能先掃完整行才發現(二次方:150KB 要 26 秒)。
+func TestRedactAuthHeaderLinear(t *testing.T) {
+	for _, unit := range []string{`xAuthorization:\"a `, `_authorization":1 b:"a `, `_authorization: a="b `, `_authorization: a='b `} {
+		start := time.Now()
+		Redact(strings.Repeat(unit, 150_000/len(unit)))
+		if d := time.Since(start); d > 5*time.Second {
+			t.Errorf("%q 重複 150KB 花了 %v", unit, d)
+		}
+	}
+}
+
 func TestRedactTokenBoundary(t *testing.T) {
 	gh, aws := "ghp_"+strings.Repeat("aB3d", 9), "AKIAABCDEFGH12345678"
 	sk, proj := "sk-"+strings.Repeat("aB3d", 6), "sk-proj-"+strings.Repeat("aB3d", 6)
@@ -123,8 +134,8 @@ func TestRedactTokenBoundary(t *testing.T) {
 		{`{\"authorization\":true,\"n\":1}`, `{\"authorization\":true,\"n\":1}`},
 		// 同一行有第二個標頭:連同它的值一起遮
 		{"HTTP_AUTHORIZATION: foo HTTP_AUTHORIZATION: sensitive-value", "HTTP_AUTHORIZATION: [REDACTED:auth-header]"},
-		{`HTTP_AUTHORIZATION: foo HTTP_AUTHORIZATION: "sensitive-value"`, `HTTP_AUTHORIZATION: [REDACTED:auth-header]"`},
-		{`HTTP_AUTHORIZATION: HTTP_AUTHORIZATION: "sensitive-value"`, `HTTP_AUTHORIZATION: [REDACTED:auth-header]"`},
+		{`HTTP_AUTHORIZATION: foo HTTP_AUTHORIZATION: "sensitive-value"`, `HTTP_AUTHORIZATION: [REDACTED:auth-header]`},
+		{`HTTP_AUTHORIZATION: HTTP_AUTHORIZATION: "sensitive-value"`, `HTTP_AUTHORIZATION: [REDACTED:auth-header]`},
 		{"HTTP_AUTHORIZATION: AWS4-HMAC-SHA256 Credential=a/b, SignedHeaders=host, Signature=abc\nHost: x", "HTTP_AUTHORIZATION: [REDACTED:auth-header]\nHost: x"},
 		// 短值照樣遮,只有 JSON 常值與數字例外
 		{"'http_authorization': t0k3n", "'http_authorization': [REDACTED:auth-header]"},
@@ -138,7 +149,17 @@ func TestRedactTokenBoundary(t *testing.T) {
 		{`{"a":"x\nbob@corp.com_bak"}`, `{"a":"x\n[REDACTED:email]_bak"}`},
 		{`{"a":"\u003cbob@corp.com\u003e"}`, `{"a":"\u003c[REDACTED:email]\u003e"}`},
 		{`{"a":"C:\\nbob@corp.com"}`, `{"a":"C:\\[REDACTED:email]"}`},
-		{`\n@corp.com`, `\[REDACTED:email]`}, // 跳脫後面沒有帳號:當成 n@corp.com,寧可多遮
+		// Python 的 decorator 不是 email
+		{`{"src":"import functools\n@functools.lru_cache\ndef f(): pass"}`, `{"src":"import functools\n@functools.lru_cache\ndef f(): pass"}`},
+		{`{"src":"\n@torch.no_grad()"}`, `{"src":"\n@torch.no_grad()"}`},
+		// 值裡有 JSON 跳脫
+		{`{"a":"HTTP_AUTHORIZATION: Bearer\ts3cr3tvalue"}`, `{"a":"HTTP_AUTHORIZATION: [REDACTED:auth-header]"}`},
+		{`{"a":"HTTP_AUTHORIZATION: Bearer ab\u0026cd\/ef\nHost: x"}`, `{"a":"HTTP_AUTHORIZATION: [REDACTED:auth-header]\nHost: x"}`},
+		// 參數的值有引號
+		{`HTTP_AUTHORIZATION: Token token="abcdef"`, `HTTP_AUTHORIZATION: [REDACTED:auth-header]`},
+		{`HTTP_AUTHORIZATION: Digest username="bob", uri="/a b",response="deadbeef"`, `HTTP_AUTHORIZATION: [REDACTED:auth-header]`},
+		{`{"a":"HTTP_AUTHORIZATION: Digest username=\"bob\", response=\"deadbeef\"","z":1}`, `{"a":"HTTP_AUTHORIZATION: [REDACTED:auth-header]","z":1}`},
+		{`{"a":"HTTP_AUTHORIZATION: Token token='abc' x=","z":"y"}`, `{"a":"HTTP_AUTHORIZATION: [REDACTED:auth-header]","z":"y"}`},
 		{`{"x_authorization": null }`, `{"x_authorization": null }`},
 		{`{"x_authorization":false}`, `{"x_authorization":false}`},
 		{`{"m":"\"http_authorization\":","ok":true}`, `{"m":"\"http_authorization\":","ok":true}`},
