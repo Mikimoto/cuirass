@@ -1,6 +1,7 @@
 package entity
 
 import (
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -58,6 +59,22 @@ func connBefore(s string, i int) bool {
 	return !ok || !isSchemeChar(r)
 }
 
+func isWord(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || isDigit(r) || r == '_'
+}
+
+// emailBefore 取代開頭的 \b,另外收底線:前一個 email 停在底線前時,下一個從底線開始。
+// 不成立只有一種情形:起點是標點、前一字元也不是 \w;同一段標點裡的位置都不成立,由 skipEmailPunct 整段跳過。
+func emailBefore(s string, i int) bool {
+	r, _, ok := prevRune(s, i)
+	return s[i] == '_' || (ok && isWord(r)) != isWord(rune(s[i]))
+}
+
+// skipEmailPunct 回傳 i 之後第一個不是標點的位置。不用 skipRun:它會多跳一個字元,那個字元正好是下一個起點。
+func skipEmailPunct(s string, i int) int {
+	return i + len(s[i:]) - len(strings.TrimLeft(s[i:], ".%+-"))
+}
+
 // DefaultRedactPatterns 回預設規則的複本。
 func DefaultRedactPatterns() []RedactPattern { return slices.Clone(defaultRedactPatterns) }
 
@@ -112,17 +129,24 @@ var defaultRedactPatterns = []RedactPattern{
 	{
 		Name:    "email",
 		Replace: "[REDACTED:email]",
-		rule:    newLookRule(`\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?P<la>\b|_)`, nil, nil),
+		rule: lookRule{
+			re:     regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?P<la>\b|_)`),
+			before: emailBefore, skipAt: skipEmailPunct, la: 1,
+		},
 	},
 
 	// 以下補上面漏掉的:\b 把底線當成字的一部分,x_ghp_…、AKIA…_old、HTTP_AUTHORIZATION: … 對不到。
 	// 一定要放在最後,不能直接放寬上面的規則:放寬的規則先跑,會把別條要整段遮的內容切半
-	// (Gemini 金鑰含 _sk-、email 帳號含 ghp_…),露出剩下的部分。放最後就只會遮得更多。
+	// (Gemini 金鑰含 _sk-、email 帳號含 ghp_…),露出剩下的部分。
+	// _Proxy-Authorization 不用列:連字號後面有 \b,上面的規則遮得到。
+	// 鍵有引號(JSON)時值也要有引號:"requires_authorization":true 換掉 true 就不是合法 JSON。
+	// 鍵沒引號、值有引號時,引號後面不能是 , } ] ::那是 JSON 字串的收尾引號(字串剛好以 X_AUTHORIZATION: 結尾)。
 	NewRedactPattern("auth-header",
-		`(?i)(_(?:Proxy-)?Authorization["']?[`+jsWS+`]*:[`+jsWS+`]*["']?)[^`+jsWS+`"'\\]+(?:[ \t]+[^`+jsWS+`"'\\]+)?`,
-		"$1[REDACTED:auth-header]"),
-	// 只多認底線;完全不設邊界的話,task-…、disk-… 會誤遮
-	NewRedactPattern("openai-key", `_sk-(?:proj-)?[A-Za-z0-9_-]{16,}\b`, "_[REDACTED:api-key]"),
+		`(?i)(?:(_Authorization(?:\\?["'][`+jsWS+`]*:[`+jsWS+`]*\\?["']|[`+jsWS+`]*:[`+jsWS+`]*))[^`+jsWS+`"'\\]+`+
+			`|(_Authorization[`+jsWS+`]*:[`+jsWS+`]*["'])[^`+jsWS+`"'\\,}\]:][^`+jsWS+`"'\\]*)(?:[ \t]+[^`+jsWS+`"'\\]+)?`,
+		"$1$2[REDACTED:auth-header]"),
+	// 只多認底線;完全不設邊界的話,task-…、disk-… 會誤遮。底線用 $1 寫回,才認得出它是不是設定金鑰的一部分
+	NewRedactPattern("openai-key", `(_)sk-(?:proj-)?[A-Za-z0-9_-]{16,}\b`, "$1[REDACTED:api-key]"),
 	// 前綴夠特別,前後都不設邊界
 	NewRedactPattern("github-token", `gh[pousr]_[A-Za-z0-9]{36,}`, "[REDACTED:api-key]"),
 	NewRedactPattern("aws-access-key-id", `AKIA[0-9A-Z]{16}`, "[REDACTED:api-key]"),

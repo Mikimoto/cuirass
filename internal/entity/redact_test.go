@@ -94,6 +94,15 @@ func TestRedactTokenBoundary(t *testing.T) {
 		{"AIza" + strings.Repeat("x", 10) + "_sk-" + strings.Repeat("a", 21), "[REDACTED:gemini-key]"},
 		// 標頭值裡的 token 先被別條遮掉,標頭照樣整段遮
 		{"HTTP_AUTHORIZATION: Bearer " + gh, "HTTP_AUTHORIZATION: [REDACTED:auth-header]"},
+		// 第二個 email 的帳號只有標點
+		{"alice@example.com-@internal.corp.com", "[REDACTED:email][REDACTED:email]"},
+		{"--@example.com", "--@example.com"},
+		{" --a@example.com", " --[REDACTED:email]"},
+		// JSON:鍵有引號時只遮字串值,true 照留(換掉就不是合法 JSON)
+		{`{"http_authorization":"Bearer abcdefgh"}`, `{"http_authorization":"[REDACTED:auth-header]"}`},
+		{`{"a":"HTTP_AUTHORIZATION: ","z":true}`, `{"a":"HTTP_AUTHORIZATION: ","z":true}`}, // 值是空的:收尾引號不是值的開頭
+		{`HTTP_AUTHORIZATION: "Bearer abcdefgh"`, `HTTP_AUTHORIZATION: "[REDACTED:auth-header]"`},
+		{`{"requires_authorization":true,"z":"x"}`, `{"requires_authorization":true,"z":"x"}`},
 	} {
 		if out := Redact(c.in); out != c.want {
 			t.Errorf("Redact(%q) = %q,要 %q", c.in, out, c.want)
@@ -111,6 +120,14 @@ func TestRedactTokenBoundary(t *testing.T) {
 	// 設定的金鑰前面接底線:整把換掉,不留尾巴
 	if out, _ := RedactWith("x_"+sk+" z", SecretReplacer([]string{sk})); out != "x_[REDACTED:api-key] z" {
 		t.Errorf("金鑰外洩或留尾巴:%q", out)
+	}
+	// 設定的金鑰以底線結尾:底線是金鑰的一部分,不能被替代文字寫回來
+	if out, _ := RedactWith("hunter2_"+sk, SecretReplacer([]string{"hunter2_"})); strings.Contains(out, "_") {
+		t.Errorf("金鑰的底線外洩:%q", out)
+	}
+	// 原本的標頭規則已經遮過的,不再遮一次
+	if out, n := RedactCount("x_Proxy-Authorization: Basic abcdefgh then more", nil); out != "x_Proxy-Authorization: [REDACTED:auth-header] then more" || n != 1 {
+		t.Errorf("重複遮蔽:%q,%d 筆", out, n)
 	}
 }
 
