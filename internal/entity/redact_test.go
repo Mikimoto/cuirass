@@ -82,6 +82,8 @@ func TestRedactTokenBoundary(t *testing.T) {
 		// AWS 規則沒有邊界,不能先跑而把別家的金鑰切半
 		{"AIza" + strings.Repeat("x", 10) + aws + "zzzzz", "[REDACTED:gemini-key]"},
 		{"alice@example.com_bak", "[REDACTED:email]_bak"},
+		// 兩個 email 只隔一個底線:底線不能被前一個吃掉,否則後一個沒有起點
+		{"alice@example.com_bob@corp.com", "[REDACTED:email][REDACTED:email]"},
 		{"_alice@example.com", "[REDACTED:email]"},
 		{"HTTP_AUTHORIZATION: Bearer abcdefgh", "HTTP_AUTHORIZATION: [REDACTED:auth-header]"},
 		{"x_Proxy-Authorization: Basic abcdefgh", "x_Proxy-Authorization: [REDACTED:auth-header]"},

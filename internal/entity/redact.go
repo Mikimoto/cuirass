@@ -109,7 +109,12 @@ var defaultRedactPatterns = []RedactPattern{
 	NewRedactPattern("gemini-key", `AIza[0-9A-Za-z_-]{35}`, "[REDACTED:gemini-key]"),
 	NewRedactPattern("aws-access-key-id", `AKIA[0-9A-Z]{16}`, "[REDACTED:api-key]"),
 	// email:需有 @ 與帶 TLD 的 domain,故 email_verified 這種欄名不會命中;後面緊接底線(a@b.com_bak)也算結尾
-	NewRedactPattern("email", `\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(\b|_)`, "[REDACTED:email]$1"),
+	// 底線放在 la 組,不吃掉:緊接著的下一個 email(a@b.com_c@d.com)要從底線開始找
+	{
+		Name:    "email",
+		Replace: "[REDACTED:email]",
+		rule:    newLookRule(`\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?P<la>\b|_)`, nil, nil),
+	},
 }
 
 // RedactCount 是純函式:依序套用 patterns(nil = 預設)後回傳新字串與命中筆數。
