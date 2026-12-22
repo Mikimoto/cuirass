@@ -101,11 +101,11 @@ func TestRedactTokenBoundary(t *testing.T) {
 		// JSON:鍵有引號時只遮字串值,true 照留(換掉就不是合法 JSON)
 		{`{"http_authorization":"Bearer abcdefgh"}`, `{"http_authorization":"[REDACTED:auth-header]"}`},
 		{`{"a":"HTTP_AUTHORIZATION: ","z":true}`, `{"a":"HTTP_AUTHORIZATION: ","z":true}`}, // 值是空的:收尾引號不是值的開頭
-		{`HTTP_AUTHORIZATION: "Bearer abcdefgh"`, `HTTP_AUTHORIZATION: "[REDACTED:auth-header]"`},
+		{`HTTP_AUTHORIZATION: "Bearer abcdefgh"`, `HTTP_AUTHORIZATION: "[REDACTED:auth-header]`},
 		// 工具輸出裡包著 JSON 或設定檔:序列化後引號變成 \"
-		{`HTTP_AUTHORIZATION: \"Bearer abcdefgh\"`, `HTTP_AUTHORIZATION: \"[REDACTED:auth-header]\"`},
-		{`{\"Authorization\": \"Bearer abcdefgh\"}`, `{\"Authorization\": \"[REDACTED:auth-header]\"}`},
-		{`Proxy-Authorization: \"Basic abcdefgh\"`, `Proxy-Authorization: \"[REDACTED:auth-header]\"`},
+		{`HTTP_AUTHORIZATION: \"Bearer abcdefgh\"`, `HTTP_AUTHORIZATION: \"[REDACTED:auth-header]`},
+		{`{\"Authorization\": \"Bearer abcdefgh\"}`, `{\"Authorization\": \"[REDACTED:auth-header]`},
+		{`Proxy-Authorization: \"Basic abcdefgh\"`, `Proxy-Authorization: \"[REDACTED:auth-header]`},
 		// YAML:鍵有引號、值沒有
 		{`'http_authorization': Bearer abcdefgh`, `'http_authorization': [REDACTED:auth-header]`},
 		{`"HTTP_AUTHORIZATION": s3cr3tvalue`, `"HTTP_AUTHORIZATION": [REDACTED:auth-header]`},
@@ -119,18 +119,18 @@ func TestRedactTokenBoundary(t *testing.T) {
 		{`"x_authorization": 0a1b2c3d4e5f`, `"x_authorization": [REDACTED:auth-header]`},
 		{`\"Authorization\": Bearer abcdefgh`, `\"Authorization\": [REDACTED:auth-header]`},
 		{`\"Proxy-Authorization\": Basic abcdefgh`, `\"Proxy-Authorization\": [REDACTED:auth-header]`},
-		{`\"Authorization\": 'Bearer abcdefgh'`, `\"Authorization\": '[REDACTED:auth-header]'`},
-		{`{\"authorization\":true,\"n\":1}`, `{\"authorization\":true,\"n\":1}`},
+		{`\"Authorization\": 'Bearer abcdefgh'`, `\"Authorization\": '[REDACTED:auth-header]`},
+		{`{\"authorization\":true,\"n\":1}`, `{\"authorization\":[REDACTED:auth-header]`},
 		// 同一行有第二個標頭:連同它的值一起遮
 		{"HTTP_AUTHORIZATION: foo HTTP_AUTHORIZATION: sensitive-value", "HTTP_AUTHORIZATION: [REDACTED:auth-header]"},
 		{`HTTP_AUTHORIZATION: foo HTTP_AUTHORIZATION: "sensitive-value"`, `HTTP_AUTHORIZATION: [REDACTED:auth-header]`},
 		{`HTTP_AUTHORIZATION: HTTP_AUTHORIZATION: "sensitive-value"`, `HTTP_AUTHORIZATION: [REDACTED:auth-header]`},
 		{"HTTP_AUTHORIZATION: AWS4-HMAC-SHA256 Credential=a/b, SignedHeaders=host, Signature=abc\nHost: x", "HTTP_AUTHORIZATION: [REDACTED:auth-header]\nHost: x"},
-		// 短值照樣遮,只有 JSON 常值與數字例外
+		// 短值照樣遮,只有合法 JSON 裡的常值與數字例外
 		{"'http_authorization': t0k3n", "'http_authorization': [REDACTED:auth-header]"},
 		{`\"Authorization\": t0k3n`, `\"Authorization\": [REDACTED:auth-header]`},
 		{"'http_authorization': truex", "'http_authorization': [REDACTED:auth-header]"},
-		{"'http_authorization': true\nx: 1", "'http_authorization': true\nx: 1"},
+		{"'http_authorization': true\nx: 1", "'http_authorization': [REDACTED:auth-header]\nx: 1"},
 		// 以連字號結尾
 		// JSON 裡換行後面的機密(\n 的 n 不是前一個字)
 		{`{"a":"x\n` + sk + `"}`, `{"a":"x\n[REDACTED:api-key]"}`},
@@ -159,8 +159,8 @@ func TestRedactTokenBoundary(t *testing.T) {
 		{`{"a":"HTTP_AUTHORIZATION: Digest username=\"CORP\\bob\", response=\"s3cr3t\"","z":1}`, `{"a":"HTTP_AUTHORIZATION: [REDACTED:auth-header]","z":1}`},
 		{`{"a":"HTTP_AUTHORIZATION: ab\\","z":1}`, `{"a":"HTTP_AUTHORIZATION: [REDACTED:auth-header]","z":1}`},
 		{`{"a":"HTTP_AUTHORIZATION:\tBearer s3cr3t"}`, `{"a":"HTTP_AUTHORIZATION:\t[REDACTED:auth-header]"}`},
-		{`"{\n\t\"Authorization\":\t\"Bearer s3cr3t\"\n}"`, `"{\n\t\"Authorization\":\t\"[REDACTED:auth-header]\"\n}"`},
-		{`"{\n\t\"x_authorization\":\ttrue\n}"`, `"{\n\t\"x_authorization\":\ttrue\n}"`},
+		{`"{\n\t\"Authorization\":\t\"Bearer s3cr3t\"\n}"`, `"{\n\t\"Authorization\":\t\"[REDACTED:auth-header]\n}"`},
+		{`"{\n\t\"x_authorization\":\ttrue\n}"`, `"{\n\t\"x_authorization\":\t[REDACTED:auth-header]\n}"`},
 		{`{"a":"HTTP_AUTHORIZATION: Token token='abc' x=","z":"y"}`, `{"a":"HTTP_AUTHORIZATION: [REDACTED:auth-header]","z":"y"}`},
 		{`{"x_authorization": null }`, `{"x_authorization": null }`},
 		{`{"x_authorization":false}`, `{"x_authorization":false}`},

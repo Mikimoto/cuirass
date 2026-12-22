@@ -134,7 +134,7 @@ var defaultRedactPatterns = []RedactPattern{
 	NewRedactPattern("json-secret",
 		`(?i)(\\?"[A-Za-z0-9_.-]*(?:key|token|secret|password|passwd|pwd)\\?"[ \t]*:[ \t]*\\?")(?:[^"\\]|\\[^"])+`,
 		"$1[REDACTED:json-secret]"),
-	{Name: "auth-header", Replace: "[REDACTED:auth-header]", rule: lookRule{find: findAuth}},
+	{Name: "auth-header", Replace: "$1[REDACTED:auth-header]", rule: lookRule{find: findAuth}},
 	{
 		// scheme://user:pass@host → 保留 scheme 與 host,只遮帳密
 		Name:    "conn-string-credentials",
