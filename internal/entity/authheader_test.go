@@ -76,6 +76,10 @@ func TestRedactAuthHeader(t *testing.T) {
 		{`map["KEY":["Bearer a" "Bearer b"] "z":["c"]]`, `map["KEY":["` + authMark + `" "` + authMark + `"] "z":["c"]]`},
 		{`{"a":"map[\"KEY\":[\"Bearer a\" \"Bearer b\"]]"}`, `{"a":"map[\"KEY\":[\"` + authMark + `\" \"` + authMark + `\"]]"}`},
 		{`"KEY": ["Bearer a", Bearer s3cr3t]`, `"KEY": ["` + authMark + `", ` + authMark},
+		// base64 結尾的 = 不是參數,不能吃掉同一行的下一個鍵
+		{`curl -H "KEY: Basic dXNlcg==" u -d '{"KEY": "Bearer s3cr3t"}'`, `curl -H "KEY: ` + authMark + `" u -d '{"KEY": "` + authMark + `"}'`},
+		{`x {"raw":"KEY: Basic dXNlcg==","KEY":"Bearer s3cr3t"}`, `x {"raw":"KEY: ` + authMark + `","KEY":"` + authMark + `"}`},
+		{`{"a":"x {\"raw\":\"KEY: Basic dXNlcg==\",\"KEY\":\"Bearer s3cr3t\"}"}`, `{"a":"x {\"raw\":\"KEY: ` + authMark + `\",\"KEY\":\"` + authMark + `\"}"}`},
 		// 單引號裡跳脫的單引號
 		{`{'KEY': 'Digest realm="Bob\'s", response="s3cr3t"', 'z': 1}`, `{'KEY': '` + authMark + `', 'z': 1}`},
 		{`{"a":"{'KEY': 'Digest realm=\"Bob\\'s\", response=\"s3cr3t\"', 'z': 1}"}`, `{"a":"{'KEY': '` + authMark + `', 'z': 1}"}`},
@@ -143,19 +147,37 @@ func TestRedactAuthHeader(t *testing.T) {
 }
 
 // 特製的文字不能讓掃描變成二次方。
+// 只有一個 = 時分不出是 base64 結尾還是參數(token="…"),會多遮,但不能吃掉同一行的下一個鍵。
+func TestRedactAuthHeaderSinglePadding(t *testing.T) {
+	for _, s := range []string{
+		`curl -H "Authorization: Basic dXNlcjE=" u -d '{"authorization": "Bearer s3cr3t"}'`,
+		`curl -H "Authorization: Basic dXNlcjE=" -H "Proxy-Authorization: Basic s3cr3t"`,
+		`x {"raw":"Authorization: Basic dXNlcjE=","Proxy-Authorization":"Bearer s3cr3t"}`,
+		`{"a":"x {\"raw\":\"Authorization: Basic dXNlcjE=\",\"authorization\":\"Bearer s3cr3t\"}"}`,
+	} {
+		got := Redact(s)
+		if strings.Contains(got, "s3cr3t") || strings.Contains(got, "dXNl") {
+			t.Errorf("Redact(%s)\n  = %s", s, got)
+		}
+		if json.Valid([]byte(s)) && !json.Valid([]byte(got)) {
+			t.Errorf("Redact(%s) 不是合法 JSON:%s", s, got)
+		}
+	}
+}
+
 func TestRedactAuthHeaderLinear(t *testing.T) {
 	check := func(name, s string) {
 		start := time.Now()
-		Redact(s)
+		findAuthValues(s, func(int, int) {})
 		if d := time.Since(start); d > 5*time.Second {
-			t.Errorf("%q 150KB 花了 %v", name, d)
+			t.Errorf("%q %dKB 花了 %v", name, len(s)/1000, d)
 		}
 	}
-	for _, unit := range []string{`xAuthorization:\"a `, `_authorization":1 b:"a `, `_authorization: a="b `, `_authorization: a='b `, `"authorization":`, `authorization `, `authorization:" `, `"authorization":[" `, `"authorization":["a",`, `\`, `authorization:\`, "authorization:\n", "{\"authorization\":1}\n"} {
-		check(unit+" 重複", strings.Repeat(unit, 150_000/len(unit)))
+	for _, unit := range []string{`xAuthorization:\"a `, `_authorization":1 b:"a `, `_authorization: a="b `, `_authorization: a='b `, `"authorization":`, `authorization `, `authorization:" `, `"authorization":[" `, `"authorization":["a",`, `\`, `authorization:\`, "authorization:\n", "{\"authorization\":1}\n", `authorization: a="authorization": a='`, `authorization: b=`, "authorization: x\n", `authorization: a=" "authorization" `, `authorization: [x "authorization": `} {
+		check(unit+" 重複", strings.Repeat(unit, 600_000/len(unit)))
 	}
 	// 值的開頭很長、後面有很多引號:每個引號都不能從值的開頭重讀
-	for _, head := range []string{`authorization: b`, `"authorization": b`, `authorization: [b`, `authorization: `} {
+	for _, head := range []string{`authorization: b`, `"authorization": b`, `authorization: [b`, `authorization: `, `authorization: a=`} {
 		for _, fill := range []string{`\`, " ", "a"} {
 			check(head+fill+"…", head+strings.Repeat(fill, 75_000)+"x"+strings.Repeat(` "y"`, 75_000/4))
 		}

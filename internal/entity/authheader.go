@@ -28,6 +28,7 @@ var jsonEscapeTail = regexp.MustCompile(`\\(?:[bfnrt]|u[0-9a-fA-F]{4})$`)
 func findAuthValues(s string, emit func(a, b int)) {
 	whole, checked := false, false // 整段是合法 JSON
 	line, lineEnd := false, 0      // 目前這行是合法 JSON(JSONL),查過的行不重查
+	next := -1
 	for i := 0; i+len(authKey) < len(s); {
 		if s[i]|0x20 != 'a' || !strings.EqualFold(s[i:i+len(authKey)], authKey) {
 			i++
@@ -49,13 +50,14 @@ func findAuthValues(s string, emit func(a, b int)) {
 			}
 			line = json.Valid([]byte(s[strings.LastIndexByte(s[:start], '\n')+1 : lineEnd]))
 		}
-		i = authScan{s, whole || line}.value(i, emit)
+		i = authScan{s, whole || line, &next}.value(i, emit)
 	}
 }
 
 type authScan struct {
 	s      string
 	inJSON bool
+	next   *int // nextKey 上次找到的位置
 }
 
 // quote 是一個引號:pos 是反斜線的開頭,k 是反斜線數,c 是 " 或 '。
@@ -130,8 +132,10 @@ func (z authScan) value(i int, emit func(a, b int)) int {
 	return z.unquoted(i, emit)
 }
 
-// unquoted 遮 i 開始的沒引號的值,回傳值的結尾。
+// unquoted 遮 i 開始的沒引號的值,回傳值的結尾。值不會跨過下一個有引號的鍵("Authorization": …),
+// 引號配錯時(Basic dXNlcjE=" 的 = 像參數)那個鍵的值才不會漏。
 func (z authScan) unquoted(i int, emit func(a, b int)) int {
+	z.s = z.s[:z.nextKey(i)]
 	end := z.bare(i)
 	if v := strings.TrimRight(z.s[i:end], " \t"); v != "" {
 		emit(i, i+len(v))
@@ -192,6 +196,27 @@ func (z authScan) object(i int) bool {
 	i = z.skip(i+1, "tnr")
 	_, ok := z.quoteAt(i)
 	return ok || i == len(z.s) || z.s[i] == '}'
+}
+
+// nextKey 回傳 i 之後第一個後面接引號與冒號的鍵,沒有就回傳文字結尾。掃描只往後走,
+// 所以上次找到的位置還在 i 之後時直接用,整段文字只找一次。
+func (z authScan) nextKey(i int) int {
+	if *z.next >= i {
+		return *z.next
+	}
+	for ; i+len(authKey) < len(z.s); i++ {
+		if z.s[i]|0x20 != 'a' || !strings.EqualFold(z.s[i:i+len(authKey)], authKey) {
+			continue
+		}
+		if q, ok := z.quoteAt(i + len(authKey)); ok {
+			if j := z.space(q.end()); j < len(z.s) && z.s[j] == ':' {
+				*z.next = i
+				return i
+			}
+		}
+	}
+	*z.next = len(z.s)
+	return len(z.s)
 }
 
 // prefix 跳過字串前綴。後面的引號是鍵所在字串的結尾時("KEY": b"),b 是值,不跳。
@@ -316,10 +341,10 @@ func (z authScan) bare(i int) int {
 	return i
 }
 
-// opens:沒引號的值裡,q 是不是參數的開頭。前面是 = 或 :(token="…"),或前面是空白或字串前綴、後面緊接內容(Bearer "…"、b"…")。
+// opens:沒引號的值裡,q 是不是參數的開頭。前面是 = 或 :(token="…";== 是 base64 的結尾,不算),或前面是空白或字串前綴、後面緊接內容(Bearer "…"、b"…")。
 func (z authScan) opens(start int, q quote) bool {
 	before := strings.TrimRight(z.s[start:q.pos], " \t")
-	if strings.HasSuffix(before, "=") || strings.HasSuffix(before, ":") {
+	if strings.HasSuffix(before, "=") && !strings.HasSuffix(before, "==") || strings.HasSuffix(before, ":") {
 		return true
 	}
 	// b"…":整個值是字串前綴加引號。先看長度,否則每個引號都從值的開頭重讀
