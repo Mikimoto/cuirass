@@ -80,9 +80,9 @@ func findAuth(s string, emit func(a, b int)) {
 			add(a, m[1])
 		})
 	}
-	spans = clipJSON(s, spans) // 掃描器自己會停在字串邊界,固定規則不會
 	findAuthValues(s, add)
 	slices.SortFunc(spans, func(x, y [2]int) int { return x[0] - y[0] })
+	spans = clipJSON(s, spans)
 	for i := 0; i < len(spans); {
 		a, b := spans[i][0], spans[i][1]
 		for i++; i < len(spans) && spans[i][0] <= b; i++ {
@@ -93,12 +93,11 @@ func findAuth(s string, emit func(a, b int)) {
 }
 
 // clipJSON 把合法 JSON(整段,或 JSONL 的一行)裡的範圍限制在一個字串之內:字串外的丟掉,
-// 跨過字串結尾的切到結尾,遮完才會仍是合法 JSON。
+// 跨過字串結尾的切到結尾,遮完才會仍是合法 JSON。spans 依起點排序。
 func clipJSON(s string, spans [][2]int) [][2]int {
 	if len(spans) == 0 {
 		return nil
 	}
-	slices.SortFunc(spans, func(x, y [2]int) int { return x[0] - y[0] })
 	var out [][2]int
 	whole := json.Valid([]byte(s))
 	for start, n := 0, 0; n < len(spans); {
@@ -110,8 +109,8 @@ func clipJSON(s string, spans [][2]int) [][2]int {
 		for n < len(spans) && spans[n][0] < end {
 			n++
 		}
-		if in := spans[first:n]; len(in) > 0 && (whole || json.Valid([]byte(s[start:end]))) {
-			out = append(out, clipStrings(s, start, in)...)
+		if in := spans[first:n]; len(in) > 0 && (whole || jsonLine(s[start:end])) {
+			out = append(out, clipStrings(s[:end], start, in)...)
 		} else {
 			out = append(out, in...)
 		}
@@ -120,7 +119,13 @@ func clipJSON(s string, spans [][2]int) [][2]int {
 	return out
 }
 
-// clipStrings:s[i:] 以合法 JSON 開頭,spans 依起點排序。
+// jsonLine:單獨一行的數字或 true 不算 JSONL,它可能是上一行標頭的值。
+func jsonLine(line string) bool {
+	line = strings.TrimSpace(line)
+	return line != "" && strings.IndexByte(`{["`, line[0]) >= 0 && json.Valid([]byte(line))
+}
+
+// clipStrings:s[i:] 是合法 JSON,spans 依起點排序。
 func clipStrings(s string, i int, spans [][2]int) (out [][2]int) {
 	a, b := 0, 0 // 目前的字串內容 s[a:b]
 	for _, sp := range spans {

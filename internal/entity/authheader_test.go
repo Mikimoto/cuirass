@@ -207,6 +207,34 @@ func TestRedactAuthHeaderFloor(t *testing.T) {
 	}
 }
 
+// JSONL 夾著不是 JSON 的行:不能當掉,合法的那幾行遮完仍合法。
+func TestRedactAuthHeaderJSONL(t *testing.T) {
+	r := rand.New(rand.NewPCG(3, 4))
+	parts := []string{`{"Authorization":1}`, `{"a":"Authorization: Bearer x"}`, `{"authorization":"x"}`, `"_authorization":true`, `Authorization: `, `{}`, `[1]`, `"`, `\`, `,`, ` `, `x`, "\n", "\n", "\n"}
+	texts := []string{"{\"Authorization\":1}\n\"", "{\"Authorization\":1}\nx \"abc\\", "Authorization: \n{}"}
+	for range 50_000 {
+		var b strings.Builder
+		for range 1 + r.IntN(9) {
+			b.WriteString(parts[r.IntN(len(parts))])
+		}
+		texts = append(texts, b.String())
+	}
+	for _, s := range texts {
+		in, out := strings.Split(s, "\n"), strings.Split(Redact(s), "\n")
+		if len(in) != len(out) {
+			continue // 值跨行時一起遮掉
+		}
+		for i := range in {
+			if json.Valid([]byte(in[i])) && !json.Valid([]byte(out[i])) {
+				t.Fatalf("第 %d 行壞掉:%q → %q", i+1, in[i], out[i])
+			}
+		}
+	}
+	if got := Redact("Authorization:\n9876543210"); strings.Contains(got, "9876543210") {
+		t.Errorf("下一行的數字也是值:%q", got)
+	}
+}
+
 // 特製的文字不能讓掃描變成二次方。
 func TestRedactAuthHeaderLinear(t *testing.T) {
 	check := func(name, s string) {
