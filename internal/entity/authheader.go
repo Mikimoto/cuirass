@@ -93,7 +93,7 @@ func (z authScan) value(i int, emit func(a, b int)) int {
 	}
 	i = z.space(i + 1)
 	if quoted {
-		i = z.prefix(i, key)
+		i = z.prefix(i, key, quoted)
 	}
 	if q, ok := z.quoteAt(i); ok {
 		if z.ends(q, key, quoted) {
@@ -127,6 +127,11 @@ func (z authScan) value(i int, emit func(a, b int)) int {
 			return i
 		}
 	}
+	return z.unquoted(i, emit)
+}
+
+// unquoted 遮 i 開始的沒引號的值,回傳值的結尾。
+func (z authScan) unquoted(i int, emit func(a, b int)) int {
 	end := z.bare(i)
 	if v := strings.TrimRight(z.s[i:end], " \t"); v != "" {
 		emit(i, i+len(v))
@@ -148,23 +153,32 @@ func (z authScan) array(i int, key quote, quoted bool, emit func(a, b int)) (nex
 	if g := "[]string{"; strings.HasPrefix(z.s[i:], g) {
 		i += len(g) - 1
 	}
+	i = z.skip(i+1, "tnr")
 	for first := true; ; first = false {
-		i = z.skip(i+1, "tnr")
-		if quoted {
-			i = z.prefix(i, key)
+		i = z.prefix(i, key, quoted)
+		if i == len(z.s) {
+			return i, true
 		}
-		if q, ok := z.quoteAt(i); ok {
-			if z.ends(q, key, quoted) {
-				return i, true
-			}
+		q, isQuote := z.quoteAt(i)
+		m := authLiteral.FindStringSubmatchIndex(z.s[i:])
+		switch {
+		case isQuote && z.ends(q, key, quoted):
+			return i, true
+		case isQuote:
 			i = z.quoted(q, emit)
-		} else if m := authLiteral.FindStringSubmatchIndex(z.s[i:]); m != nil {
+		case quoted && m != nil: // 鍵沒引號就不是 JSON,數字也可能是機密(%v 印出的 [123456])
 			i += m[3]
-		} else {
-			return i, !first || i == len(z.s) || z.s[i] == ']' || z.s[i] == '[' || z.object(i)
+		case z.s[i] == ']' && (quoted || !first), quoted && (z.s[i] == '[' || z.object(i)):
+			return i, true
+		case first:
+			return i, false
+		default: // 後面的元素不是字串也不是 JSON 值
+			return z.unquoted(i, emit), true
 		}
 		i = z.skip(i, "tnr")
-		if i == len(z.s) || z.s[i] != ',' {
+		if i < len(z.s) && z.s[i] == ',' {
+			i = z.skip(i+1, "tnr")
+		} else if _, ok := z.quoteAt(i); !ok { // %q 用空白隔開元素
 			return i, true
 		}
 	}
@@ -181,12 +195,12 @@ func (z authScan) object(i int) bool {
 }
 
 // prefix 跳過字串前綴。後面的引號是鍵所在字串的結尾時("KEY": b"),b 是值,不跳。
-func (z authScan) prefix(i int, key quote) int {
+func (z authScan) prefix(i int, key quote, quoted bool) int {
 	m := strPrefix.FindStringSubmatchIndex(z.s[i:])
 	if m == nil {
 		return i
 	}
-	if q, _ := z.quoteAt(i + m[2]); z.ends(q, key, true) {
+	if q, _ := z.quoteAt(i + m[2]); z.ends(q, key, quoted) {
 		return i
 	}
 	return i + m[2]
@@ -302,11 +316,13 @@ func (z authScan) bare(i int) int {
 	return i
 }
 
-// opens:沒引號的值裡,q 是不是參數的開頭。前面是 = 或 :(token="…"),或前面是空白、後面緊接內容(Bearer "…")。
+// opens:沒引號的值裡,q 是不是參數的開頭。前面是 = 或 :(token="…"),或前面是空白或字串前綴、後面緊接內容(Bearer "…"、b"…")。
 func (z authScan) opens(start int, q quote) bool {
 	before := strings.TrimRight(z.s[start:q.pos], " \t")
 	if strings.HasSuffix(before, "=") || strings.HasSuffix(before, ":") {
 		return true
 	}
-	return len(before) < q.pos-start && q.end() < len(z.s) && !strings.ContainsRune(" \t\r\n,}]:", rune(z.s[q.end()]))
+	// b"…":整個值是字串前綴加引號
+	prefixed := strPrefix.MatchString(z.s[start:q.end()]) && len(before) <= 2
+	return (prefixed || len(before) < q.pos-start) && q.end() < len(z.s) && !strings.ContainsRune(" \t\r\n,}]:", rune(z.s[q.end()]))
 }

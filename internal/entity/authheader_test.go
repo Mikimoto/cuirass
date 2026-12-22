@@ -67,6 +67,15 @@ func TestRedactAuthHeader(t *testing.T) {
 		{`{"a":"{\"KEY\": {\n \"type\":\"x\"}}"}`, `{"a":"{\"KEY\": {\n \"type\":\"x\"}}"}`},
 		// 鍵沒引號的陣列(YAML)
 		{`KEY: ["Bearer a", 'Bearer b']`, `KEY: ["` + authMark + `", '` + authMark + `']`},
+		{`KEY: [b'Bearer a']`, `KEY: [b'` + authMark + `']`},
+		{`KEY: b'Bearer s3cr3t'`, `KEY: ` + authMark},
+		{`curl -H "KEY: b" x`, `curl -H "KEY: ` + authMark + `" x`}, // b 是值
+		// Go 的 %v、%q 印出的 http.Header:元素用空白隔開,數字也可能是機密
+		{`map[KEY:[123456789012]]`, `map[KEY:` + authMark},
+		{`KEY: [true, s3cr3t]`, `KEY: ` + authMark},
+		{`map["KEY":["Bearer a" "Bearer b"] "z":["c"]]`, `map["KEY":["` + authMark + `" "` + authMark + `"] "z":["c"]]`},
+		{`{"a":"map[\"KEY\":[\"Bearer a\" \"Bearer b\"]]"}`, `{"a":"map[\"KEY\":[\"` + authMark + `\" \"` + authMark + `\"]]"}`},
+		{`"KEY": ["Bearer a", Bearer s3cr3t]`, `"KEY": ["` + authMark + `", ` + authMark},
 		// 單引號裡跳脫的單引號
 		{`{'KEY': 'Digest realm="Bob\'s", response="s3cr3t"', 'z': 1}`, `{'KEY': '` + authMark + `', 'z': 1}`},
 		{`{"a":"{'KEY': 'Digest realm=\"Bob\\'s\", response=\"s3cr3t\"', 'z': 1}"}`, `{"a":"{'KEY': '` + authMark + `', 'z': 1}"}`},
