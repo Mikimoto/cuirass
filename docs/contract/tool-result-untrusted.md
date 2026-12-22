@@ -17,8 +17,9 @@ behaviors: [tool-result-redact, tool-result-untrusted, tool-result-size-limit]
   - 鍵名以 `authorization` 結尾、前面是底線、連字號或非英數字的都算 `Authorization` 類標頭（`Authorization`、`Proxy-Authorization`、`HTTP_AUTHORIZATION`、`x_authorization`），規則相同：
     - 值有引號時，遮引號裡的全部內容。引號可以是工具輸出序列化後的 `\"`，也可以是 JSON 裡再包 JSON 的 `\\\"`。
     - 值沒引號時遮到行尾、`\n` 這類 JSON 換行跳脫，或包住整個標頭的引號（`curl -H "Authorization: …"`）為止。AWS 簽章、Digest 這類多段的值整段遮，`token="…"` 的參數連引號裡的值一起遮。
-    - 值是字串陣列（序列化後的 `http.Header`）時，逐一遮每個字串。
-    - 不動的值：空字串，以及鍵有引號時沒引號的 JSON 常值、數字、物件。`1234-5678`、`true\abc` 不是完整的 JSON 值，照樣遮。
+    - 值是字串陣列（序列化後的 `http.Header`，縮排過、或 Go 用 `%#v` 印出的 `[]string{…}` 也算）時，逐一遮每個字串。
+    - 鍵有引號時，值的引號前面可以有字串前綴（Python 的 `b'…'`、`f"…"`），一樣遮引號裡的內容。
+    - 不動的值：空字串，以及鍵有引號時沒引號的 JSON 常值、數字、物件（陣列裡的也一樣）。`1234-5678`、`true\abc`、Go 用 `%v` 印出的 `[Bearer …]` 不是 JSON 值，照樣遮。
     - 整段文字或單獨一行（JSONL）是合法 JSON 時，這條規則不會讓它變成不合法。
   - email 前面緊接 JSON 跳脫（`\n`、`\u003c`）時只遮 email，跳脫保留，JSON 維持合法。跳脫後面直接接 `@`（`\n@functools.lru_cache`）不算 email。
   - 錯誤也走同一條管線：工具回 error、丟例外或 panic，訊息文字照樣遮蔽，格式是 `{"ok":false,"error":<訊息>}`。

@@ -11,8 +11,11 @@ import (
 const authKey = "authorization"
 
 // authLiteral:完整的 JSON 常值或數字,後面就是值的結尾。換掉就不是合法 JSON。
-var authLiteral = regexp.MustCompile(`(?i)^(?:true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?)` +
+var authLiteral = regexp.MustCompile(`(?i)^(true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?)` +
 	`(?:[` + jsWS + `]*(?:[,}\]]|\z)|[ \t]*(?:[\r\n]|\\+[nr]))`)
+
+// strPrefix:程式語言的字串前綴(Python 的 b"…"、f"…")。
+var strPrefix = regexp.MustCompile(`^(?i:[bfru]{1,2})(\\*["'])`)
 
 // jsonEscapeTail:前文以 JSON 跳脫結尾。\nAuthorization 的 n 是換行,不是前一個字。
 var jsonEscapeTail = regexp.MustCompile(`\\(?:[bfnrt]|u[0-9a-fA-F]{4})$`)
@@ -89,6 +92,9 @@ func (z authScan) value(i int, emit func(a, b int)) int {
 		return i
 	}
 	i = z.space(i + 1)
+	if quoted {
+		i = z.prefix(i, key)
+	}
 	if q, ok := z.quoteAt(i); ok {
 		if z.ends(q, key, quoted) {
 			return i
@@ -105,12 +111,17 @@ func (z authScan) value(i int, emit func(a, b int)) int {
 	if i == len(z.s) {
 		return i
 	}
+	if next, ok := z.array(i, key, quoted, emit); ok {
+		return next
+	}
 	if quoted {
 		switch z.s[i] {
-		case ',', '}', ']', '{':
+		case ',', '}', ']':
 			return i
-		case '[': // http.Header 序列化後是字串陣列
-			return z.array(i+1, key, emit)
+		case '{':
+			if z.object(i) {
+				return i
+			}
 		}
 		if z.boundary(key) || authLiteral.MatchString(z.s[i:]) {
 			return i
@@ -128,24 +139,64 @@ func (z authScan) ends(q, key quote, quoted bool) bool {
 	return z.boundary(q) && !(quoted && z.boundary(key)) || quoted && q.c == key.c && q.k < key.k
 }
 
-// array 遮陣列裡連續的字串。
-func (z authScan) array(i int, key quote, emit func(a, b int)) int {
-	for {
-		i = z.space(i)
-		q, ok := z.quoteAt(i)
-		if !ok || z.ends(q, key, true) {
-			return i
+// array 遮陣列裡的字串(http.Header 序列化後是字串陣列,%#v 印出來是 []string{…})。
+// 開頭不像 JSON 陣列時回傳 false,例如 %v 印出的 [Bearer …],整個當成沒引號的值。
+func (z authScan) array(i int, key quote, quoted bool, emit func(a, b int)) (next int, ok bool) {
+	if z.s[i] != '[' {
+		return i, false
+	}
+	if g := "[]string{"; strings.HasPrefix(z.s[i:], g) {
+		i += len(g) - 1
+	}
+	for first := true; ; first = false {
+		i = z.skip(i+1, "tnr")
+		if quoted {
+			i = z.prefix(i, key)
 		}
-		i = z.space(z.quoted(q, emit))
+		if q, ok := z.quoteAt(i); ok {
+			if z.ends(q, key, quoted) {
+				return i, true
+			}
+			i = z.quoted(q, emit)
+		} else if m := authLiteral.FindStringSubmatchIndex(z.s[i:]); m != nil {
+			i += m[3]
+		} else {
+			return i, !first || i == len(z.s) || z.s[i] == ']' || z.s[i] == '[' || z.object(i)
+		}
+		i = z.skip(i, "tnr")
 		if i == len(z.s) || z.s[i] != ',' {
-			return i
+			return i, true
 		}
-		i++
 	}
 }
 
-// space 跳過空白與 JSON 跳脫的 \t。
-func (z authScan) space(i int) int {
+// object:i 處是 JSON 物件的開頭,後面是鍵或 }。
+func (z authScan) object(i int) bool {
+	if z.s[i] != '{' {
+		return false
+	}
+	i = z.skip(i+1, "tnr")
+	_, ok := z.quoteAt(i)
+	return ok || i == len(z.s) || z.s[i] == '}'
+}
+
+// prefix 跳過字串前綴。後面的引號是鍵所在字串的結尾時("KEY": b"),b 是值,不跳。
+func (z authScan) prefix(i int, key quote) int {
+	m := strPrefix.FindStringSubmatchIndex(z.s[i:])
+	if m == nil {
+		return i
+	}
+	if q, _ := z.quoteAt(i + m[2]); z.ends(q, key, true) {
+		return i
+	}
+	return i + m[2]
+}
+
+// space 跳過空白與 JSON 跳脫的 \t。\n 是標頭的結尾,只有陣列裡能跳過。
+func (z authScan) space(i int) int { return z.skip(i, "t") }
+
+// skip 跳過空白與 esc 列出的 JSON 跳脫。
+func (z authScan) skip(i int, esc string) int {
 	for i < len(z.s) {
 		r, w := utf8.DecodeRuneInString(z.s[i:])
 		if IsJSSpace(r) {
@@ -153,7 +204,7 @@ func (z authScan) space(i int) int {
 			continue
 		}
 		j := z.slashes(i)
-		if j == i || j == len(z.s) || z.s[j] != 't' {
+		if j == i || j == len(z.s) || strings.IndexByte(esc, z.s[j]) < 0 {
 			return i
 		}
 		i = j + 1
@@ -203,6 +254,8 @@ func (z authScan) closing(q quote) (b, next int) {
 			switch {
 			case z.boundary(e) && !(q.k == 0 && q.c == '"'):
 				return e.pos + e.k, e.pos + e.k
+			case q.k == 0 && q.c == '\'' && e.c == q.c && e.k > 0:
+				// JSON 只加倍反斜線,不跳脫 ',所以 \' 序列化後是 \\'。分不出層次時當成內容,寧可多遮
 			case e.c == q.c && rest <= q.k:
 				b = e.pos + e.k - rest
 				if rest == q.k {

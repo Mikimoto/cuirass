@@ -45,6 +45,36 @@ func TestRedactAuthHeader(t *testing.T) {
 		{`{"KEY":",s3cr3t"}`, `{"KEY":"` + authMark + `"}`},
 		{`{"KEY":"ab\\","z":1}`, `{"KEY":"` + authMark + `","z":1}`},
 		{`{"KEY":["Bearer a","Bearer b"],"z":["c"]}`, `{"KEY":["` + authMark + `","` + authMark + `"],"z":["c"]}`}, // http.Header
+		{`{"KEY":"\u0061bcdefgh"}`, `{"KEY":"` + authMark + `"}`},
+		// http.Header 縮排後序列化一次、兩次
+		{`{"a":"{\n  \"KEY\": [\n    \"Bearer a\",\n    \"Bearer b\"\n  ],\n  \"z\": [\n    \"c\"\n  ]\n}"}`,
+			`{"a":"{\n  \"KEY\": [\n    \"` + authMark + `\",\n    \"` + authMark + `\"\n  ],\n  \"z\": [\n    \"c\"\n  ]\n}"}`},
+		{`{"a":"{\"a\":\"{\\n \\\"KEY\\\": [\\n \\\"Bearer a\\\"\\n ]}\"}"}`,
+			`{"a":"{\"a\":\"{\\n \\\"KEY\\\": [\\n \\\"` + authMark + `\\\"\\n ]}\"}"}`},
+		// Go 的 %#v
+		{`http.Header{"KEY":[]string{"Bearer a", "Bearer b"}, "z":[]string{"c"}}`,
+			`http.Header{"KEY":[]string{"` + authMark + `", "` + authMark + `"}, "z":[]string{"c"}}`},
+		{`{"a":"{\"KEY\":[]string{\"Bearer a\"}}"}`, `{"a":"{\"KEY\":[]string{\"` + authMark + `\"}}"}`},
+		// 看起來像陣列、物件但不是 JSON(Go 的 %q: %v),整個當成值遮
+		{`"KEY": [Bearer s3cr3t]`, `"KEY": ` + authMark},
+		{`"KEY": [s3cr3t, x]`, `"KEY": ` + authMark},
+		{`"KEY": {Bearer s3cr3t}`, `"KEY": ` + authMark},
+		{`{"a":"\"KEY\": [Bearer s3cr3t]\n","z":1}`, `{"a":"\"KEY\": ` + authMark + `\n","z":1}`},
+		{`{"KEY": [null, 1, "Bearer a"], "z":1}`, `{"KEY": [null, 1, "` + authMark + `"], "z":1}`},
+		{`{"KEY": [], "z":1}`, `{"KEY": [], "z":1}`},
+		{`{"KEY": [{"type":"x"}], "z":1}`, `{"KEY": [{"type":"x"}], "z":1}`},
+		{"{\"KEY\": {\n \"type\":\"x\"}}", "{\"KEY\": {\n \"type\":\"x\"}}"},
+		{`{"a":"{\"KEY\": {\n \"type\":\"x\"}}"}`, `{"a":"{\"KEY\": {\n \"type\":\"x\"}}"}`},
+		// 鍵沒引號的陣列(YAML)
+		{`KEY: ["Bearer a", 'Bearer b']`, `KEY: ["` + authMark + `", '` + authMark + `']`},
+		// 單引號裡跳脫的單引號
+		{`{'KEY': 'Digest realm="Bob\'s", response="s3cr3t"', 'z': 1}`, `{'KEY': '` + authMark + `', 'z': 1}`},
+		{`{"a":"{'KEY': 'Digest realm=\"Bob\\'s\", response=\"s3cr3t\"', 'z': 1}"}`, `{"a":"{'KEY': '` + authMark + `', 'z': 1}"}`},
+		// Python 的 b'…'、f"…"
+		{`{b'KEY': b'Bearer s3cr3t', 'z': 1}`, `{b'KEY': b'` + authMark + `', 'z': 1}`},
+		{`{"KEY": [rb"Bearer s3cr3t", f"x"]}`, `{"KEY": [rb"` + authMark + `", f"` + authMark + `"]}`},
+		{`{"a":"{\"KEY\": f\"Bearer s3cr3t\"}"}`, `{"a":"{\"KEY\": f\"` + authMark + `\"}"}`},
+		{`{"a":"\"KEY\": b","z":1}`, `{"a":"\"KEY\": ` + authMark + `","z":1}`}, // b 是值,後面的引號是字串結尾
 		// JSON 字串裡的標頭
 		{`{"a":"KEY: Bearer\ts3cr3t\nHost: x","z":1}`, `{"a":"KEY: ` + authMark + `\nHost: x","z":1}`},
 		{`{"a":"KEY:\tBearer s3cr3t"}`, `{"a":"KEY:\t` + authMark + `"}`},
