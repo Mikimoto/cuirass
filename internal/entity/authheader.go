@@ -30,16 +30,12 @@ func findAuthValues(s string, emit func(a, b int)) {
 	line, lineEnd := false, 0      // 目前這行是合法 JSON(JSONL),查過的行不重查
 	next := -1
 	for i := 0; i+len(authKey) < len(s); {
-		if s[i]|0x20 != 'a' || !strings.EqualFold(s[i:i+len(authKey)], authKey) {
+		if !isAuthKey(s, i) {
 			i++
 			continue
 		}
 		start := i
-		r, _, ok := prevRune(s, i)
 		i += len(authKey)
-		if ok && r != '_' && isWord(r) && !jsonEscapeTail.MatchString(s[max(0, start-6):start]) {
-			continue
-		}
 		if !checked { // 有標頭才檢查,而且只檢查一次
 			whole, checked = json.Valid([]byte(s)), true
 		}
@@ -52,6 +48,15 @@ func findAuthValues(s string, emit func(a, b int)) {
 		}
 		i = authScan{s, whole || line, &next}.value(i, emit)
 	}
+}
+
+// isAuthKey:s[i:] 是不是鍵名。前面緊接英數字時是別的字(preauthorization)。
+func isAuthKey(s string, i int) bool {
+	if s[i]|0x20 != 'a' || i+len(authKey) > len(s) || !strings.EqualFold(s[i:i+len(authKey)], authKey) {
+		return false
+	}
+	r, _, ok := prevRune(s, i)
+	return !ok || r == '_' || !isWord(r) || jsonEscapeTail.MatchString(s[max(0, i-6):i])
 }
 
 type authScan struct {
@@ -132,10 +137,8 @@ func (z authScan) value(i int, emit func(a, b int)) int {
 	return z.unquoted(i, emit)
 }
 
-// unquoted 遮 i 開始的沒引號的值,回傳值的結尾。值不會跨過下一個有引號的鍵("Authorization": …),
-// 引號配錯時(Basic dXNlcjE=" 的 = 像參數)那個鍵的值才不會漏。
+// unquoted 遮 i 開始的沒引號的值,回傳值的結尾。
 func (z authScan) unquoted(i int, emit func(a, b int)) int {
-	z.s = z.s[:z.nextKey(i)]
 	end := z.bare(i)
 	if v := strings.TrimRight(z.s[i:end], " \t"); v != "" {
 		emit(i, i+len(v))
@@ -198,21 +201,23 @@ func (z authScan) object(i int) bool {
 	return ok || i == len(z.s) || z.s[i] == '}'
 }
 
-// nextKey 回傳 i 之後第一個後面接引號與冒號的鍵,沒有就回傳文字結尾。掃描只往後走,
+// nextKey 回傳 i 之後第一個標頭的鍵(後面接冒號),沒有就回傳文字結尾。掃描只往後走,
 // 所以上次找到的位置還在 i 之後時直接用,整段文字只找一次。
 func (z authScan) nextKey(i int) int {
 	if *z.next >= i {
 		return *z.next
 	}
 	for ; i+len(authKey) < len(z.s); i++ {
-		if z.s[i]|0x20 != 'a' || !strings.EqualFold(z.s[i:i+len(authKey)], authKey) {
+		if !isAuthKey(z.s, i) {
 			continue
 		}
-		if q, ok := z.quoteAt(i + len(authKey)); ok {
-			if j := z.space(q.end()); j < len(z.s) && z.s[j] == ':' {
-				*z.next = i
-				return i
-			}
+		j := i + len(authKey)
+		if q, ok := z.quoteAt(j); ok {
+			j = q.end()
+		}
+		if j = z.space(j); j < len(z.s) && z.s[j] == ':' {
+			*z.next = i
+			return i
 		}
 	}
 	*z.next = len(z.s)
@@ -330,6 +335,8 @@ func (z authScan) bare(i int) int {
 			if z.boundary(q) {
 				return q.pos + q.k
 			}
+			// 引號可能配錯(Basic dXNlcjE=" 的 = 像參數),所以有引號的值不跨過下一個標頭的鍵
+			z.s = z.s[:z.nextKey(i)]
 			if !z.opens(start, q) {
 				return i
 			}
