@@ -59,51 +59,6 @@ func connBefore(s string, i int) bool {
 	return !ok || !isSchemeChar(r)
 }
 
-// 補充的 auth-header 規則共用的片段。值遮到行尾或引號為止:AWS4-HMAC-SHA256 這類值有很多段,
-// 同一行也可能還有第二個標頭,只遮固定段數會露出後面的。
-const (
-	authSep = `(?:[` + jsWS + `]|\\t)*:(?:[` + jsWS + `]|\\t)*`
-	authEsc = `\\u[0-9a-fA-F]{4}|\\[/\\]` // JSON 跳脫後仍屬於值的字元(& 是 \u0026)
-	// 值裡的一個字元、雙引號與單引號裡的內容。單引號裡也不收 ":沒跳脫的 " 在 JSON 裡是字串的邊界。
-	authChar = `(?:[^` + jsWS + `"'\\]|` + authEsc + `)`
-	authDq   = `(?:[^"\\\r\n]|` + authEsc + `|\\t)*`
-	authSq   = `(?:[^"'\\\r\n]|` + authEsc + `|\\t)*`
-	// 引號後的第一個字。不能是 , } ] ::那個引號其實是 JSON 字串的收尾引號(字串剛好以 X_AUTHORIZATION: 結尾)。
-	authFirst = `[^` + jsWS + `"'\\,}\]:]`
-	// 一段。: 或 = 後面接引號時是下一個標頭或參數(token="…"),連引號裡的值一起算。
-	authParam = authChar + `*[:=][ \t]*`
-	authSeg   = `(?:(?:` + authParam + `(?:\\"(?:` + authFirst + authDq + `)?\\"|"(?:` + authFirst + authDq + `)?"|'(?:` + authFirst + authSq + `)?'))+` + authChar + `*` +
-		`|` + authParam + `\\?["']` + authFirst + authChar + `*` +
-		`|` + authChar + `+)`
-	authRest = `(?:(?:[ \t]|\\t)+` + authSeg + `)*`
-	// 引號後的值。
-	authQuoted = authFirst + authChar + `*` + authRest
-	// 鍵有引號、值沒有(YAML)。不收陣列與物件;true/false/null 與數字由 authAt 排除。
-	authBare = `[^` + jsWS + `"'\\,}\]\[{]` + authChar + `*` + authRest
-)
-
-// authJSONLiteral:鍵有引號、值是 JSON 的 true/false/null 或數字。換掉就不是合法 JSON。
-var authJSONLiteral = regexp.MustCompile(`(?i)^_?Authorization\\?["']` + authSep +
-	`(?:true|false|null|-?[0-9][0-9.e+-]*)(?:[` + jsWS + `]*(?:[,}\]\\]|\z)|[ \t]*[\r\n])`)
-
-// authAt:s[i] 起是鍵名 key,而且值不是 JSON 常值。值可以很長,所以要先確認起點才比對(見 lookRule.anchored)。
-func authAt(s string, i int, key string) bool {
-	return len(s)-i > len(key) && strings.EqualFold(s[i:i+len(key)], key) && !authJSONLiteral.MatchString(s[i:])
-}
-
-func authBefore(s string, i int) bool { return s[i] == '_' && authAt(s, i, "_authorization") }
-
-// authPlainBefore 給沒有底線的 Authorization:前面要是字的邊界(有底線的已經由另一條規則遮過)。
-func authPlainBefore(s string, i int) bool {
-	if s[i]|0x20 != 'a' {
-		return false
-	}
-	r, _, ok := prevRune(s, i)
-	return !(ok && isWord(r)) && authAt(s, i, "authorization")
-}
-
-func noRune(rune) bool { return false }
-
 func isWord(r rune) bool {
 	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || isDigit(r) || r == '_'
 }
@@ -179,12 +134,7 @@ var defaultRedactPatterns = []RedactPattern{
 	NewRedactPattern("json-secret",
 		`(?i)(\\?"[A-Za-z0-9_.-]*(?:key|token|secret|password|passwd|pwd)\\?"[ \t]*:[ \t]*\\?")(?:[^"\\]|\\[^"])+`,
 		"$1[REDACTED:json-secret]"),
-	// 兼容 JSON 物件形式("Authorization":"Bearer x");值在引號、反斜線處結束,第二段只吃同行空白。
-	// 注意 Go 的 (?i) 用 Unicode 摺疊(k 會配到 K 開爾文符號、s 配到 ſ),JS 非 u 模式只摺 ASCII;
-	// 這兩個標頭名稱沒有 k、s,結果相同。
-	NewRedactPattern("auth-header",
-		`(?i)\b(Authorization|Proxy-Authorization)(["']?[`+jsWS+`]*:[`+jsWS+`]*["']?)[^`+jsWS+`"'\\]+(?:[ \t]+[^`+jsWS+`"'\\]+)?`,
-		"$1$2[REDACTED:auth-header]"),
+	{Name: "auth-header", Replace: "[REDACTED:auth-header]", rule: lookRule{find: findAuthValues}},
 	{
 		// scheme://user:pass@host → 保留 scheme 與 host,只遮帳密
 		Name:    "conn-string-credentials",
@@ -212,26 +162,11 @@ var defaultRedactPatterns = []RedactPattern{
 		},
 	},
 
-	// 以下補上面漏掉的:\b 把底線當成字的一部分,x_ghp_…、AKIA…_old、HTTP_AUTHORIZATION: … 對不到。
+	// 以下補上面漏掉的:\b 把底線當成字的一部分,x_ghp_…、AKIA…_old 對不到。
 	// 一定要放在最後,不能直接放寬上面的規則:放寬的規則先跑,會把別條要整段遮的內容切半
 	// (Gemini 金鑰含 _sk-、email 帳號含 ghp_…),露出剩下的部分。
-	// _Proxy-Authorization 不用列:連字號後面有 \b,上面的規則遮得到。
-	{
-		Name:    "auth-header",
-		Replace: "$1$2$3[REDACTED:auth-header]",
-		rule: newAnchoredRule(`(?i)(?:(_Authorization(?:\\?["'])?`+authSep+`\\?["'])`+authQuoted+
-			`|(_Authorization\\?["']`+authSep+`)`+authBare+
-			`|(_Authorization`+authSep+`)`+authSeg+authRest+`)`, authBefore, noRune),
-	},
-	// 工具輸出裡包著 JSON 時,引號是 \":上面的規則遇到 \ 就停,沒有底線的 Authorization 也要補
-	{
-		Name:    "auth-header",
-		Replace: "$1$2[REDACTED:auth-header]",
-		rule: newAnchoredRule(`(?i)(?:(Authorization(?:(?:\\?["'])?`+authSep+`\\|\\["']`+authSep+`)["'])`+authQuoted+
-			`|(Authorization\\["']`+authSep+`)`+authBare+`)`, authPlainBefore, noRune),
-	},
-	// 只多認底線;完全不設邊界的話,task-…、disk-… 會誤遮。底線用 $1 寫回,才認得出它是不是設定金鑰的一部分
-	NewRedactPattern("openai-key", `(_)sk-(?:proj-)?[A-Za-z0-9_-]{16,}`, "$1[REDACTED:api-key]"),
+	// 只多認底線與 JSON 跳脫(\n 的 n 也是 \w);完全不設邊界的話,task-…、disk-… 會誤遮。前綴用 $1 寫回,才認得出它是不是設定金鑰的一部分
+	NewRedactPattern("openai-key", `(_|\\(?:[bfnrt]|u[0-9a-fA-F]{4}))sk-(?:proj-)?[A-Za-z0-9_-]{16,}`, "$1[REDACTED:api-key]"),
 	// 前綴夠特別,前後都不設邊界
 	NewRedactPattern("github-token", `gh[pousr]_[A-Za-z0-9]{36,}`, "[REDACTED:api-key]"),
 	NewRedactPattern("aws-access-key-id", `AKIA[0-9A-Z]{16}`, "[REDACTED:api-key]"),
