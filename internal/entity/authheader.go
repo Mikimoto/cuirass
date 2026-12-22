@@ -113,7 +113,12 @@ func (z authScan) value(i int, emit func(a, b int)) int {
 		if k, ok := z.keyEnding(q.end(), b, next); ok {
 			return k
 		}
-		return z.quoted(q, emit)
+		end := z.quoted(q, emit)
+		// 也可能是包住鍵的字串的收尾("Authorization:" 後面接空白或標點),所以從引號後面接著找下一個鍵
+		if !quoted && !z.content(q.end()) {
+			return q.end()
+		}
+		return end
 	}
 	if i == len(z.s) {
 		return i
@@ -137,11 +142,18 @@ func (z authScan) value(i int, emit func(a, b int)) int {
 	return z.unquoted(i, emit)
 }
 
-// unquoted 遮 i 開始的沒引號的值,回傳值的結尾。
+// keyAtEnd:遮掉的內容以標頭的鍵和冒號結尾,它的值在下一行。
+var keyAtEnd = regexp.MustCompile(`(?i)authorization\\*["']?[` + jsWS + `]*:$`)
+
+// unquoted 遮 i 開始的沒引號的值,回傳接著找下一個鍵的位置。
 func (z authScan) unquoted(i int, emit func(a, b int)) int {
 	end := z.bare(i)
 	if v := strings.TrimRight(z.s[i:end], " \t"); v != "" {
 		emit(i, i+len(v))
+		tail := max(0, len(v)-64) // 只看結尾,才不會每個值都重讀
+		if m := keyAtEnd.FindStringIndex(v[tail:]); m != nil && isAuthKey(z.s, i+tail+m[0]) {
+			return i + tail + m[0]
+		}
 	}
 	return end
 }
@@ -329,10 +341,10 @@ func (z authScan) closing(q quote) (b, next int) {
 // bare 回傳沒引號的值的結尾。
 func (z authScan) bare(i int) int {
 	start := i
-	end, key := 0, -1 // 遇到引號時的行尾與下一個標頭的鍵。引號可能配錯,值跨過那個鍵就退回行尾
+	end, key := 0, -1 // 遇到引號時的行尾與下一個標頭的鍵。引號可能配錯,值跨過那個鍵就遮到那個鍵的行尾
 	for {
 		if key >= 0 && i > key {
-			return end
+			return z.lineEnd(key)
 		}
 		if i == len(z.s) {
 			return i
@@ -406,5 +418,10 @@ func (z authScan) opens(start int, q quote) bool {
 	}
 	// b"…":整個值是字串前綴加引號。先看長度,否則每個引號都從值的開頭重讀
 	prefixed := len(before) <= 2 && strPrefix.MatchString(z.s[start:q.end()])
-	return (prefixed || len(before) < q.pos-start) && q.end() < len(z.s) && !strings.ContainsRune(" \t\r\n,}]:", rune(z.s[q.end()]))
+	return (prefixed || len(before) < q.pos-start) && z.content(q.end())
+}
+
+// content:i 處是引號裡的內容,不是引號收尾後會接的空白與標點。
+func (z authScan) content(i int) bool {
+	return i < len(z.s) && !strings.ContainsRune(" \t\r\n,}]:", rune(z.s[i]))
 }
