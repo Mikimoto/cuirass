@@ -322,7 +322,7 @@ func (z authScan) opens(start int, q quote) bool {
 	if strings.HasSuffix(before, "=") || strings.HasSuffix(before, ":") {
 		return true
 	}
-	// b"…":整個值是字串前綴加引號
-	prefixed := strPrefix.MatchString(z.s[start:q.end()]) && len(before) <= 2
+	// b"…":整個值是字串前綴加引號。先看長度,否則每個引號都從值的開頭重讀
+	prefixed := len(before) <= 2 && strPrefix.MatchString(z.s[start:q.end()])
 	return (prefixed || len(before) < q.pos-start) && q.end() < len(z.s) && !strings.ContainsRune(" \t\r\n,}]:", rune(z.s[q.end()]))
 }

@@ -144,11 +144,20 @@ func TestRedactAuthHeader(t *testing.T) {
 
 // 特製的文字不能讓掃描變成二次方。
 func TestRedactAuthHeaderLinear(t *testing.T) {
-	for _, unit := range []string{`xAuthorization:\"a `, `_authorization":1 b:"a `, `_authorization: a="b `, `_authorization: a='b `, `"authorization":`, `authorization `, `authorization:" `, `"authorization":[" `, `"authorization":["a",`, `\`, `authorization:\`, "authorization:\n", "{\"authorization\":1}\n"} {
+	check := func(name, s string) {
 		start := time.Now()
-		Redact(strings.Repeat(unit, 150_000/len(unit)))
+		Redact(s)
 		if d := time.Since(start); d > 5*time.Second {
-			t.Errorf("%q 重複 150KB 花了 %v", unit, d)
+			t.Errorf("%q 150KB 花了 %v", name, d)
+		}
+	}
+	for _, unit := range []string{`xAuthorization:\"a `, `_authorization":1 b:"a `, `_authorization: a="b `, `_authorization: a='b `, `"authorization":`, `authorization `, `authorization:" `, `"authorization":[" `, `"authorization":["a",`, `\`, `authorization:\`, "authorization:\n", "{\"authorization\":1}\n"} {
+		check(unit+" 重複", strings.Repeat(unit, 150_000/len(unit)))
+	}
+	// 值的開頭很長、後面有很多引號:每個引號都不能從值的開頭重讀
+	for _, head := range []string{`authorization: b`, `"authorization": b`, `authorization: [b`, `authorization: `} {
+		for _, fill := range []string{`\`, " ", "a"} {
+			check(head+fill+"…", head+strings.Repeat(fill, 75_000)+"x"+strings.Repeat(` "y"`, 75_000/4))
 		}
 	}
 }
