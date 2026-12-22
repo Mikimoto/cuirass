@@ -3,7 +3,6 @@ package entity
 import (
 	"encoding/json"
 	"regexp"
-	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -27,35 +26,8 @@ var jsonEscapeTail = regexp.MustCompile(`\\(?:[bfnrt]|u[0-9a-fA-F]{4})$`)
 //   - 值沒引號:遮到行尾,或不屬於值的引號(curl -H "Authorization: …" 的收尾)。參數的引號(token="…")整段算在值裡。
 //   - 整段文字(或這一行)是合法 JSON 時,沒跳脫的 " 一定是 JSON 的字串邊界,值不會跨過去,遮完仍是合法 JSON。
 //   - 引號可能配錯:Basic dXNlcjE=" 的 = 像參數的開頭,uri="/authorization:x" 又像下一個標頭。光看前後文分不出來,
-//     所以每種讀法(authSplit)都掃一次,遮它們的聯集。多一種讀法只會多遮。
+//     所以沒引號的值裡有引號、同一行後面又有標頭的鍵時,直接遮到行尾。
 func findAuthValues(s string, emit func(a, b int)) {
-	var spans [][2]int
-	add := func(a, b int) { spans = append(spans, [2]int{a, b}) }
-	if scanAuthValues(s, splitNever, add) {
-		scanAuthValues(s, splitUnsure, add)
-		scanAuthValues(s, splitAlways, add)
-	}
-	slices.SortFunc(spans, func(x, y [2]int) int { return x[0] - y[0] })
-	for i := 0; i < len(spans); {
-		a, b := spans[i][0], spans[i][1]
-		for i++; i < len(spans) && spans[i][0] <= b; i++ {
-			b = max(b, spans[i][1])
-		}
-		emit(a, b)
-	}
-}
-
-// authSplit 是一種讀法:沒引號的值裡遇到引號時,要不要停在下一個標頭的鍵。
-type authSplit int
-
-const (
-	splitNever  authSplit = iota // 引號都是參數,後面的鍵是參數的內容
-	splitUnsure                  // 引號後面是空白或標點時像收尾,才停
-	splitAlways
-)
-
-// scanAuthValues 用一種讀法掃一次,回傳其他讀法的結果會不會不同。
-func scanAuthValues(s string, split authSplit, emit func(a, b int)) (ambiguous bool) {
 	whole, checked := false, false // 整段是合法 JSON
 	line, lineEnd := false, 0      // 目前這行是合法 JSON(JSONL),查過的行不重查
 	next := -1
@@ -76,9 +48,8 @@ func scanAuthValues(s string, split authSplit, emit func(a, b int)) (ambiguous b
 			}
 			line = json.Valid([]byte(s[strings.LastIndexByte(s[:start], '\n')+1 : lineEnd]))
 		}
-		i = authScan{s, whole || line, split, &next, &ambiguous}.value(i, emit)
+		i = authScan{s, whole || line, &next}.value(i, emit)
 	}
-	return ambiguous
 }
 
 // isAuthKey:s[i:] 是不是鍵名。前面緊接英數字時是別的字(preauthorization)。
@@ -93,9 +64,7 @@ func isAuthKey(s string, i int) bool {
 type authScan struct {
 	s      string
 	inJSON bool
-	split  authSplit
-	next   *int  // nextKey 上次找到的位置
-	opened *bool // 沒引號的值裡有引號,各種讀法的結果可能不同
+	next   *int // nextKey 上次找到的位置
 }
 
 // quote 是一個引號:pos 是反斜線的開頭,k 是反斜線數,c 是 " 或 '。
@@ -360,7 +329,14 @@ func (z authScan) closing(q quote) (b, next int) {
 // bare 回傳沒引號的值的結尾。
 func (z authScan) bare(i int) int {
 	start := i
-	for i < len(z.s) {
+	end, key := 0, -1 // 遇到引號時的行尾與下一個標頭的鍵。引號可能配錯,值跨過那個鍵就退回行尾
+	for {
+		if key >= 0 && i > key {
+			return end
+		}
+		if i == len(z.s) {
+			return i
+		}
 		switch c := z.s[i]; {
 		case c == '\n' || c == '\r':
 			return i
@@ -383,15 +359,38 @@ func (z authScan) bare(i int) int {
 				}
 				return i
 			}
-			*z.opened = true
-			if z.split == splitAlways || z.split == splitUnsure && !z.content(q.end()) {
-				z.s = z.s[:z.nextKey(i)]
+			if key < 0 {
+				end, key = z.lineEnd(i), z.nextKey(i)
+				if key < end {
+					return end
+				}
 			}
-			b, next := z.closing(q)
-			if k, ok := z.keyEnding(q.end(), b, next); ok {
-				return k
+			_, i = z.closing(q)
+		default:
+			i++
+		}
+	}
+}
+
+// lineEnd 回傳 i 所在那一行的結尾:換行、\n 這類 JSON 跳脫、JSON 的字串邊界或文字結尾。
+func (z authScan) lineEnd(i int) int {
+	for i < len(z.s) {
+		switch z.s[i] {
+		case '\n', '\r':
+			return i
+		case '\\', '"':
+			if q, ok := z.quoteAt(i); ok {
+				if z.boundary(q) {
+					return q.pos + q.k
+				}
+				i = q.end()
+				continue
 			}
-			i = next
+			j := z.slashes(i)
+			if j < len(z.s) && (z.s[j] == 'n' || z.s[j] == 'r') {
+				return i
+			}
+			i = j
 		default:
 			i++
 		}
@@ -407,10 +406,5 @@ func (z authScan) opens(start int, q quote) bool {
 	}
 	// b"…":整個值是字串前綴加引號。先看長度,否則每個引號都從值的開頭重讀
 	prefixed := len(before) <= 2 && strPrefix.MatchString(z.s[start:q.end()])
-	return (prefixed || len(before) < q.pos-start) && z.content(q.end())
-}
-
-// content:i 處是引號裡的內容,不是引號收尾後會接的空白與標點。
-func (z authScan) content(i int) bool {
-	return i < len(z.s) && !strings.ContainsRune(" \t\r\n,}]:", rune(z.s[i]))
+	return (prefixed || len(before) < q.pos-start) && q.end() < len(z.s) && !strings.ContainsRune(" \t\r\n,}]:", rune(z.s[q.end()]))
 }

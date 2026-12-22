@@ -16,7 +16,7 @@ behaviors: [tool-result-redact, tool-result-untrusted, tool-result-size-limit]
   - 前後緊接底線的機密照樣遮（`x_ghp_…`、`AKIA…_old`、`my_sk-…`、`a@b.com_bak`、`HTTP_AUTHORIZATION: …`）。GitHub、AWS 的 token 前後緊接英數字也遮。`sk-` 前面緊接英數字時不遮（`\n` 這類 JSON 跳脫的字母不算），否則 `task-…`、`disk-…` 這類一般文字會被誤遮。
   - 鍵名以 `authorization` 結尾、前面是底線、連字號或非英數字的都算 `Authorization` 類標頭（`Authorization`、`Proxy-Authorization`、`HTTP_AUTHORIZATION`、`x_authorization`），規則相同：
     - 值有引號時，遮引號裡的全部內容。引號可以是工具輸出序列化後的 `\"`，也可以是 JSON 裡再包 JSON 的 `\\\"`。
-    - 值沒引號時遮到行尾、`\n` 這類 JSON 換行跳脫，或包住整個標頭的引號（`curl -H "Authorization: …"`）為止。AWS 簽章、Digest 這類多段的值整段遮，`token="…"` 的參數連引號裡的值一起遮。值以 `==` 結尾時是 base64，後面的引號照常收尾；只有一個 `=` 時分不出是不是參數，會多遮，最多到行尾。引號或 `authorization:` 分不清是參數的內容還是下一個標頭時，每種讀法各掃一次，任何一種讀法認為是值的都遮。
+    - 值沒引號時遮到行尾、`\n` 這類 JSON 換行跳脫，或包住整個標頭的引號（`curl -H "Authorization: …"`）為止。AWS 簽章、Digest 這類多段的值整段遮，`token="…"` 的參數連引號裡的值一起遮。值以 `==` 結尾時是 base64，後面的引號照常收尾；只有一個 `=` 時分不出是不是參數，會多遮，最多到行尾。值裡有像參數開頭的引號，而同一行後面還有 `authorization:` 時，分不清是參數的內容還是下一個標頭，直接遮到行尾。
     - 值是字串陣列（序列化後的 `http.Header`，縮排過、或 Go 用 `%#v` 印出的 `[]string{…}`、用 `%q` 印出的空白隔開的也算）時，逐一遮每個字串。
     - 值的引號前面可以有字串前綴（Python 的 `b'…'`、`f"…"`），一樣遮引號裡的內容。
     - 不動的值：空字串，以及鍵有引號時沒引號的 JSON 常值、數字、物件（陣列裡的也一樣）。`1234-5678`、`true\abc`、Go 用 `%v` 印出的 `[Bearer …]` 不是 JSON 值，照樣遮。
