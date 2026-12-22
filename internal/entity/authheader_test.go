@@ -154,6 +154,13 @@ func TestRedactAuthHeaderSinglePadding(t *testing.T) {
 		`msg="Proxy-Authorization: Basic dXNlcjE=" HTTP_AUTHORIZATION: Digest username="bob", uri="/x", response="s3cr3t"`,
 		`curl -H "Authorization: Basic dXNlcjE=" -H 'Authorization: Digest username="bob", uri="/x", response="s3cr3t"'`,
 		`{"a":"msg=\"Proxy-Authorization: Basic dXNlcjE=\" X_AUTHORIZATION: Signature keyId=\"k\",signature=\"s3cr3t\""}`,
+		`HTTP_AUTHORIZATION: Digest username="dXNl", uri="/v1/authorization:check", response="s3cr3t"`,
+		`{"a":"Authorization: Digest realm=\"authorization: x\", response=\"s3cr3t\""}`,
+		`Authorization: Basic dXNlcjE, "authorization":["Bearer s3cr3t"]`,
+		`curl -H "authorization: Basic dXNlcjE="{'Authorization': 'Signature keyId="k",signature="s3cr3t"'}`,
+		`x msg="X_AUTHORIZATION: Digest username="dXNl", response="s3cr3t"" it's`,
+		`curl "authorization: Token dXNlcjE=" X_AUTHORIZATION: Digest realm="authorization: x", uri="/x", response="s3cr3t"`,
+		`x {"raw":"Authorization: Token token=\"dXNl, "authorization":"s3cr3t"}`,
 		`x {"raw":"Authorization: Basic dXNlcjE=","Proxy-Authorization":"Bearer s3cr3t"}`,
 		`{"a":"x {\"raw\":\"Authorization: Basic dXNlcjE=\",\"authorization\":\"Bearer s3cr3t\"}"}`,
 	} {
@@ -176,7 +183,7 @@ func TestRedactAuthHeaderLinear(t *testing.T) {
 			t.Errorf("%q %dKB 花了 %v", name, len(s)/1000, d)
 		}
 	}
-	for _, unit := range []string{`xAuthorization:\"a `, `_authorization":1 b:"a `, `_authorization: a="b `, `_authorization: a='b `, `"authorization":`, `authorization `, `authorization:" `, `"authorization":[" `, `"authorization":["a",`, `\`, `authorization:\`, "authorization:\n", "{\"authorization\":1}\n", `authorization: a="authorization": a='`, `authorization: b=`, "authorization: x\n", `authorization: a=" "authorization" `, `authorization: [x "authorization": `, "authorization: a=\"b\n", `authorization: a="authorization: `} {
+	for _, unit := range []string{`xAuthorization:\"a `, `_authorization":1 b:"a `, `_authorization: a="b `, `_authorization: a='b `, `"authorization":`, `authorization `, `authorization:" `, `"authorization":[" `, `"authorization":["a",`, `\`, `authorization:\`, "authorization:\n", "{\"authorization\":1}\n", `authorization: a="authorization": a='`, `authorization: b=`, "authorization: x\n", `authorization: a=" "authorization" `, `authorization: [x "authorization": `, "authorization: a=\"b\n", `authorization: a="authorization: `, `authorization: a=" `, `authorization: a="b" `, `authorization: "authorization":[`} {
 		check(unit+" 重複", strings.Repeat(unit, 600_000/len(unit)))
 	}
 	// 值的開頭很長、後面有很多引號:每個引號都不能從值的開頭重讀
