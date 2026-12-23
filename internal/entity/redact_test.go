@@ -143,6 +143,13 @@ func TestRedactTokenBoundary(t *testing.T) {
 		{`{"a":"x\nbob@corp.com_bak"}`, `{"a":"x\n[REDACTED:email]_bak"}`},
 		{`{"a":"\u003cbob@corp.com\u003e"}`, `{"a":"\u003c[REDACTED:email]\u003e"}`},
 		{`{"a":"C:\\nbob@corp.com"}`, `{"a":"C:\\[REDACTED:email]"}`},
+		// 不是 JSON 時,反斜線後面的字母是帳號,不是跳脫
+		{`user CORP\bob@corp.com failed`, `user CORP\[REDACTED:email] failed`},
+		{`user CORP\b@corp.com failed`, `user CORP\[REDACTED:email] failed`},
+		{`C:\u003c@corp.com`, `C:\[REDACTED:email]`},
+		{`CORP\bob\u0061@corp.com`, `CORP\[REDACTED:email]`},
+		// JSONL 夾著純文字:每一行各自判斷
+		{"CORP\\bob@corp.com\n" + `{"a":"x\nbob@corp.com"}` + "\nCORP\\n@corp.com", "CORP\\[REDACTED:email]\n" + `{"a":"x\n[REDACTED:email]"}` + "\nCORP\\[REDACTED:email]"},
 		// 帳號的字寫成 \u 跳脫也是帳號,連跳脫一起遮
 		{`{"a":"\u0061@example.com"}`, `{"a":"[REDACTED:email]"}`},
 		{`{"a":"bob\u0061@example.com"}`, `{"a":"[REDACTED:email]"}`},

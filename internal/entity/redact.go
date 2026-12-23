@@ -1,6 +1,7 @@
 package entity
 
 import (
+	"encoding/json"
 	"regexp"
 	"slices"
 	"strconv"
@@ -66,32 +67,68 @@ func isWord(r rune) bool {
 // emailEscape 是 [A-Za-z0-9._%+-] 寫成 JSON 的 \u 跳脫。
 const emailEscape = `\\u00(?:2[5bBdDeE]|3[0-9]|[46][1-9a-fA-F]|[57][0-9aA]|5[fF])`
 
-// emailBefore 取代開頭的 \b,另外收兩種起點:
-//   - 底線:前一個 email 停在底線前時,下一個從底線開始。
-//   - JSON 跳脫(\n、\u003c)之後:跳脫的字母不算帳號,吃掉它 JSON 就解析不了。
-//
+// email 規則:需有 @ 與帶 TLD 的 domain,故 email_verified 這種欄名不會命中。
+// 後面緊接底線(a@b.com_bak)也算結尾。底線放在 la 組,不吃掉:緊接著的下一個 email(a@b.com_c@d.com)要從底線開始找。
+var emailRE = regexp.MustCompile(`(?:[A-Za-z0-9._%+-]|` + emailEscape + `)+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?P<la>\b|_)`)
+
+var (
+	emailText = lookRule{re: emailRE, before: emailBefore, skipAt: skipPunct, la: 1}
+	emailJSON = lookRule{re: emailRE, before: emailBeforeJSON, skipAt: skipEmail, la: 1}
+)
+
+// findEmail:\b、\n 只有在合法 JSON(整段或單獨一行)裡才是跳脫;純文字的 CORP\bob@corp.com,b 是帳號的一部分。
+// email 不跨行,所以可以一行一行找。
+func findEmail(s string, emit func(a, v, b int)) {
+	if !strings.Contains(s, "@") {
+		return
+	}
+	if json.Valid([]byte(s)) {
+		emailJSON.each(s, func(m []int) { emit(m[0], m[0], m[1]) })
+		return
+	}
+	for i := 0; i < len(s); {
+		end := indexFrom(s, i, '\n')
+		if line := s[i:end]; strings.Contains(line, "@") {
+			rule := emailText
+			if json.Valid([]byte(line)) {
+				rule = emailJSON
+			}
+			rule.each(line, func(m []int) { emit(i+m[0], i+m[0], i+m[1]) })
+		}
+		i = end + 1
+	}
+}
+
+// emailBefore 取代開頭的 \b,另外收底線:前一個 email 停在底線前時,下一個從底線開始。
 // 帳號的字寫成跳脫(\u0061)時從反斜線開始,整個跳脫一起遮;反斜線本身被跳脫(\\u0061)就不是。
 func emailBefore(s string, i int) bool {
 	if s[i] == '\\' {
 		return jsonEscapeEnd(s, i+1) > 0
 	}
-	if jsonEscapeEnd(s, i) > 0 {
-		return false
-	}
-	if i >= 2 && jsonEscapeEnd(s, i-1) == i || i >= 6 && jsonEscapeEnd(s, i-5) == i {
-		return true
-	}
 	r, _, ok := prevRune(s, i)
 	return s[i] == '_' || (ok && isWord(r)) != isWord(rune(s[i]))
 }
 
-// skipEmail 回傳 emailBefore 不成立時下一個可能的起點:跳脫的結尾,或整段標點之後。
+// emailBeforeJSON 另外看 JSON 跳脫(\n、\u003c):跳脫的字母不算帳號,吃掉它 JSON 就解析不了;跳脫之後可以是起點。
+func emailBeforeJSON(s string, i int) bool {
+	if jsonEscapeEnd(s, i) > 0 {
+		return false
+	}
+	return i >= 2 && jsonEscapeEnd(s, i-1) == i || i >= 6 && jsonEscapeEnd(s, i-5) == i || emailBefore(s, i)
+}
+
+// skipPunct 回傳 emailBefore 不成立時下一個可能的起點:整段標點之後。
 // 不用 skipRun:它會多跳一個字元,那個字元正好是下一個起點。
+func skipPunct(s string, i int) int {
+	return i + max(1, len(s[i:])-len(strings.TrimLeft(s[i:], ".%+-")))
+}
+
+// skipEmail 是 emailBeforeJSON 用的:起點是跳脫時,下一個是跳脫的結尾。
 func skipEmail(s string, i int) int {
 	if end := jsonEscapeEnd(s, i); end > 0 {
 		return end
 	}
-	return i + max(1, len(s[i:])-len(strings.TrimLeft(s[i:], ".%+-")))
+	return skipPunct(s, i)
 }
 
 // jsonEscapeEnd:s[i] 是 JSON 跳脫裡反斜線後的字母時,回傳跳脫的結尾,否則 0。
@@ -159,16 +196,7 @@ var defaultRedactPatterns = []RedactPattern{
 	NewRedactPattern("github-token", `\bgh[pousr]_[A-Za-z0-9]{36,}\b`, "[REDACTED:api-key]"),
 	NewRedactPattern("aws-access-key-id", `\bAKIA[0-9A-Z]{16}\b`, "[REDACTED:api-key]"),
 	NewRedactPattern("gemini-key", `AIza[0-9A-Za-z_-]{35}`, "[REDACTED:gemini-key]"),
-	// email:需有 @ 與帶 TLD 的 domain,故 email_verified 這種欄名不會命中
-	// 後面緊接底線(a@b.com_bak)也算結尾。底線放在 la 組,不吃掉:緊接著的下一個 email(a@b.com_c@d.com)要從底線開始找
-	{
-		Name:    "email",
-		Replace: "[REDACTED:email]",
-		rule: lookRule{
-			re:     regexp.MustCompile(`(?:[A-Za-z0-9._%+-]|` + emailEscape + `)+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?P<la>\b|_)`),
-			before: emailBefore, skipAt: skipEmail, la: 1,
-		},
-	},
+	{Name: "email", Replace: "[REDACTED:email]", rule: lookRule{find: findEmail}},
 
 	// 以下補上面漏掉的:\b 把底線當成字的一部分,x_ghp_…、AKIA…_old 對不到。
 	// 一定要放在最後,不能直接放寬上面的規則:放寬的規則先跑,會把別條要整段遮的內容切半
