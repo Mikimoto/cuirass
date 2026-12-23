@@ -44,7 +44,7 @@ func findAuth(s string, emit func(a, v, b int)) {
 		at := i + m[0]
 		start := i + strings.LastIndexByte(s[i:at], '\n') + 1
 		end := indexFrom(s, at, '\n')
-		if (start == 0 || s[start-1] == '\n') && json.Valid([]byte(s[start:end])) {
+		if i+m[1] <= end && (start == 0 || s[start-1] == '\n') && json.Valid([]byte(s[start:end])) {
 			authJSON(s, start, end, emit)
 			i = end
 			continue
@@ -78,7 +78,7 @@ func authText(s string, i, end int, inJSON bool, emit func(a, v, b int)) int {
 		if w := strings.TrimRight(s[v:b], " \t\r"); w != "" {
 			emit(max(a, done), v, v+len(w))
 		}
-		done = b
+		done, end = b, max(end, b) // 值在後面幾行時,那幾行也可能有下一個鍵
 	}
 	return max(i, done)
 }
@@ -106,25 +106,30 @@ func indexFrom(s string, i int, c byte) int {
 	return len(s)
 }
 
-// authJSON 走過合法 JSON s[i:end] 的每個字串。鍵名是標頭時,遮它的字串值,或陣列裡的每個字串;
+// authJSON 走過合法 JSON s[i:end] 的每個字串。鍵名是標頭時,遮它的字串值,或陣列裡的每個字串(巢狀的也算);
 // 數字、true、物件不動。其他字串的內容當成一段文字。
 func authJSON(s string, i, end int, emit func(a, v, b int)) {
-	key := -1     // 等著值的標頭鍵
-	list := false // 在標頭鍵的陣列裡
+	key := -1  // 還沒遇到值的標頭鍵,或陣列裡上一個遮掉的位置
+	depth := 0 // 在標頭鍵的陣列裡幾層
 	for ; i < end; i++ {
-		switch c := s[i]; c {
-		case ' ', '\t', '\r', '\n', ':':
-		case '[':
-			list = key >= 0 && !list
-			if !list {
+		switch s[i] {
+		case '[', '{':
+			if depth > 0 || key >= 0 && s[i] == '[' {
+				depth++
+			} else {
+				key = -1
+			}
+		case ']', '}':
+			if depth > 0 {
+				depth--
+			}
+			if depth == 0 {
 				key = -1
 			}
 		case ',':
-			if !list {
+			if depth == 0 {
 				key = -1
 			}
-		case ']', '{', '}':
-			key, list = -1, false
 		case '"':
 			a := i + 1
 			for i = a; s[i] != '"'; i++ {
@@ -136,18 +141,16 @@ func authJSON(s string, i, end int, emit func(a, v, b int)) {
 			for next < end && strings.IndexByte(" \t\r\n", s[next]) >= 0 {
 				next++
 			}
+			isName := next < end && s[next] == ':'
 			switch {
-			case key >= 0:
+			case key >= 0 && !isName:
 				if a < i {
 					emit(key, a, i)
-				}
-				key = a
-				if list {
 					key = i
 				}
-			case next < end && s[next] == ':' && isAuthKey(s[:i], i-len(authKey)) && i-len(authKey) >= a:
+			case depth == 0 && isName && i-len(authKey) >= a && isAuthKey(s[:i], i-len(authKey)):
 				key = i - len(authKey)
-			default:
+			case depth == 0:
 				authText(s, a, i, true, emit)
 			}
 		}

@@ -16,9 +16,9 @@ behaviors: [tool-result-redact, tool-result-untrusted, tool-result-size-limit]
   - 前後緊接底線的機密照樣遮（`x_ghp_…`、`AKIA…_old`、`my_sk-…`、`a@b.com_bak`、`HTTP_AUTHORIZATION: …`）。GitHub、AWS 的 token 前後緊接英數字也遮。`sk-` 前面緊接英數字時不遮（`\n` 這類 JSON 跳脫的字母不算），否則 `task-…`、`disk-…` 這類一般文字會被誤遮。
   - 鍵名以 `authorization` 結尾、前面是底線、連字號或非英數字的都算 `Authorization` 類標頭（`Authorization`、`Proxy-Authorization`、`HTTP_AUTHORIZATION`、`x_authorization`）。
     - 寧可多遮。引號配對光看前後文分不出來，所以不看引號：從值開始遮到行尾，只留開頭的引號。同一行後面的普通文字（`curl -H "Authorization: …"` 後面的網址）也會遮掉。
-    - 冒號後面沒有值時，下一個有內容的行當成值，整行遮掉。值以 `[` 開頭、那一行沒有 `]` 時，遮到有 `]` 的那一行；找不到就遮到文字結尾。
+    - 冒號後面沒有值時，下一個有內容的行當成值，遮到那一行的行尾；那一行如果以另一個標頭的鍵結尾，它在下一行的值也遮。值以 `[` 開頭、那一行沒有 `]` 時，遮到有 `]` 的那一行；找不到就遮到文字結尾。
     - 整段文字或鍵所在的那一行（JSONL）是合法 JSON 時，值不會超出 JSON 字串，遮完仍是合法 JSON：
-      - 鍵名是標頭：遮它的字串值，或陣列裡的每個字串。數字、`true`、`false`、`null`、物件和巢狀陣列不動。
+      - 鍵名是標頭：遮它的字串值，或陣列裡的每個字串（巢狀陣列、物件裡的字串值也算）。數字、`true`、`false`、`null` 不動；值直接是物件時也不動。
       - 標頭寫在字串裡：遮到 `\n`、`\r` 跳脫或字串結尾。字串裡再包一層 JSON 時，換行是 `\\n`，分不出是不是資料裡的反斜線，所以遮到字串結尾。
   - email 前面緊接 JSON 跳脫（`\n`、`\u003c`）時只遮 email，跳脫保留，JSON 維持合法。跳脫後面直接接 `@`（`\n@functools.lru_cache`）不算 email。
   - 錯誤也走同一條管線：工具回 error、丟例外或 panic，訊息文字照樣遮蔽，格式是 `{"ok":false,"error":<訊息>}`。
