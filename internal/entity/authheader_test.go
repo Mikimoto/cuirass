@@ -35,6 +35,10 @@ func TestRedactAuthHeader(t *testing.T) {
 		{`{"KEY":{"type":"x"},"z":"w"}`, `{"KEY":{"type":"x"},"z":"w"}`},
 		{"preauthorization:\n  {\"KEY\":\"s3cr3t\",\"n\":1}\n", "preauthorization:\n  {\"KEY\":\"" + authMark + "\",\"n\":1}\n"},
 		{`{"KEY":["s3cr3t",{"KEY: s3cr3t":"s3cr3t"},"s3cr3t"]}`, `{"KEY":["` + authMark + `",{"KEY: ` + authMark + `":"` + authMark + `"},"` + authMark + `"]}`},
+		// 鍵名是一整句、又以標頭的名字結尾
+		{`{"invalid header 'KEY: Bearer s3cr3t': failed KEY": 3,"z":"w"}`, `{"invalid header 'KEY: ` + authMark + `": 3,"z":"w"}`},
+		{`{"KEY: Bearer s3cr3t KEY":"s3cr3t"}`, `{"KEY: ` + authMark + `":"` + authMark + `"}`},
+		{"start\n{\"KEY: s3cr3t /KEY\": 401}\nend", "start\n{\"KEY: " + authMark + "\": 401}\nend"},
 		{`{"KEY":[{"KEY: s3cr3t":1}],"z":"w"}`, `{"KEY":[{"KEY: ` + authMark + `":1}],"z":"w"}`},
 		{`{"KEY":[{"n":1,"a":"s3cr3t"}],"z":["w"]}`, `{"KEY":[{"n":1,"a":"` + authMark + `"}],"z":["w"]}`},
 		{`{"KEY":"","z":"w"}`, `{"KEY":"","z":"w"}`},

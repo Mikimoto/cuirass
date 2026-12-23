@@ -167,7 +167,8 @@ func authJSON(s string, i, end int, emit func(a, v, b int)) {
 					key = i
 				}
 			case depth == 0 && isName && i-len(authKey) >= a && isAuthKey(s[:i], i-len(authKey)):
-				key = i - len(authKey)
+				authText(s, a, i, true, emit) // 鍵名是一整句時,裡面也可能有標頭
+				key = i
 			default:
 				authText(s, a, i, true, emit)
 				if key >= 0 {
