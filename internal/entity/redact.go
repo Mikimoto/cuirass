@@ -90,12 +90,9 @@ func emailRule(inJSON func(i int) bool) lookRule {
 	}
 }
 
-// jsonLines 回報 doc 的第 i 個位元組在不在合法 JSON 裡:整段是 JSON,或它那一行是(JSONL)。
+// jsonLines 回報 doc 的第 i 個位元組那一行是不是合法 JSON(JSONL)。整段是 JSON 的情況由呼叫端先排除。
 // 要拿原文問:前面的規則或金鑰遮過之後,JSON 可能已經解析不了。一行只驗一次,所以 i 要大致遞增。
 func jsonLines(doc string) func(i int) bool {
-	if json.Valid([]byte(doc)) {
-		return func(int) bool { return true }
-	}
 	start, end, valid := 0, -1, false
 	return func(i int) bool {
 		if i < start || i > end {
@@ -313,7 +310,8 @@ func redactOrigins(doc, text string, org []int, isKey []bool, patterns []RedactP
 		patterns = defaultRedactPatterns
 	}
 	inJSON := func(int) bool { return true }
-	if strings.Contains(text, "@") && strings.Contains(text, `\`) { // 沒有反斜線就沒有跳脫,不用分
+	// 沒有反斜線就沒有跳脫;整段是 JSON 時每個位置答案都一樣。這兩種都不用記原文的位置。
+	if strings.Contains(text, "@") && strings.Contains(text, `\`) && !json.Valid([]byte(doc)) {
 		inJSON = jsonLines(doc)
 		if org == nil {
 			org = appendRange(make([]int, 0, len(text)), 0, len(text))
