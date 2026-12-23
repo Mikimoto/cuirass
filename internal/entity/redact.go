@@ -63,10 +63,18 @@ func isWord(r rune) bool {
 	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || isDigit(r) || r == '_'
 }
 
+// emailEscape 是 [A-Za-z0-9._%+-] 寫成 JSON 的 \u 跳脫。
+const emailEscape = `\\u00(?:2[5bBdDeE]|3[0-9]|[46][1-9a-fA-F]|[57][0-9aA]|5[fF])`
+
 // emailBefore 取代開頭的 \b,另外收兩種起點:
 //   - 底線:前一個 email 停在底線前時,下一個從底線開始。
 //   - JSON 跳脫(\n、\u003c)之後:跳脫的字母不算帳號,吃掉它 JSON 就解析不了。
+//
+// 帳號的字寫成跳脫(\u0061)時從反斜線開始,整個跳脫一起遮;反斜線本身被跳脫(\\u0061)就不是。
 func emailBefore(s string, i int) bool {
+	if s[i] == '\\' {
+		return jsonEscapeEnd(s, i+1) > 0
+	}
 	if jsonEscapeEnd(s, i) > 0 {
 		return false
 	}
@@ -157,7 +165,7 @@ var defaultRedactPatterns = []RedactPattern{
 		Name:    "email",
 		Replace: "[REDACTED:email]",
 		rule: lookRule{
-			re:     regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?P<la>\b|_)`),
+			re:     regexp.MustCompile(`(?:[A-Za-z0-9._%+-]|` + emailEscape + `)+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?P<la>\b|_)`),
 			before: emailBefore, skipAt: skipEmail, la: 1,
 		},
 	},

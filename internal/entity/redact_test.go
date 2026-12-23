@@ -143,6 +143,14 @@ func TestRedactTokenBoundary(t *testing.T) {
 		{`{"a":"x\nbob@corp.com_bak"}`, `{"a":"x\n[REDACTED:email]_bak"}`},
 		{`{"a":"\u003cbob@corp.com\u003e"}`, `{"a":"\u003c[REDACTED:email]\u003e"}`},
 		{`{"a":"C:\\nbob@corp.com"}`, `{"a":"C:\\[REDACTED:email]"}`},
+		// 帳號的字寫成 \u 跳脫也是帳號,連跳脫一起遮
+		{`{"a":"\u0061@example.com"}`, `{"a":"[REDACTED:email]"}`},
+		{`{"a":"bob\u0061@example.com"}`, `{"a":"[REDACTED:email]"}`},
+		{`{"a":"\u0062\u006Fb@example.com"}`, `{"a":"[REDACTED:email]"}`},
+		{`{"a":"x\n\u002b\u005f1@example.com"}`, `{"a":"x\n[REDACTED:email]"}`},
+		{`{"a":"\u003c\u0061@example.com\u003e"}`, `{"a":"\u003c[REDACTED:email]\u003e"}`},
+		{`{"a":"C:\\u0061@example.com"}`, `{"a":"C:\\[REDACTED:email]"}`},
+		{`{"a":"\u003c@example.com"}`, `{"a":"\u003c@example.com"}`},
 		// Python 的 decorator 不是 email
 		{`{"src":"import functools\n@functools.lru_cache\ndef f(): pass"}`, `{"src":"import functools\n@functools.lru_cache\ndef f(): pass"}`},
 		{`{"src":"\n@torch.no_grad()"}`, `{"src":"\n@torch.no_grad()"}`},
