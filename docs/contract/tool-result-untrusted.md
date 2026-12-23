@@ -1,6 +1,6 @@
 ---
 id: tool-result-untrusted
-tests: [TestRedactWithKeyFirstCount, TestRedactDetailsFallbackKeepsKeyRules, TestRedactDetailsFallbackLiteralKey, TestExecuteToolCall, TestToolExecPanicIsBlock, TestToolExecIsErrorSkipsCollect, TestToolExecContentMarshalPanic, TestToolExecRedactBeforeTruncate, TestTruncateBytes, TestRedact, TestRedactTokenBoundary, TestRedactAuthHeader, TestRedactAuthHeaderAmbiguousQuotes, TestRedactAuthHeaderJSONL, TestRedactAuthHeaderRandom, TestRedactAuthHeaderLinear, TestRedactCount, TestJSONSecret, TestUntrusted]
+tests: [TestRedactWithKeyFirstCount, TestRedactDetailsFallbackKeepsKeyRules, TestRedactDetailsFallbackLiteralKey, TestExecuteToolCall, TestToolExecPanicIsBlock, TestToolExecIsErrorSkipsCollect, TestToolExecContentMarshalPanic, TestToolExecRedactBeforeTruncate, TestTruncateBytes, TestRedact, TestRedactTokenBoundary, TestRedactAuthHeader, TestRedactAuthHeaderAmbiguousQuotes, TestRedactAuthHeaderJSONL, TestRedactAuthHeaderRandom, TestRedactAuthHeaderLinear, TestFindAuthOrder, TestRedactCount, TestJSONSecret, TestUntrusted]
 behaviors: [tool-result-redact, tool-result-untrusted, tool-result-size-limit]
 ---
 # 工具結果先遮機密、再截斷、最後包成不可信資料區塊才進模型

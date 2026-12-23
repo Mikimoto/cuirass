@@ -170,6 +170,9 @@ func authJSON(s string, i, end int, emit func(a, v, b int)) {
 				key = i - len(authKey)
 			default:
 				authText(s, a, i, true, emit)
+				if key >= 0 {
+					key = i // 鍵名裡可能遮過,下一個值從這裡之後算
+				}
 			}
 		}
 	}

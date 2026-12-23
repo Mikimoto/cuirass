@@ -34,6 +34,7 @@ func TestRedactAuthHeader(t *testing.T) {
 		{`{"KEY":true,"z":"w"}`, `{"KEY":true,"z":"w"}`},
 		{`{"KEY":{"type":"x"},"z":"w"}`, `{"KEY":{"type":"x"},"z":"w"}`},
 		{"preauthorization:\n  {\"KEY\":\"s3cr3t\",\"n\":1}\n", "preauthorization:\n  {\"KEY\":\"" + authMark + "\",\"n\":1}\n"},
+		{`{"KEY":["s3cr3t",{"KEY: s3cr3t":"s3cr3t"},"s3cr3t"]}`, `{"KEY":["` + authMark + `",{"KEY: ` + authMark + `":"` + authMark + `"},"` + authMark + `"]}`},
 		{`{"KEY":[{"KEY: s3cr3t":1}],"z":"w"}`, `{"KEY":[{"KEY: ` + authMark + `":1}],"z":"w"}`},
 		{`{"KEY":[{"n":1,"a":"s3cr3t"}],"z":["w"]}`, `{"KEY":[{"n":1,"a":"` + authMark + `"}],"z":["w"]}`},
 		{`{"KEY":"","z":"w"}`, `{"KEY":"","z":"w"}`},
@@ -273,5 +274,25 @@ func TestRedactAuthHeaderRandom(t *testing.T) {
 		if !isText && !json.Valid([]byte(out)) {
 			t.Fatalf("JSON 壞掉:\n%s\n→ %s", s, out)
 		}
+	}
+}
+
+// 遮蔽範圍要由前往後、不重疊,否則 Redact 會切到界外而當機。
+func TestFindAuthOrder(t *testing.T) {
+	parts := []string{`"authorization":`, `"authorization: x":`, `"authorization: x"`, "authorization:", "authorization: [", " ", "\n", `\n`, `\\n`, "[", "]", "{", "}", ",", `"`, "a", `"a":`, `"a"`,
+		`{"authorization":["x",{"authorization: y":"z"}]}`}
+	r := rand.New(rand.NewPCG(3, 4))
+	for range 50_000 {
+		s := ""
+		for range 1 + r.IntN(12) {
+			s += parts[r.IntN(len(parts))]
+		}
+		last := 0
+		findAuth(s, func(a, v, b int) {
+			if a < last || v < a || b <= v || b > len(s) {
+				t.Fatalf("findAuth(%q) 回報 [%d:%d:%d],前一段到 %d", s, a, v, b, last)
+			}
+			last = b
+		})
 	}
 }
