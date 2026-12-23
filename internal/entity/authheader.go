@@ -42,9 +42,9 @@ func findAuth(s string, emit func(a, v, b int)) {
 			return
 		}
 		at := i + m[0]
-		start := i + strings.LastIndexByte(s[i:at], '\n') + 1
+		start := strings.LastIndexByte(s[:at], '\n') + 1
 		end := indexFrom(s, at, '\n')
-		if i+m[1] <= end && (start == 0 || s[start-1] == '\n') && json.Valid([]byte(s[start:end])) {
+		if i+m[1] <= end && json.Valid([]byte(s[start:end])) {
 			authJSON(s, start, end, emit)
 			i = end
 			continue
@@ -60,7 +60,8 @@ func authText(s string, i, end int, inJSON bool, emit func(a, v, b int)) int {
 	if inJSON {
 		limit = end
 	}
-	done := i // 已經遮到這裡
+	done := i   // 已經遮到這裡
+	closer := 0 // 上次找到的 ],不重找
 	for i < end {
 		m := authHeader.FindStringIndex(s[i:limit])
 		if m == nil || i+m[0] >= end {
@@ -68,12 +69,29 @@ func authText(s string, i, end int, inJSON bool, emit func(a, v, b int)) int {
 		}
 		a, v := i+m[0], i+m[1]
 		i = v
-		if v < done || !isAuthKey(s, a) {
+		if !isAuthKey(s, a) {
 			continue
 		}
-		b := lineEnd(s, v, limit, inJSON)
-		if open := s[v:b]; strings.HasPrefix(open, "[") && !strings.Contains(open, "]") {
-			b = lineEnd(s, indexFrom(s[:limit], b, ']'), limit, inJSON) // 縮排過的陣列,值在後面幾行
+		b := done
+		if v >= done {
+			b = lineEnd(s, v, limit, inJSON)
+		}
+		if v < limit && s[v] == '[' { // 縮排過的陣列,值在後面幾行
+			if closer < v {
+				closer = indexFrom(s[:limit], v, ']')
+			}
+			if closer >= b {
+				b = lineEnd(s, closer, limit, inJSON)
+			}
+		}
+		if b == done {
+			continue
+		}
+		if v < done { // 鍵已經遮了,從下一行接著遮
+			a, v = done, done+1
+			if inJSON {
+				v++ // \n 是兩個字元
+			}
 		}
 		if w := strings.TrimRight(s[v:b], " \t\r"); w != "" {
 			emit(max(a, done), v, v+len(w))
@@ -150,7 +168,7 @@ func authJSON(s string, i, end int, emit func(a, v, b int)) {
 				}
 			case depth == 0 && isName && i-len(authKey) >= a && isAuthKey(s[:i], i-len(authKey)):
 				key = i - len(authKey)
-			case depth == 0:
+			default:
 				authText(s, a, i, true, emit)
 			}
 		}

@@ -33,6 +33,8 @@ func TestRedactAuthHeader(t *testing.T) {
 		{`{"KEY":[null, 1, "s3cr3t"],"z":"c"}`, `{"KEY":[null, 1, "` + authMark + `"],"z":"c"}`},
 		{`{"KEY":true,"z":"w"}`, `{"KEY":true,"z":"w"}`},
 		{`{"KEY":{"type":"x"},"z":"w"}`, `{"KEY":{"type":"x"},"z":"w"}`},
+		{"preauthorization:\n  {\"KEY\":\"s3cr3t\",\"n\":1}\n", "preauthorization:\n  {\"KEY\":\"" + authMark + "\",\"n\":1}\n"},
+		{`{"KEY":[{"KEY: s3cr3t":1}],"z":"w"}`, `{"KEY":[{"KEY: ` + authMark + `":1}],"z":"w"}`},
 		{`{"KEY":[{"n":1,"a":"s3cr3t"}],"z":["w"]}`, `{"KEY":[{"n":1,"a":"` + authMark + `"}],"z":["w"]}`},
 		{`{"KEY":"","z":"w"}`, `{"KEY":"","z":"w"}`},
 		{`{"a":"KEY: ","z":"w"}`, `{"a":"KEY: ","z":"w"}`},
@@ -123,6 +125,10 @@ func TestRedactAuthHeaderAmbiguousQuotes(t *testing.T) {
 		"headers = {\"KEY\":\n    token, \"KEY\":\n    \"Bearer s3cr3t\"}\n",
 		"h = {\"KEY\": [\n  \"Basic dXNl\"], \"KEY\":\n  \"Bearer s3cr3t\"}\n",
 		"\"KEY\"\n  : \"Bearer s3cr3t\"\n",
+		// 同一行的第二個標頭才是跨行陣列
+		"const h = { KEY: \"Basic dXNl\", \"KEY\": [\n  \"Basic s3cr3t\",\n] };\n",
+		"{ KEY: [\n  'Basic dXNl'\n], 'KEY': [\n  'Basic s3cr3t'\n] }\n",
+		`{"log":"{\"KEY\": \"Basic dXNl\", \"KEY\": [\n  \"Basic s3cr3t\"\n]}"}`,
 		// 標頭的陣列裡有巢狀的值
 		`{"KEY":["Basic dXNl",{"x":1},"Bearer s3cr3t"]}`,
 		`{"KEY":["Basic dXNl",["s3cr3t"],{"a":"s3cr3t"},"s3cr3t"]}`,
@@ -177,7 +183,7 @@ func TestRedactAuthHeaderLinear(t *testing.T) {
 	}
 	const size = 600_000
 	texts := []string{grow(size), "authorization" + strings.Repeat(" ", size), "authorization: " + strings.Repeat(`\`, size)}
-	for _, unit := range []string{"authorization: x\n", "authorization: [\n", "authorization:\n", "authorization:\nx ", "\"authorization\"\n", `authorization: `, `xauthorization: `, "xauthorization:\n", `"authorization":`, `"Authorization:" `, "{\"authorization\":\"a\"}\n", `authorization:\`, "authorization" + strings.Repeat(`\n`, 500)} {
+	for _, unit := range []string{"authorization: x\n", "authorization: [\n", "authorization: [ ", "authorization: [\n], ", "authorization:\n", "authorization:\nx ", "\"authorization\"\n", `authorization: `, `xauthorization: `, "xauthorization:\n", `"authorization":`, `"Authorization:" `, "{\"authorization\":\"a\"}\n", `authorization:\`, "authorization" + strings.Repeat(`\n`, 500)} {
 		body := strings.Repeat(unit, size/len(unit))
 		b, err := json.Marshal(map[string]string{"a": body})
 		if err != nil {
