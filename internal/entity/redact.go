@@ -16,6 +16,7 @@ type RedactPattern struct {
 	Name    string
 	Replace string
 	rule    lookRule
+	byJSON  func(inJSON func(i int) bool) lookRule // 有設時取代 rule:規則要知道某個位置在不在合法 JSON 裡
 }
 
 // NewRedactPattern 建立沒有 lookaround 的規則(呼叫端自訂規則用;expr 是 RE2 語法)。
@@ -71,31 +72,38 @@ const emailEscape = `\\u00(?:2[5bBdDeE]|3[0-9]|[46][1-9a-fA-F]|[57][0-9aA]|5[fF]
 // 後面緊接底線(a@b.com_bak)也算結尾。底線放在 la 組,不吃掉:緊接著的下一個 email(a@b.com_c@d.com)要從底線開始找。
 var emailRE = regexp.MustCompile(`(?:[A-Za-z0-9._%+-]|` + emailEscape + `)+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?P<la>\b|_)`)
 
-var (
-	emailText = lookRule{re: emailRE, before: emailBefore, skipAt: skipPunct, la: 1}
-	emailJSON = lookRule{re: emailRE, before: emailBeforeJSON, skipAt: skipEmail, la: 1}
-)
-
-// findEmail:\b、\n 只有在合法 JSON(整段或單獨一行)裡才是跳脫;純文字的 CORP\bob@corp.com,b 是帳號的一部分。
-// email 不跨行,所以可以一行一行找。
-func findEmail(s string, emit func(a, v, b int)) {
-	if !strings.Contains(s, "@") {
-		return
-	}
-	if json.Valid([]byte(s)) {
-		emailJSON.each(s, func(m []int) { emit(m[0], m[0], m[1]) })
-		return
-	}
-	for i := 0; i < len(s); {
-		end := indexFrom(s, i, '\n')
-		if line := s[i:end]; strings.Contains(line, "@") {
-			rule := emailText
-			if json.Valid([]byte(line)) {
-				rule = emailJSON
+// emailRule:\b、\n 只有在合法 JSON 裡才是跳脫;純文字的 CORP\bob@corp.com,b 是帳號的一部分。inJSON(i) 回答 s[i] 在不在合法 JSON 裡。
+func emailRule(inJSON func(i int) bool) lookRule {
+	return lookRule{re: emailRE, la: 1,
+		before: func(s string, i int) bool {
+			if inJSON(i) {
+				return emailBeforeJSON(s, i)
 			}
-			rule.each(line, func(m []int) { emit(i+m[0], i+m[0], i+m[1]) })
+			return emailBefore(s, i)
+		},
+		skipAt: func(s string, i int) int {
+			if inJSON(i) {
+				return skipEmail(s, i)
+			}
+			return skipPunct(s, i)
+		},
+	}
+}
+
+// jsonLines 回報 doc 的第 i 個位元組在不在合法 JSON 裡:整段是 JSON,或它那一行是(JSONL)。
+// 要拿原文問:前面的規則或金鑰遮過之後,JSON 可能已經解析不了。一行只驗一次,所以 i 要大致遞增。
+func jsonLines(doc string) func(i int) bool {
+	if json.Valid([]byte(doc)) {
+		return func(int) bool { return true }
+	}
+	start, end, valid := 0, -1, false
+	return func(i int) bool {
+		if i < start || i > end {
+			start = strings.LastIndexByte(doc[:i], '\n') + 1
+			end = indexFrom(doc, i, '\n')
+			valid = json.Valid([]byte(doc[start:end]))
 		}
-		i = end + 1
+		return valid
 	}
 }
 
@@ -196,7 +204,7 @@ var defaultRedactPatterns = []RedactPattern{
 	NewRedactPattern("github-token", `\bgh[pousr]_[A-Za-z0-9]{36,}\b`, "[REDACTED:api-key]"),
 	NewRedactPattern("aws-access-key-id", `\bAKIA[0-9A-Z]{16}\b`, "[REDACTED:api-key]"),
 	NewRedactPattern("gemini-key", `AIza[0-9A-Za-z_-]{35}`, "[REDACTED:gemini-key]"),
-	{Name: "email", Replace: "[REDACTED:email]", rule: lookRule{find: findEmail}},
+	{Name: "email", Replace: "[REDACTED:email]", byJSON: emailRule},
 
 	// 以下補上面漏掉的:\b 把底線當成字的一部分,x_ghp_…、AKIA…_old 對不到。
 	// 一定要放在最後,不能直接放寬上面的規則:放寬的規則先跑,會把別條要整段遮的內容切半
@@ -210,7 +218,7 @@ var defaultRedactPatterns = []RedactPattern{
 
 // RedactCount 是純函式:依序套用 patterns(nil = 預設)後回傳新字串與命中筆數。
 func RedactCount(text string, patterns []RedactPattern) (string, int) {
-	out, _, n := redactOrigins(text, nil, nil, patterns)
+	out, _, n := redactOrigins(text, text, nil, nil, patterns)
 	return out, n
 }
 
@@ -249,7 +257,7 @@ func RedactWith(text string, secrets SecretRedactor) (string, int) {
 	}
 	rb.WriteString(text[last:])
 	rorg = appendRange(rorg, last, len(text))
-	_, rorg, _ = redactOrigins(rb.String(), rorg, nil, nil)
+	_, rorg, _ = redactOrigins(text, rb.String(), rorg, nil, nil)
 	kept := make([]bool, len(text))
 	for _, o := range rorg {
 		if o >= 0 {
@@ -257,7 +265,7 @@ func RedactWith(text string, secrets SecretRedactor) (string, int) {
 		}
 	}
 
-	out, org, n := redactOrigins(text, appendRange(nil, 0, len(text)), isKey, nil)
+	out, org, n := redactOrigins(text, text, appendRange(nil, 0, len(text)), isKey, nil)
 	if n == 0 {
 		// 第一次沒命中:第二次多遮掉的原文(不是金鑰、第一次留著)每段連續的算一筆,才會寫稽核
 		keptA := make([]bool, len(text))
@@ -299,9 +307,17 @@ func appendRange(org []int, from, to int) []int {
 
 // redactOrigins 是規則遮蔽的主迴圈。org 非 nil 時與 text 等長,記每個位元組在原文的位置(-1 = 沒有來源):
 // 複製的文字與展開的組保留各自的來源,規則的替代文字沒有來源。isKey 非 nil 時,每個位元組都來自金鑰的匹配跳過。
-func redactOrigins(text string, org []int, isKey []bool, patterns []RedactPattern) (string, []int, int) {
+// doc 是原文,org 的位置指向它。
+func redactOrigins(doc, text string, org []int, isKey []bool, patterns []RedactPattern) (string, []int, int) {
 	if patterns == nil {
 		patterns = defaultRedactPatterns
+	}
+	inJSON := func(int) bool { return true }
+	if strings.Contains(text, "@") && strings.Contains(text, `\`) { // 沒有反斜線就沒有跳脫,不用分
+		inJSON = jsonLines(doc)
+		if org == nil {
+			org = appendRange(make([]int, 0, len(text)), 0, len(text))
+		}
 	}
 	out, count := text, 0
 	for _, p := range patterns {
@@ -309,7 +325,11 @@ func redactOrigins(text string, org []int, isKey []bool, patterns []RedactPatter
 		var no []int
 		last, hit := 0, false
 		src, so := out, org
-		p.rule.each(src, func(m []int) {
+		rule := p.rule
+		if p.byJSON != nil {
+			rule = p.byJSON(func(i int) bool { return so == nil || so[i] < 0 || inJSON(so[i]) })
+		}
+		rule.each(src, func(m []int) {
 			if isKey != nil && allKey(so[m[0]:m[1]], isKey) {
 				return
 			}

@@ -266,6 +266,27 @@ func within(t *testing.T, limit time.Duration, f func()) time.Duration {
 	return d
 }
 
+// 是不是 JSON 要看原文:金鑰或前面的規則先把 JSON 遮壞時,\n 仍是換行。
+func TestRedactEmailJSONByOriginal(t *testing.T) {
+	key := func(k string) SecretRedactor { return SecretReplacer([]string{k}) }
+	for _, c := range []struct {
+		in   string
+		key  string
+		want string
+		n    int
+	}{
+		{`{"t":12345,"d":"x\n@pytest.fixture\ny"}`, "12345", `{"t":[REDACTED],"d":"x\n@pytest.fixture\ny"}`, 0},
+		{`{"t":12345,"d":"x\nbob@corp.com"}`, "12345", `{"t":[REDACTED],"d":"x\n[REDACTED:email]"}`, 1},
+		{"a\n" + `{"t":12345,"d":"x\n@pytest.fixture"}`, "12345", "a\n" + `{"t":[REDACTED],"d":"x\n@pytest.fixture"}`, 0},
+		{`{"env":"PASSWORD=","m":"x\n@functools.lru_cache"}`, "none", `{"env":"PASSWORD=[REDACTED:env]m":"x\n@functools.lru_cache"}`, 1},
+		{`CORP\bob@corp.com 12345`, "12345", `CORP\[REDACTED:email] [REDACTED]`, 1},
+	} {
+		if got, n := RedactWith(c.in, key(c.key)); got != c.want || n != c.n {
+			t.Errorf("RedactWith(%q) = %q, %d,要 %q, %d", c.in, got, n, c.want, c.n)
+		}
+	}
+}
+
 func TestRedactCountFixes(t *testing.T) {
 	t.Run("env-secret 不是二次方", func(t *testing.T) {
 		within(t, 200*time.Millisecond, func() { RedactCount(strings.Repeat("A", 100000), nil) })
