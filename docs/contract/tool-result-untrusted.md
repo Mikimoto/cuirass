@@ -1,6 +1,6 @@
 ---
 id: tool-result-untrusted
-tests: [TestRedactWithKeyFirstCount, TestRedactDetailsFallbackKeepsKeyRules, TestRedactDetailsFallbackLiteralKey, TestExecuteToolCall, TestToolExecPanicIsBlock, TestToolExecIsErrorSkipsCollect, TestToolExecContentMarshalPanic, TestToolExecRedactBeforeTruncate, TestTruncateBytes, TestRedact, TestRedactCount, TestJSONSecret, TestUntrusted]
+tests: [TestRedactWithKeyFirstCount, TestRedactDetailsFallbackKeepsKeyRules, TestRedactDetailsFallbackLiteralKey, TestExecuteToolCall, TestToolExecPanicIsBlock, TestToolExecIsErrorSkipsCollect, TestToolExecContentMarshalPanic, TestToolExecRedactBeforeTruncate, TestTruncateBytes, TestRedact, TestRedactTokenBoundary, TestRedactAuthHeader, TestRedactAuthHeaderAmbiguousQuotes, TestRedactAuthHeaderJSONL, TestRedactAuthHeaderRandom, TestRedactAuthHeaderLinear, TestFindAuthOrder, TestRedactCount, TestJSONSecret, TestUntrusted]
 behaviors: [tool-result-redact, tool-result-untrusted, tool-result-size-limit]
 ---
 # 工具結果先遮機密、再截斷、最後包成不可信資料區塊才進模型
@@ -13,6 +13,21 @@ behaviors: [tool-result-redact, tool-result-untrusted, tool-result-size-limit]
   - 無法序列化（含序列化時 panic），結果改成 `{"ok":false,"error":"工具結果無法序列化"}`，`IsError` 為 true，原內容不外流。
 - 遮蔽：
   - 預設規則遮私鑰、`NAME=值` 的環境變數秘密、JSON 鍵名以 key / token / secret / password / passwd / pwd 結尾的字串值、`Authorization` 類標頭、連線字串帳密、JWT、Slack、Anthropic、OpenAI、GitHub、AWS、Gemini 的 token 與 email。
+  - 前後緊接底線的機密照樣遮（`x_ghp_…`、`AKIA…_old`、`my_sk-…`、`a@b.com_bak`、`HTTP_AUTHORIZATION: …`）。GitHub、AWS 的 token 前後緊接英數字也遮。`sk-` 前面緊接英數字時不遮（`\n` 這類 JSON 跳脫的字母不算），否則 `task-…`、`disk-…` 這類一般文字會被誤遮。
+  - 鍵名以 `authorization` 結尾、前面是底線、連字號或非英數字的都算 `Authorization` 類標頭（`Authorization`、`Proxy-Authorization`、`HTTP_AUTHORIZATION`、`x_authorization`）。
+    - 寧可多遮。引號配對光看前後文分不出來，所以不看引號：從值開始遮到行尾，只留開頭的引號。同一行後面的普通文字（`curl -H "Authorization: …"` 後面的網址）也會遮掉。
+    - 冒號後面沒有值時，下一個有內容的行當成值，遮到那一行的行尾；那一行如果以另一個標頭的鍵結尾，它在下一行的值也遮。值以 `[` 開頭、那一行沒有 `]` 時，遮到有 `]` 的那一行；找不到就遮到文字結尾。同一行的每個標頭都照這條算。
+    - 整段文字或鍵所在的那一行（JSONL）是合法 JSON 時，值不會超出 JSON 字串，遮完仍是合法 JSON：
+      - 鍵名是標頭：遮它的字串值，或陣列裡的每個字串（巢狀陣列、物件裡的字串值也算）。數字、`true`、`false`、`null` 不動；值直接是物件時也不動。
+      - 標頭寫在字串裡：遮到 `\n`、`\r` 跳脫或字串結尾。字串裡再包一層 JSON 時，換行是 `\\n`，分不出是不是資料裡的反斜線，所以遮到字串結尾。
+    - 已知不遮的寫法：
+      - 用等號的 `Authorization="…"`、Ruby 的 `=>`、Python 的 tuple。
+      - 值折到第二行時的第二行；YAML 的 `>-`；開頭的引號後面馬上換行。
+      - 跨行的 Go `[]string{`，以及前面某個元素含 `]` 的跨行陣列，後面幾行的值。
+      - 冒號寫在 JSON 鍵名裡（`{"Authorization:":"…"}`），或鍵、冒號寫成 `\u` 跳脫。
+      - 名稱和值分開寫（`{"name":"Authorization","value":"…"}`、`["Authorization","…"]`、`Set("Authorization", "…")`）。
+      - 鍵和冒號之間隔著 Markdown 的 `*`、反引號、終端機顏色碼或括號說明（`**Authorization**: …`）。
+  - email 前面緊接 JSON 跳脫（`\n`、`\u003c`）時只遮 email，跳脫保留，JSON 維持合法。跳脫後面直接接 `@`（`\n@functools.lru_cache`）不算 email。帳號的字寫成 `\u` 跳脫（`\u0061@example.com`）時連跳脫一起遮；`@` 或網域寫成跳脫時不遮。
   - 錯誤也走同一條管線：工具回 error、丟例外或 panic，訊息文字照樣遮蔽，格式是 `{"ok":false,"error":<訊息>}`。
   - 有遮蔽時寫一筆稽核 `redacted`，`Count` 是命中筆數；沒命中不寫。金鑰先換成 `[REDACTED]` 之後規則才遮到的內容也算遮蔽（例如帳號含 `@`、又剛好是金鑰的連線字串，密碼要等帳號換掉後才對得上規則）：原文上的規則沒命中、只有這種遮蔽時，`Count` 是多遮掉的段數，照樣寫稽核。
   - 成功結果的 `ToolExecResult.Details` 也經過同一組遮蔽；`IsError` 時是 nil。遮蔽後仍是合法 JSON：金鑰值切到數字或 `true`/`false`/`null` 時，命中的值換成字串 `[REDACTED]`，其他欄位保留。依鍵名的規則（例如 `"password":"…"`）照樣生效；遮蔽後仍解析不了就整份丟掉（nil）。
