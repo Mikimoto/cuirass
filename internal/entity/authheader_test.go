@@ -14,6 +14,12 @@ const authMark = "[REDACTED:auth-header]"
 
 var authKeys = []string{"Authorization", "HTTP_AUTHORIZATION", "x_Proxy-Authorization"}
 
+// redactRules 只跑規則,不含整行遮。
+func redactRules(s string) string {
+	out, _ := RedactCount(s, defaultRedactPatterns)
+	return out
+}
+
 func TestRedactAuthHeader(t *testing.T) {
 	for _, c := range []struct{ in, want string }{
 		// 一般文字:遮到行尾,只留開頭的引號
@@ -58,17 +64,17 @@ func TestRedactAuthHeader(t *testing.T) {
 	} {
 		for _, key := range authKeys {
 			in, want := strings.ReplaceAll(c.in, "KEY", key), strings.ReplaceAll(c.want, "KEY", key)
-			if out := Redact(in); out != want {
+			if out := redactRules(in); out != want {
 				t.Errorf("Redact(%s)\n  = %s\n要 %s", in, out, want)
 			}
 		}
 	}
-	if out := Redact("preauthorization: required"); out != "preauthorization: required" {
+	if out := redactRules("preauthorization: required"); out != "preauthorization: required" {
 		t.Errorf("誤遮:%s", out)
 	}
-	// 整個值是設定的金鑰時照樣算一筆,才會寫稽核
-	if _, n := RedactWith("Authorization: tok-9f8e7d6c5b", SecretReplacer([]string{"tok-9f8e7d6c5b"})); n != 1 {
-		t.Errorf("Count = %d,要 1", n)
+	// 整個值是設定的金鑰時標頭照樣算一筆,整行遮再算一筆
+	if _, n := RedactWith("Authorization: tok-9f8e7d6c5b", SecretReplacer([]string{"tok-9f8e7d6c5b"})); n != 2 {
+		t.Errorf("Count = %d,要 2", n)
 	}
 }
 
@@ -140,12 +146,13 @@ func TestRedactAuthHeaderAmbiguousQuotes(t *testing.T) {
 	} {
 		for _, key := range authKeys {
 			in := strings.ReplaceAll(c, "KEY", key)
-			out := Redact(in)
-			if strings.Contains(out, "s3cr3t") || strings.Contains(out, "dXNl") {
-				t.Errorf("Redact(%s)\n  = %s", in, out)
-			}
-			if json.Valid([]byte(in)) && !json.Valid([]byte(out)) {
-				t.Errorf("JSON 壞掉:%s → %s", in, out)
+			for _, out := range []string{redactRules(in), Redact(in)} {
+				if strings.Contains(out, "s3cr3t") || strings.Contains(out, "dXNl") {
+					t.Errorf("%s\n  = %s", in, out)
+				}
+				if json.Valid([]byte(in)) && !json.Valid([]byte(out)) {
+					t.Errorf("JSON 壞掉:%s → %s", in, out)
+				}
 			}
 		}
 	}
@@ -164,14 +171,16 @@ func TestRedactAuthHeaderJSONL(t *testing.T) {
 		texts = append(texts, b.String())
 	}
 	for _, s := range texts {
-		in, out := strings.Split(s, "\n"), strings.Split(Redact(s), "\n")
-		if len(in) != len(out) {
-			t.Fatalf("行數變了:%q → %q", s, out)
-		}
-		for i := range in {
-			before := strings.TrimRight(strings.Join(in[:i], "\n"), " \n")
-			if json.Valid([]byte(in[i])) && !json.Valid([]byte(out[i])) && !strings.HasSuffix(before, ":") {
-				t.Fatalf("第 %d 行壞掉:%q → %q", i+1, s, out[i])
+		for _, red := range []string{redactRules(s), Redact(s)} {
+			in, out := strings.Split(s, "\n"), strings.Split(red, "\n")
+			if len(in) != len(out) {
+				t.Fatalf("行數變了:%q → %q", s, out)
+			}
+			for i := range in {
+				before := strings.TrimRight(strings.Join(in[:i], "\n"), " \n")
+				if json.Valid([]byte(in[i])) && !json.Valid([]byte(out[i])) && !strings.HasSuffix(before, ":") {
+					t.Fatalf("第 %d 行壞掉:%q → %q", i+1, s, out[i])
+				}
 			}
 		}
 	}
@@ -271,7 +280,10 @@ func TestRedactAuthHeaderRandom(t *testing.T) {
 			s = js(map[string]any{"out": s, "ok": true})
 			isText = false
 		}
-		out := Redact(s)
+		out, full := redactRules(s), Redact(s)
+		if strings.Contains(full, secret) || !isText && !json.Valid([]byte(full)) {
+			t.Fatalf("整行遮:機密外洩或 JSON 壞掉:\n%s\n→ %s", s, full)
+		}
 		if strings.Contains(out, secret) || layers < 2 && !strings.Contains(out, "keep") { // JSON 包 JSON 時會遮到字串結尾
 			t.Fatalf("機密外洩或遮過頭:\n%s\n→ %s", s, out)
 		}

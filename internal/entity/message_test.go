@@ -12,7 +12,7 @@ func TestStringifyLineSeparators(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{"API_KEY=\u2028hunter2hunter2", `{"out":"API_KEY=` + "\u2028" + `[REDACTED:env]"}`},
 		{"API_KEY=\u2029hunter2hunter2", `{"out":"API_KEY=` + "\u2029" + `[REDACTED:env]"}`},
-		{"Authorization:\u2028Bearer abcdef123", `{"out":"Authorization:` + "\u2028" + `[REDACTED:auth-header]"}`},
+		{"Authorization:\u2028Bearer abcdef123", `{"out":"[REDACTED:auth-line]"}`},
 	} {
 		b, err := Stringify(map[string]string{"out": tc.in})
 		if err != nil {

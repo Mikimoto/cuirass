@@ -19,6 +19,12 @@
 8. [ ] **沙箱的資源上限**：限制工具的記憶體、CPU 與 process 數。`docs/contract/tool-sandbox.md` 已寫明現在不設 rlimit。參考 AGT `agent-governance-python/agent-sandbox/src/agent_sandbox/docker_provider/provider.py:1129-1152`。
 9. [ ] **非同步核准**：有實際需求再做。參考 AGT `policy-engine/spec/SPECIFICATION.md:452-458`（只看過規格）。
 
+## 機密遮蔽的後續
+
+- [ ] **`password: 值` 這類寫法**：`password: hunter2`、`db_password = "hunter2"`、`--password hunter2` 現在不遮，只有 `NAME=值` 與 JSON 鍵名有規則。只遮值，不整行遮。
+- [ ] **工具 HTTP 錯誤的長度上限**：連到的主機回傳很長又格式錯誤的轉址時，錯誤訊息可達數 MB，沒先限制長度就進遮蔽（`internal/repository/http.go` 的 `httpErr`）。provider 錯誤已有 64 KiB 上限。
+- [ ] **JSON 包 JSON 時，帳號的字寫成 `\\u0062` 的 email**：只遮到跳脫後面的部分。
+
 ## 不做
 
 - 影子模式、只記不擋、可關閉的稽核、失敗時放行：等於關閉防護的開關，違反守則。

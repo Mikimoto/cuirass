@@ -213,8 +213,15 @@ var defaultRedactPatterns = []RedactPattern{
 	NewRedactPattern("aws-access-key-id", `AKIA[0-9A-Z]{16}`, "[REDACTED:api-key]"),
 }
 
-// RedactCount 是純函式:依序套用 patterns(nil = 預設)後回傳新字串與命中筆數。
+// RedactCount 是純函式:依序套用 patterns 後回傳新字串與命中筆數。nil = 預設規則,再加上整行遮(authLines)。
 func RedactCount(text string, patterns []RedactPattern) (string, int) {
+	if patterns == nil {
+		if line := authLines(text); line != nil {
+			out, org, n := redactOrigins(text, text, appendRange(make([]int, 0, len(text)), 0, len(text)), nil, nil)
+			out, lines := hideAuthLines(out, org, line)
+			return out, n + lines
+		}
+	}
 	out, _, n := redactOrigins(text, text, nil, nil, patterns)
 	return out, n
 }
@@ -281,9 +288,11 @@ func RedactWith(text string, secrets SecretRedactor) (string, int) {
 	}
 	hide := func(i int) bool { o := org[i]; return o >= 0 && (isKey[o] || !kept[o]) }
 	var b strings.Builder
+	var no []int
 	for i := 0; i < len(out); {
 		if !hide(i) {
 			b.WriteByte(out[i])
+			no = append(no, org[i])
 			i++
 			continue
 		}
@@ -291,6 +300,13 @@ func RedactWith(text string, secrets SecretRedactor) (string, int) {
 			i++
 		}
 		b.WriteString("[REDACTED]")
+		for range len("[REDACTED]") {
+			no = append(no, -1)
+		}
+	}
+	if line := authLines(text); line != nil {
+		out, lines := hideAuthLines(b.String(), no, line)
+		return out, n + lines
 	}
 	return b.String(), n
 }
