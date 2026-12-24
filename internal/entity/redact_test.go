@@ -143,6 +143,13 @@ func TestRedactTokenBoundary(t *testing.T) {
 		{`{"a":"x\nbob@corp.com_bak"}`, `{"a":"x\n[REDACTED:email]_bak"}`},
 		{`{"a":"\u003cbob@corp.com\u003e"}`, `{"a":"\u003c[REDACTED:email]\u003e"}`},
 		{`{"a":"C:\\nbob@corp.com"}`, `{"a":"C:\\[REDACTED:email]"}`},
+		// 不是 JSON 時,反斜線後面的字母是帳號,不是跳脫
+		{`user CORP\bob@corp.com failed`, `user CORP\[REDACTED:email] failed`},
+		{`user CORP\b@corp.com failed`, `user CORP\[REDACTED:email] failed`},
+		{`C:\u003c@corp.com`, `C:\[REDACTED:email]`},
+		{`CORP\bob\u0061@corp.com`, `CORP\[REDACTED:email]`},
+		// JSONL 夾著純文字:每一行各自判斷
+		{"CORP\\bob@corp.com\n" + `{"a":"x\nbob@corp.com"}` + "\nCORP\\n@corp.com", "CORP\\[REDACTED:email]\n" + `{"a":"x\n[REDACTED:email]"}` + "\nCORP\\[REDACTED:email]"},
 		// 帳號的字寫成 \u 跳脫也是帳號,連跳脫一起遮
 		{`{"a":"\u0061@example.com"}`, `{"a":"[REDACTED:email]"}`},
 		{`{"a":"bob\u0061@example.com"}`, `{"a":"[REDACTED:email]"}`},
@@ -257,6 +264,27 @@ func within(t *testing.T, limit time.Duration, f func()) time.Duration {
 		t.Fatalf("花了 %v,超過 %v", d, limit)
 	}
 	return d
+}
+
+// 是不是 JSON 要看原文:金鑰或前面的規則先把 JSON 遮壞時,\n 仍是換行。
+func TestRedactEmailJSONByOriginal(t *testing.T) {
+	key := func(k string) SecretRedactor { return SecretReplacer([]string{k}) }
+	for _, c := range []struct {
+		in   string
+		key  string
+		want string
+		n    int
+	}{
+		{`{"t":12345,"d":"x\n@pytest.fixture\ny"}`, "12345", `{"t":[REDACTED],"d":"x\n@pytest.fixture\ny"}`, 0},
+		{`{"t":12345,"d":"x\nbob@corp.com"}`, "12345", `{"t":[REDACTED],"d":"x\n[REDACTED:email]"}`, 1},
+		{"a\n" + `{"t":12345,"d":"x\n@pytest.fixture"}`, "12345", "a\n" + `{"t":[REDACTED],"d":"x\n@pytest.fixture"}`, 0},
+		{`{"env":"PASSWORD=","m":"x\n@functools.lru_cache"}`, "none", `{"env":"PASSWORD=[REDACTED:env]m":"x\n@functools.lru_cache"}`, 1},
+		{`CORP\bob@corp.com 12345`, "12345", `CORP\[REDACTED:email] [REDACTED]`, 1},
+	} {
+		if got, n := RedactWith(c.in, key(c.key)); got != c.want || n != c.n {
+			t.Errorf("RedactWith(%q) = %q, %d,要 %q, %d", c.in, got, n, c.want, c.n)
+		}
+	}
 }
 
 func TestRedactCountFixes(t *testing.T) {
