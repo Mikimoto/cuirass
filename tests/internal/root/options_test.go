@@ -20,6 +20,7 @@ func (testSink) Write(AuditEvent) bool { return true }
 // 根 struct 自己也不得有零值欄位:新增欄位沒在這裡填就失敗,逼著同時補轉換。
 func TestOptionsConvertAllFields(t *testing.T) {
 	o := AgentOptions{
+		Name:            "n",
 		Providers:       []*Provider{NewStubProvider(StubOptions{})},
 		InitialProvider: "stub",
 		System:          func() string { return "s" },

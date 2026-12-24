@@ -12,6 +12,7 @@ import (
 // ToolRun 是交給 ToolRunner 的一次工具呼叫。
 type ToolRun struct {
 	Agent string
+	Turn  int // 發出這次呼叫的輪次;runner 寫稽核時填
 	Def   entity.ToolDef
 	Args  map[string]any // 深複本
 	Ctx   entity.ToolCtx // 已套好閘門

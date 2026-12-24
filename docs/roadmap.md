@@ -7,7 +7,7 @@
 ## 先做
 
 1. [x] **機密遮蔽的邊界**：`x_ghp_…`、`AKIA…_old`、`HTTP_AUTHORIZATION: …` 這類前後緊接底線的機密以前會漏。參考 AGT `agent-governance-python/agent-os/src/agent_os/credential_redactor.py:100-103`。
-2. [ ] **稽核串得起來**：每筆稽核加序號、輪次與 session 編號；agent 名稱可設定，現在寫死 `main`（`internal/usecase/agent.go`）。參考 AGT `GOV/audit_backends.py:162-177`。
+2. [x] **稽核串得起來**：每筆稽核有執行編號（每次 `New` 一個）、序號與輪次；agent 名稱可設定。參考 AGT `GOV/audit_backends.py:162-177`。
 3. [ ] **同意紀錄寫明誰同意**：`Consent` 能回報核准者，寫進 `consent_granted`、`consent_denied`。`docs/contract/tool-consent.md` 的原因段要求查得到，現在查不到。參考 AGT `GOV/govern.py:749-760`。
 4. [ ] **fuzz 測試**：從機密遮蔽、連結清理、路徑檢查、串流解析開始，現在是 0 個。參考 AGT `agent-governance-python/fuzz/`。
 

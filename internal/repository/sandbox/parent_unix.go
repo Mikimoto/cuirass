@@ -428,7 +428,7 @@ func clearRoot(root *os.Root) error {
 // record 寫一筆稽核;寫不進去(含 panic)不影響結果。
 func (r *runner) record(kind string, tr usecase.ToolRun) {
 	defer func() { _ = recover() }()
-	r.audit.Write(entity.AuditEvent{Kind: kind, Tool: tr.Def.Name, Agent: tr.Agent})
+	r.audit.Write(entity.AuditEvent{Kind: kind, Tool: tr.Def.Name, Agent: tr.Agent, Turn: tr.Turn})
 }
 
 // headBuf 只留 stdout、stderr 的前 outHead bytes(不進結果)。

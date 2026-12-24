@@ -252,14 +252,21 @@ func TestHostCallAudit(t *testing.T) {
 		_, emptyErr = tc.Host(context.Background(), "empty", map[string]any{"order": "C3"})
 	}), hcs, LimitsOptions{})
 	want := []entity.AuditEvent{
-		{Kind: "host_call", Tool: "t", Agent: "main", Name: "refund", Args: map[string]any{"order": "A1"}},
-		{Kind: "host_call", Tool: "t", Agent: "main", Name: "lookup", Args: map[string]any{"order": "B2"}, Reason: "error"},
-		{Kind: "host_call", Tool: "t", Agent: "main", Name: "empty", Args: map[string]any{"order": "C3"}, Reason: "error"},
+		{Kind: "host_call", Seq: 2, Turn: 1, Tool: "t", Agent: "main", Name: "refund", Args: map[string]any{"order": "A1"}},
+		{Kind: "host_call", Seq: 3, Turn: 1, Tool: "t", Agent: "main", Name: "lookup", Args: map[string]any{"order": "B2"}, Reason: "error"},
+		{Kind: "host_call", Seq: 4, Turn: 1, Tool: "t", Agent: "main", Name: "empty", Args: map[string]any{"order": "C3"}, Reason: "error"},
 	}
 	if emptyErr == nil || emptyErr.Error() != "" {
 		t.Fatal(emptyErr)
 	}
-	if got := audit.of("host_call"); !reflect.DeepEqual(got, want) {
+	got := audit.of("host_call")
+	for i := range got { // 執行編號每次不同
+		if got[i].Run == "" {
+			t.Errorf("沒有執行編號:%+v", got[i])
+		}
+		got[i].Run = ""
+	}
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("%+v", got)
 	}
 }

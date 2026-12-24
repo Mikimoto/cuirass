@@ -106,6 +106,8 @@ func (p *Provider) MaxTokens() int     { return p.p.MaxTokens() }
 
 // AgentOptions 欄位意義與併發、時序約定同 internal 的 usecase.AgentOptions。
 type AgentOptions struct {
+	// Name 是 agent 名稱,寫進稽核、事件、ConsentRequest 與 HostCallInfo;"" = "main"。只能用英數、底線、連字號,最長 64 字。
+	Name            string
 	Providers       []*Provider
 	InitialProvider string // "" = Providers[0]
 	System          func() string
@@ -153,6 +155,7 @@ func (o AgentOptions) toInternal() usecase.AgentOptions {
 		}
 	}
 	return usecase.AgentOptions{
+		Name:      o.Name,
 		Providers: ps, InitialProvider: o.InitialProvider, System: o.System, Tools: o.Tools, Policy: o.Policy,
 		Audit: o.Audit, Masking: o.Masking, Rewrite: o.Rewrite, Verifiers: o.Verifiers, LeakSources: o.LeakSources,
 		LeakAllow: o.LeakAllow, TurnTimeout: o.TurnTimeout, Restore: o.Restore, NumberUnits: o.NumberUnits, Consent: o.Consent,

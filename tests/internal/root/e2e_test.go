@@ -175,7 +175,19 @@ func runGoScenario(t *testing.T) []byte {
 		if err := agent.Prompt(ctx, p); err != nil {
 			t.Fatal(err)
 		}
+	} // 執行編號每次不同,對照檔也早於這三個欄位:先驗,再清掉
+	mu.Lock()
+	defer mu.Unlock()
+	last := 0
+	for i := range audit {
+		e := &audit[i]
+		if e.Run != agent.RunID() || e.Seq != uint64(i+1) || e.Turn < max(last, 1) || e.Turn > 3 {
+			t.Errorf("第 %d 筆稽核:%+v", i, *e)
+		}
+		last = e.Turn
+		e.Run, e.Seq, e.Turn = "", 0, 0
 	}
+
 	agent.Dispose()
 	mu.Lock()
 	defer mu.Unlock()

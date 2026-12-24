@@ -7,8 +7,14 @@ import (
 
 // AuditEvent 是稽核事件。字串欄位空字串 = 不寫;
 // Args 為 nil = 不寫;Count 為 nil = 不寫(0 也要寫成 count: 0,所以用指標)。
+//
+// Run、Seq、Turn、Agent 由框架填(契約 audit-log):Run 是 Agent.RunID();Seq 在同一個 Run 裡從 1 遞增,寫入失敗也用掉一個;
+// Turn 從 1 開始,0 = 不屬於任何一輪。
 type AuditEvent struct {
 	Kind   string         `json:"kind"`
+	Run    string         `json:"run,omitempty"`
+	Seq    uint64         `json:"seq,omitempty"`
+	Turn   int            `json:"turn,omitempty"`
 	Tool   string         `json:"tool,omitempty"`
 	Args   map[string]any `json:"args,omitempty"`
 	Host   string         `json:"host,omitempty"`

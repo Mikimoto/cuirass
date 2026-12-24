@@ -1,7 +1,7 @@
 ---
 id: audit-log
-tests: [TestExecuteToolCall, TestEgressBlockAuditedViaRoot, TestRunTurn, TestResolveProviderPrivacy, TestCreateProviderLocalOverrideErrors, TestFileAudit, TestAuditFilePerms, TestAuditFileSymlinkRefused, TestAuditFileFiltersArgs, TestAuditFileNonFiniteNumbers, TestAuditFileOptionalFields, TestAuditFileWritesName, TestAuditFileConcurrent, TestAuditFileFIFORefused, TestAuditFileFIFOWithReaderRefused, TestAuditFileWarnReentrant, TestAuditFileNoNofollowRefuses, TestAuditFileSurvivesChmod, TestAuditFileReopensReplaced, TestAuditFileWarnsAgainAfterRecovery, TestAuditFileSurvivesUnreachableDir, TestAuditFileRepairsModeOnOpen, TestAuditFileChmodRace, TestAuditFileRejectsHardlink, TestAuditFileClose, TestSandboxToolCannotChmod, TestFilterAuditArgs, TestAgent, TestAgentRegistrationChecks, TestAgentToolDefCopied, TestToolExecAbortBeforeExecute, TestToolExecAuditHaltEvent, TestFSReaderBlocksEscape, TestFSReadAuditDefaultHalt, TestFSReadViaRoot, TestBlockAuditPanicSink, TestPrivacyOverrideAuditPanicSink, TestFSWriterBlocksEscape, TestFSWriterValidity, TestFSWriterAuditsSuccess, TestConsentGrantedRuns, TestConsentDeniedReasons, TestConsentGrantedAuditFailHalts, TestFSWriteAuditHaltsByDefault]
-behaviors: [audit-events, audit-declared-args-only, audit-file-safe]
+tests: [TestExecuteToolCall, TestEgressBlockAuditedViaRoot, TestRunTurn, TestResolveProviderPrivacy, TestCreateProviderLocalOverrideErrors, TestFileAudit, TestAuditFilePerms, TestAuditFileSymlinkRefused, TestAuditFileFiltersArgs, TestAuditFileNonFiniteNumbers, TestAuditFileOptionalFields, TestAuditFileWritesName, TestAuditFileRunFields, TestAuditFileKeepsNames, TestAuditRunSeq, TestAuditSeqGapOnFailure, TestAuditTurnFollowsCall, TestAgentName, TestAuditFileConcurrent, TestAuditFileFIFORefused, TestAuditFileFIFOWithReaderRefused, TestAuditFileWarnReentrant, TestAuditFileNoNofollowRefuses, TestAuditFileSurvivesChmod, TestAuditFileReopensReplaced, TestAuditFileWarnsAgainAfterRecovery, TestAuditFileSurvivesUnreachableDir, TestAuditFileRepairsModeOnOpen, TestAuditFileChmodRace, TestAuditFileRejectsHardlink, TestAuditFileClose, TestSandboxToolCannotChmod, TestFilterAuditArgs, TestAgent, TestAgentRegistrationChecks, TestAgentToolDefCopied, TestToolExecAbortBeforeExecute, TestToolExecAuditHaltEvent, TestFSReaderBlocksEscape, TestFSReadAuditDefaultHalt, TestFSReadViaRoot, TestBlockAuditPanicSink, TestPrivacyOverrideAuditPanicSink, TestFSWriterBlocksEscape, TestFSWriterValidity, TestFSWriterAuditsSuccess, TestConsentGrantedRuns, TestConsentDeniedReasons, TestConsentGrantedAuditFailHalts, TestFSWriteAuditHaltsByDefault]
+behaviors: [audit-events, audit-correlation, audit-declared-args-only, audit-file-safe]
 ---
 # 稽核記錄關鍵事件，只記工具宣告的參數，檔案稽核安全落地
 
@@ -28,6 +28,12 @@ behaviors: [audit-events, audit-declared-args-only, audit-file-safe]
   - 最終輸出被攔下：`output_block`。
   - 工具結果裡的機密被遮蔽：`redacted`（`Count` 是遮蔽個數，不記內容）。
   - `halt` 模式下稽核寫不進去、工具被擋：`audit_halt`。
+- 每筆事件由框架填 `Run`、`Seq`、`Turn`、`Agent`，工具改不掉，自己塞進 ctx 的也會被蓋掉：
+  - `Run`：執行編號，每次 `New` 隨機產生，16 個小寫十六進位字元，`Agent.RunID()` 取得。還原 session 後是新編號；要跟之前的接起來，由呼叫端把 `RunID` 跟存檔一起記。
+  - `Seq`：同一個 `Run` 裡從 1 開始遞增、不重複。寫入失敗（回 `false` 或 panic）也用掉一個號碼，所以跳號代表那一筆沒寫進去、還沒寫完，或在輪替前的檔案裡。寫入時不上鎖，併發時到達 sink 的順序可能不照 `Seq`，要看順序就依 `Seq` 排序。尾端少掉的紀錄、整個 `Run` 被刪掉、被人改過的稽核檔，從 `Seq` 看不出來。
+  - `Turn`：同一個 `Run` 裡從 1 開始，只算真的開始跑的輪；排隊中被取消或 `Dispose` 擋下的 `Prompt` 不算；輪到之後 `TurnTimeout` hook panic 的那次用掉一個號碼。記的是發出這次呼叫的那一輪，逾時或中止後才寫的紀錄也一樣。
+  - `Agent`：`AgentOptions.Name`，空白時是 `main`。名稱要符合 `^[a-zA-Z0-9_-]{1,64}$`，不符時 `New` 回錯。`ConsentRequest`、`HostCallInfo`、事件收到的 agent 也是這個名稱，`BudgetState.Turn` 也以它為鍵：改名後還原，舊名稱的每輪計數會留在 `Budget()` 裡，不影響額度。
+  - 例外：`sandbox_unavailable`、`session_restore_failed` 在 `New` 時寫，沒有 `Turn`（0）。`New` 失敗時也可能留下一筆 `sandbox_unavailable`，那個 `Run` 沒有對應的 agent。`privacy_override` 在建立 provider 時寫，還沒有 agent，四個欄位都是空的。
 - 找不到工具或參數不符 schema 的呼叫不寫稽核，也不計次數。
 - `Audit` 為 nil 時用什麼都不記的 sink，永遠成功。
 - sink 的 `Write` 回 `false` 或 panic 都算寫入失敗，不會讓呼叫端 panic。`egress_block`、`fs_block` 寫入失敗時照樣回 `blocked host`、`blocked path`；`fs_write` 寫入失敗不影響已完成的寫入。
@@ -48,7 +54,7 @@ behaviors: [audit-events, audit-declared-args-only, audit-file-safe]
 檔案稽核（`NewFileAudit(dir, warn)`）
 
 - 建立時不碰檔案系統。每次 `Write` 在 `dir/audit.log` 尾端附加一行 JSON（JSON Lines），含 UTC 毫秒時間 `ts`（`2006-01-02T15:04:05.000Z`）與事件欄位，空值欄位不寫。
-- 寫入端再做一次清理：所有字串欄位（`kind`、`tool`、`host`、`reason`、`from`、`to`、`agent`、`name`）先機密遮蔽再壓單行；`args` 再套一次上述的過濾規則。JSON 寫不出來的數字（NaN、±Inf）寫成 `null`，事件不丟。不轉義 `<`、`>`、`&`。
+- 寫入端再做一次清理：所有字串欄位（`kind`、`run`、`tool`、`host`、`reason`、`from`、`to`、`agent`、`name`）先機密遮蔽再壓單行；`kind`、`run`、`tool`、`agent`、`name` 是識別名稱，值符合 `^[a-zA-Z0-9_-]{1,64}$` 時只跑機密遮蔽的一般規則，不套用 `authorization` 整行遮（否則名稱含這個字的工具查不到是哪一個），其他值照樣整行遮；`args` 再套一次上述的過濾規則。JSON 寫不出來的數字（NaN、±Inf）寫成 `null`，事件不丟。不轉義 `<`、`>`、`&`。
 - 目錄權限 `0700`、檔案 `0600`。目錄或檔案已存在而權限太寬時，每次寫入都收回。
 - 第一次寫入時開檔，之後重用同一個 `O_APPEND` 的 handle。每次寫入先建好目錄並收回 `0700`，再 `Lstat` 路徑（不跟 symlink）：
   - 路徑仍是 handle 開著的那個一般檔案 → 經 handle 收回 `0600` 再寫。所以檔案或目錄被改成不可寫、不可進入（例如 `exec` 工具 `chmod 0`），稽核照樣寫得進去。
