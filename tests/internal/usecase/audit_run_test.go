@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Mikimoto/cuirass/internal/entity"
 	stubp "github.com/Mikimoto/cuirass/internal/repository/providers/stub"
@@ -338,5 +339,119 @@ func TestAuditAbandonedAskKeepsTurn(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("%+v", rec.all())
+	}
+}
+
+// 同一個 agent 併發寫入:序號不重複、不跳號。
+func TestAuditSeqConcurrent(t *testing.T) {
+	const n = 1000
+	rec := &turnRec{}
+	a := mustAgent(t, AgentOptions{
+		Providers: []LLMProvider{stubOf("", "", []stubp.Step{callStep("t"), {Text: "完"}}, nil)},
+		Tools: []entity.ToolDef{agentTool(func(d *entity.ToolDef) {
+			d.Execute = func(ctx context.Context, _ map[string]any, tc entity.ToolCtx) (entity.ToolOutput, error) {
+				var wg sync.WaitGroup
+				for range 50 {
+					wg.Go(func() {
+						for range n / 50 {
+							_, _ = tc.HTTP(ctx, "https://evil.example/x", entity.HTTPOptions{})
+						}
+					})
+				}
+				wg.Wait()
+				return entity.ToolOutput{Content: "ok"}, nil
+			}
+		})},
+		Audit: rec,
+	})
+	defer a.Dispose()
+	awaitOK(t, promptAsync(a, "一"))
+	seen := map[uint64]bool{}
+	for _, e := range rec.all() {
+		if seen[e.Seq] || e.Seq < 1 || e.Seq > n+1 {
+			t.Fatalf("序號重複或跳號:%d", e.Seq)
+		}
+		seen[e.Seq] = true
+	}
+	if len(seen) != n+1 { // 加上 tool 那一筆
+		t.Fatal(len(seen))
+	}
+}
+
+// 輪次:排隊中被取消的不占;輪到之後 TurnTimeout hook panic 的那次占一個。
+func TestAuditTurnNumbering(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	var boom atomic.Bool
+	rec := &turnRec{}
+	a := mustAgent(t, AgentOptions{
+		Providers: []LLMProvider{stubOf("", "", []stubp.Step{callStep("t"), {Text: "一"}, callStep("t"), {Text: "二"}}, nil)},
+		Tools: []entity.ToolDef{agentTool(func(d *entity.ToolDef) {
+			d.Execute = func(context.Context, map[string]any, entity.ToolCtx) (entity.ToolOutput, error) {
+				once.Do(func() { close(started); <-release })
+				return entity.ToolOutput{Content: "ok"}, nil
+			}
+		})},
+		TurnTimeout: func(ProviderInfo) time.Duration {
+			if boom.Load() {
+				panic("壞")
+			}
+			return 0
+		},
+		Audit: rec,
+	})
+	defer a.Dispose()
+	first := promptAsync(a, "一")
+	<-started
+	ctx, cancel := context.WithCancel(context.Background())
+	queued := make(chan error, 1)
+	go func() { queued <- a.Prompt(ctx, "取消") }()
+	waitQueue(t, a, 2)
+	cancel()
+	if err := await(t, queued); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	close(release)
+	awaitOK(t, first)
+	boom.Store(true)
+	if err := a.Prompt(context.Background(), "壞"); err == nil {
+		t.Fatal("hook panic 應回錯")
+	}
+	boom.Store(false)
+	awaitOK(t, promptAsync(a, "二"))
+	var turns []int
+	for _, e := range rec.all() {
+		turns = append(turns, e.Turn)
+	}
+	if !slices.Equal(turns, []int{1, 3}) {
+		t.Fatal(turns)
+	}
+}
+
+type recRunner struct {
+	ToolRunner
+	turns []int
+}
+
+func (r *recRunner) Run(ctx context.Context, tr ToolRun) RunResult {
+	r.turns = append(r.turns, tr.Turn)
+	return r.ToolRunner.Run(ctx, tr)
+}
+
+// runner 自己寫稽核(沙箱的 sandbox_crash 等),輪次要從 ToolRun 拿到。
+func TestAuditTurnReachesRunner(t *testing.T) {
+	r := &recRunner{ToolRunner: InProcessRunner()}
+	a, err := NewAgent(AgentOptions{
+		Providers: []LLMProvider{stubOf("", "", []stubp.Step{callStep("t"), {Text: "一"}, callStep("t"), {Text: "二"}}, nil)},
+		System:    sys, Tools: []entity.ToolDef{agentTool(nil)},
+	}, newClient, newFS, newWrite, func([]string, entity.AuditSink) (ToolRunner, error) { return r, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Dispose()
+	awaitOK(t, promptAsync(a, "一"))
+	awaitOK(t, promptAsync(a, "二"))
+	if !slices.Equal(r.turns, []int{1, 2}) {
+		t.Fatal(r.turns)
 	}
 }
