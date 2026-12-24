@@ -175,9 +175,11 @@ func runGoScenario(t *testing.T) []byte {
 		if err := agent.Prompt(ctx, p); err != nil {
 			t.Fatal(err)
 		}
-	} // 執行編號每次不同,對照檔也早於這三個欄位:先驗,再清掉
+	}
+	agent.Dispose()
 	mu.Lock()
 	defer mu.Unlock()
+	// 執行編號每次不同,對照檔也早於這三個欄位:先驗,再清掉
 	last := 0
 	for i := range audit {
 		e := &audit[i]
@@ -187,10 +189,6 @@ func runGoScenario(t *testing.T) []byte {
 		last = e.Turn
 		e.Run, e.Seq, e.Turn = "", 0, 0
 	}
-
-	agent.Dispose()
-	mu.Lock()
-	defer mu.Unlock()
 	b, err := json.Marshal(map[string]any{"requests": requests, "audit": audit})
 	if err != nil {
 		t.Fatal(err)
