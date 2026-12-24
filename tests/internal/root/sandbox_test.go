@@ -279,6 +279,16 @@ func TestSandboxEndToEnd(t *testing.T) {
 	if err := a.Prompt(context.Background(), "hi"); err != nil {
 		t.Fatal(err)
 	}
+	// 沙箱裡經父 process 代辦的動作也一樣:每筆都有執行編號、不重複的序號、輪次與 agent
+	mu.Lock()
+	seen := map[uint64]bool{}
+	for _, e := range events {
+		if e.Run != a.RunID() || e.Seq == 0 || seen[e.Seq] || e.Turn != 1 || e.Agent != "main" {
+			t.Errorf("%+v", e)
+		}
+		seen[e.Seq] = true
+	}
+	mu.Unlock()
 	ok, denied := "ok", "denied"
 	// 每個工具每一項的預期:ok = 成功;denied = 回錯(錯誤字串各平台不同,只看有沒有錯);
 	// reached = 經父 process 連到白名單主機(TLS 交握失敗所以有錯,但不是 blocked host)。

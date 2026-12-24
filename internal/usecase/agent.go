@@ -73,6 +73,8 @@ type PolicyOptions struct {
 // 這些 hook 不可以同步呼叫 Prompt:新的那輪排在自己這輪後面,兩邊互等。
 // 要接著問就用 go a.Prompt(ctx, ...);萬一同步呼叫了,只有那個 Prompt 的 ctx 被取消或 Dispose 才放得開。
 type AgentOptions struct {
+	// Name 是 agent 名稱,寫進稽核、事件、ConsentRequest 與 HostCallInfo;"" = "main"。規則同工具名稱。
+	Name            string
 	Providers       []LLMProvider
 	InitialProvider string // "" = Providers[0]
 	System          func() string
@@ -296,6 +298,7 @@ type Agent struct {
 	providers   []LLMProvider
 	deps        TurnDeps // 每輪複製一份,填上 Provider 與 TurnTimeout
 	turnTimeout func(ProviderInfo) time.Duration
+	runID       string
 
 	mu       sync.Mutex
 	current  LLMProvider
@@ -304,6 +307,7 @@ type Agent struct {
 	cancel   context.CancelFunc
 	closeFS  func() error // 關閉 ReadDirs、WriteDirs 釘住的資料夾;Dispose 時呼叫一次
 	disposed bool
+	turns    int           // 已開始的輪數
 	done     chan struct{} // Dispose 時關閉:放掉排隊中的 Prompt
 
 	sessionKey []byte // Save 用;nil = 不能存檔
@@ -341,6 +345,13 @@ func NewAgent(
 	}
 	if newRunner == nil {
 		return nil, errors.New("缺少工具 runner 工廠")
+	}
+	name := o.Name
+	if name == "" {
+		name = "main"
+	}
+	if !toolName.MatchString(name) {
+		return nil, fmt.Errorf("agent 名稱不合法:%q", name)
 	}
 	tools, err := checkTools(o.Tools)
 	if err != nil {
@@ -439,6 +450,8 @@ func NewAgent(
 	if audit == nil {
 		audit = entity.NullAudit()
 	}
+	a.runID = newRunID()
+	audit = &runAudit{next: audit, run: a.runID, agent: name}
 	leakSources := o.LeakSources
 	if leakSources == nil {
 		system := o.System
@@ -490,7 +503,7 @@ func NewAgent(
 		}
 	}
 	a.deps = TurnDeps{
-		AgentID: "main", System: o.System, LeakSources: leakSources, LeakAllow: slices.Clone(o.LeakAllow),
+		AgentID: name, System: o.System, LeakSources: leakSources, LeakAllow: slices.Clone(o.LeakAllow),
 		Tools: tools, Policy: policy, Budget: entity.NewBudget(limits, restore), Audit: audit, Emit: &Emitter{},
 		HTTP: newClient(policy.Hosts, httpHeaders, audit), FS: fsRead, Write: fsWrite, Consent: o.Consent,
 		MaskSet: maskSet, Masking: masking, Rewrite: o.Rewrite, Verifiers: slices.Clone(o.Verifiers),
@@ -599,6 +612,8 @@ func (a *Agent) runOne(ctx context.Context, text string) (err error) {
 	history := slices.Clip(a.history)
 	tctx, cancel := context.WithCancel(ctx)
 	a.cancel = cancel
+	a.turns++
+	turn := a.turns
 	a.mu.Unlock()
 	defer func() {
 		cancel()
@@ -608,6 +623,7 @@ func (a *Agent) runOne(ctx context.Context, text string) (err error) {
 	}()
 
 	deps := a.deps
+	deps.Turn = turn
 	deps.Provider = func() LLMProvider { return provider }
 	deps.TurnTimeout = msDuration(deps.Policy.Limits.TurnTimeoutMs)
 	if a.turnTimeout != nil {
@@ -664,6 +680,9 @@ func (a *Agent) Provider() ProviderInfo {
 
 // On 訂閱事件;回傳取消訂閱的函式。listener 收到深複本,panic 被吞掉。
 func (a *Agent) On(l Listener) (off func()) { return a.deps.Emit.On(l) }
+
+// RunID 是這個 agent 的執行編號,每次 New 都不同;稽核的 Run 就是它。還原 session 後是新編號。
+func (a *Agent) RunID() string { return a.runID }
 
 // Messages 回對話紀錄的深複本。
 func (a *Agent) Messages() []entity.Message {

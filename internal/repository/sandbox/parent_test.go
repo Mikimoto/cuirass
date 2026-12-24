@@ -306,7 +306,7 @@ func runTool(ctx context.Context, r usecase.ToolRunner, name string, eff entity.
 	var done atomic.Int32
 	start := time.Now()
 	res := r.Run(ctx, usecase.ToolRun{
-		Agent: "ag", Def: entity.ToolDef{Name: name, Effects: eff}, Args: map[string]any{"q": 1.0}, Ctx: tc,
+		Agent: "ag", Turn: 7, Def: entity.ToolDef{Name: name, Effects: eff}, Args: map[string]any{"q": 1.0}, Ctx: tc,
 		Done: func() { done.Add(1) },
 	})
 	return res, int(done.Load()), time.Since(start)
@@ -365,6 +365,13 @@ func TestSandboxChildMisbehaves(t *testing.T) {
 			crash := slices.Contains(a.kinds(), "sandbox_crash/"+name+"/ag")
 			if (name != "panic") != crash {
 				t.Fatalf("稽核 = %v", a.kinds())
+			}
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			for _, e := range a.evs {
+				if e.Turn != 7 {
+					t.Errorf("輪次沒記:%+v", e)
+				}
 			}
 		})
 	}

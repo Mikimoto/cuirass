@@ -48,6 +48,7 @@ type ToolExecResult struct {
 // ToolExecDeps 是 ExecuteToolCall 的相依;取消由 ctx 帶。
 type ToolExecDeps struct {
 	AgentID string
+	Turn    int // 輪次;給不經 Audit 包裝的寫入點(tc.HTTP、FS、Write 與 runner)
 	Tools   map[string]entity.ToolDef
 	Policy  entity.Policy
 	Budget  *entity.Budget
@@ -203,10 +204,10 @@ func runTool(ctx context.Context, deps ToolExecDeps, def entity.ToolDef, args ma
 	// 要注入金鑰的主機也一樣,只看註冊時的 def.HTTPAuth(nil 也蓋掉工具自己塞的)
 	toolHTTP, toolFS, toolWrite := http, fs, write
 	http = func(c context.Context, url string, o entity.HTTPOptions) (entity.HTTPResponse, error) {
-		return toolHTTP(entity.WithHTTPAuth(entity.WithCaller(c, agent, def.Name), def.HTTPAuth), url, o)
+		return toolHTTP(entity.WithHTTPAuth(entity.WithCaller(c, agent, def.Name, deps.Turn), def.HTTPAuth), url, o)
 	}
 	fs = func(c context.Context, path string) (string, error) {
-		return toolFS(entity.WithCaller(c, agent, def.Name), path)
+		return toolFS(entity.WithCaller(c, agent, def.Name, deps.Turn), path)
 	}
 	// 有效期看撤銷旗標、這次呼叫的 turn ctx 與工具逾時,不只看工具傳進來的 ctx(工具可以傳 context.Background())。
 	// 正常返回後才撤銷 → ErrRevoked(turn 結束後 ctx 也會被取消,不能讓取消錯誤蓋掉這個可疑訊號);
@@ -221,13 +222,13 @@ func runTool(ctx context.Context, deps ToolExecDeps, def entity.ToolDef, args ma
 		return tctx.Err()
 	}
 	write = func(c context.Context, path, content string) error {
-		return toolWrite(entity.WithValidity(entity.WithCaller(c, agent, def.Name), valid), path, content)
+		return toolWrite(entity.WithValidity(entity.WithCaller(c, agent, def.Name, deps.Turn), valid), path, content)
 	}
 	runner := deps.Runner
 	if runner == nil {
 		runner = InProcessRunner()
 	}
-	res = runner.Run(tctx, ToolRun{Agent: agent, Def: def, Args: execArgs, Ctx: entity.ToolCtx{
+	res = runner.Run(tctx, ToolRun{Agent: agent, Turn: deps.Turn, Def: def, Args: execArgs, Ctx: entity.ToolCtx{
 		HTTP: http, FS: fs, Write: write, Host: hostFunc(tctx, deps, def, args),
 		ReadDirs: slices.Clone(deps.Policy.ReadDirs), WriteDirs: slices.Clone(deps.Policy.WriteDirs),
 	}, Done: revoke})

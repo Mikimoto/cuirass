@@ -28,6 +28,7 @@ import (
 // TurnDeps 是 RunTurn 的相依;取消由 RunTurn 的 ctx 帶。
 type TurnDeps struct {
 	AgentID     string
+	Turn        int // 輪次,從 1 開始;RunTurn 填進這一輪的每筆稽核
 	Provider    func() LLMProvider
 	System      func() string
 	LeakSources func() []string
@@ -121,6 +122,7 @@ func RunTurn(ctx context.Context, history []entity.Message, user entity.Message,
 	if deps.Audit == nil {
 		deps.Audit = entity.NullAudit()
 	}
+	deps.Audit = turnAudit{deps.Audit, deps.Turn}
 	t := &turn{deps: deps, history: history, user: user, added: []entity.Message{user}}
 	deps.Emit.Emit(Event{Type: "turn_start", Agent: deps.AgentID})
 	tctx, cancel := context.WithTimeoutCause(ctx, deps.TurnTimeout, errTurnTimeout)
@@ -479,7 +481,7 @@ func (t *turn) loop() (string, error) {
 					continue
 				}
 				r := ExecuteToolCall(t.ctx, c, ToolExecDeps{
-					AgentID: agent, Tools: d.Tools, Policy: d.Policy, Budget: d.Budget, Privacy: msg.Privacy,
+					AgentID: agent, Turn: d.Turn, Tools: d.Tools, Policy: d.Policy, Budget: d.Budget, Privacy: msg.Privacy,
 					Audit: d.Audit, Emit: d.Emit, HTTP: d.HTTP, FS: d.FS, Write: d.Write, Consent: d.Consent, MaskSet: d.MaskSet, Masking: d.Masking,
 					Runner: d.Runner, HostCalls: d.HostCalls, Secrets: d.Secrets,
 				})

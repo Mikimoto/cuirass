@@ -178,7 +178,7 @@ func TestFSWriterValidity(t *testing.T) {
 	dir := t.TempDir()
 	write, audit := newWriter(t, dir)
 	p := filepath.Join(dir, "v.txt")
-	revoked := entity.WithValidity(entity.WithCaller(context.Background(), "main", "w"), func() error { return entity.ErrRevoked })
+	revoked := entity.WithValidity(entity.WithCaller(context.Background(), "main", "w", 1), func() error { return entity.ErrRevoked })
 	wantErr(t, write(revoked, p, "x"), "寫檔失敗")
 	if len(audit.events) != 1 || audit.events[0].Kind != "fs_block" || audit.events[0].Reason != "revoked" || audit.events[0].Tool != "w" || audit.events[0].Agent != "main" {
 		t.Fatalf("稽核 %+v", audit.events)
@@ -199,7 +199,7 @@ func TestFSWriterValidity(t *testing.T) {
 func TestFSWriterAuditsSuccess(t *testing.T) {
 	dir := t.TempDir()
 	write, audit := newWriter(t, dir)
-	ctx := entity.WithCaller(context.Background(), "main", "w")
+	ctx := entity.WithCaller(context.Background(), "main", "w", 1)
 	must(t, write(ctx, filepath.Join(dir, "a.txt"), "a"))
 	must(t, write(ctx, filepath.Join(dir, "b.txt"), "b"))
 	if len(audit.events) != 2 {

@@ -34,8 +34,8 @@ func NewFSReader(dirs []string, audit entity.AuditSink) (read entity.FSReader, c
 	dirs = append([]string(nil), dirs...)
 
 	blocked := func(ctx context.Context) (string, error) {
-		agent, tool := entity.CallerFrom(ctx)
-		safeWrite(audit, entity.AuditEvent{Kind: "fs_block", Tool: tool, Agent: agent})
+		agent, tool, turn := entity.CallerFrom(ctx)
+		safeWrite(audit, entity.AuditEvent{Kind: "fs_block", Tool: tool, Agent: agent, Turn: turn})
 		return "", errBlockedPath
 	}
 	read = func(ctx context.Context, path string) (string, error) {

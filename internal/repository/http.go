@@ -144,8 +144,8 @@ func NewHTTPClient(o HTTPClientOptions) entity.HTTPClient {
 			host, ok = hostOK(req.URL, hosts)
 		}
 		if !ok {
-			agent, tool := entity.CallerFrom(ctx)
-			safeWrite(audit, entity.AuditEvent{Kind: "egress_block", Host: host, Tool: tool, Agent: agent})
+			agent, tool, turn := entity.CallerFrom(ctx)
+			safeWrite(audit, entity.AuditEvent{Kind: "egress_block", Host: host, Tool: tool, Agent: agent, Turn: turn})
 			return entity.HTTPResponse{}, errors.New("blocked host")
 		}
 		for k, v := range opts.Headers {

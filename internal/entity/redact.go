@@ -526,3 +526,15 @@ func (r SecretRedactor) Replace(text string) string {
 	b.WriteString(text[last:])
 	return b.String()
 }
+
+var plainName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+
+// RedactName 遮識別名稱(工具、agent 名稱)。符合命名規則的值只跑一般規則,不套用 authorization 整行遮,
+// 否則名稱含這個字的工具在稽核裡查不到是哪一個;沒有空白與冒號,帶不了 header 的值。其他值照 Redact 遮。
+func RedactName(name string) string {
+	if !plainName.MatchString(name) {
+		return Redact(name)
+	}
+	s, _ := RedactCount(name, defaultRedactPatterns)
+	return s
+}

@@ -164,18 +164,21 @@ type Policy struct {
 
 type callerKey struct{}
 
-type caller struct{ agent, tool string }
-
-// WithCaller 把執行中的 agent 與工具名稱放進 ctx;ToolCtx.HTTP、ToolCtx.FS 擋下時用 CallerFrom 寫進稽核的 Agent、Tool。
-// 由框架在發 ToolCtx 時包進去,工具傳什麼 ctx 都會被蓋掉,改不掉名稱。
-func WithCaller(ctx context.Context, agent, tool string) context.Context {
-	return context.WithValue(ctx, callerKey{}, caller{agent, tool})
+type caller struct {
+	agent, tool string
+	turn        int
 }
 
-// CallerFrom 取出 WithCaller 放的 agent 與工具名稱;沒有時都回 ""。
-func CallerFrom(ctx context.Context) (agent, tool string) {
+// WithCaller 把執行中的 agent、工具名稱與輪次放進 ctx;ToolCtx.HTTP、FS、Write 用 CallerFrom 寫進稽核的 Agent、Tool、Turn。
+// 由框架在發 ToolCtx 時包進去,工具傳什麼 ctx 都會被蓋掉,改不掉。
+func WithCaller(ctx context.Context, agent, tool string, turn int) context.Context {
+	return context.WithValue(ctx, callerKey{}, caller{agent, tool, turn})
+}
+
+// CallerFrom 取出 WithCaller 放的 agent、工具名稱與輪次;沒有時都回零值。
+func CallerFrom(ctx context.Context) (agent, tool string, turn int) {
 	c, _ := ctx.Value(callerKey{}).(caller)
-	return c.agent, c.tool
+	return c.agent, c.tool, c.turn
 }
 
 type httpAuthKey struct{}
