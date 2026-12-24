@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Mikimoto/cuirass/internal/entity"
 )
@@ -311,16 +312,26 @@ func TestConsentApproverStaysInAudit(t *testing.T) {
 	}
 }
 
-// 逾時那一刻才同意:不執行,核准者丟掉。答案與逾時誰先被看到不一定,重複多次兩種都會碰到。
+// 剛好在期限那一刻同意:誰先到不一定,但只能是「同意、有核准者、執行」或「逾時、沒有核准者、不執行」。
+// 重複多次,讓「答案先到、檢查時已逾時」的情況也碰得到;期限過後很久才回的答案一律丟掉。
 func TestConsentLateApproverDropped(t *testing.T) {
-	for range 300 {
+	for i := range 400 {
+		late := i%4 == 0
 		h, tool := consentSetup(entity.EffectsFSWrite, func(ctx context.Context, _ entity.ConsentRequest) (entity.ConsentAnswer, error) {
-			<-ctx.Done()
+			if late {
+				<-ctx.Done()
+			} else if d, ok := ctx.Deadline(); ok {
+				for time.Now().Before(d) { // 忙等:睡眠的誤差比要碰的時間窗大
+				}
+			}
 			return entity.ConsentAnswer{OK: true, By: "u1"}, nil
 		}, func(p *entity.Policy) { p.Limits.ConsentTimeoutMs = 1 }, nil)
 		ExecuteToolCall(context.Background(), call(nil), h.deps)
-		if d := h.audit.find("consent_denied"); len(tool.calls) != 0 || d == nil || d.Reason != "等候同意逾時" || d.By != "" || h.audit.find("consent_granted") != nil {
-			t.Fatalf("calls=%d 稽核 %+v", len(tool.calls), d)
+		g, d := h.audit.find("consent_granted"), h.audit.find("consent_denied")
+		granted := !late && g != nil && g.By == "u1" && d == nil && len(tool.calls) == 1
+		timedOut := g == nil && d != nil && d.Reason == "等候同意逾時" && d.By == "" && len(tool.calls) == 0
+		if !granted && !timedOut {
+			t.Fatalf("late=%v calls=%d 同意 %+v 拒絕 %+v", late, len(tool.calls), g, d)
 		}
 	}
 }
