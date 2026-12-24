@@ -680,6 +680,31 @@ func TestHTTPErrorRedactsGoQuotedKey(t *testing.T) {
 	}
 }
 
+// 對方用很長的轉址(Location 解析失敗)讓錯誤訊息變成好幾 MB:換成固定文字,不進遮蔽。剛好在上限內照常遮。
+func TestHTTPErrorTooLong(t *testing.T) {
+	const key = "secret-key-12345"
+	headers := map[string]map[string]string{"example.com": {"X-Key": key}}
+	h := authServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "http://["+strings.Repeat("a", 500_000)+r.Header.Get("X-Key"))
+		w.WriteHeader(http.StatusFound)
+	}, headers)
+	_, err := h(entity.WithHTTPAuth(context.Background(), []string{"example.com"}), "https://example.com/x", entity.HTTPOptions{})
+	if err == nil || err.Error() != "HTTP 錯誤訊息過長,已略過" {
+		t.Fatalf("%.200v", err)
+	}
+	for _, c := range []struct {
+		n   int
+		cut bool
+	}{{MaxErrorBody, false}, {MaxErrorBody + 1, true}} {
+		h := NewHTTPClient(HTTPClientOptions{Hosts: []string{"example.com"}, Headers: headers,
+			HTTP: &http.Client{Transport: errTransport{strings.Repeat("x", c.n-len(key)) + key}}})
+		_, err := h(context.Background(), "https://example.com/x", entity.HTTPOptions{})
+		if err == nil || strings.Contains(err.Error(), key) || strings.HasSuffix(err.Error(), "[REDACTED]") == c.cut || strings.Contains(err.Error(), "xxx") == c.cut {
+			t.Errorf("%d bytes:%.60v", c.n, err)
+		}
+	}
+}
+
 // 伺服器把金鑰回顯在 header 名稱裡:Go 會把名稱正規化大小寫,所以不分大小寫比對,含金鑰的 header 整個丟掉。
 func TestHTTPAuthDropsKeyInHeaderName(t *testing.T) {
 	h := authServer(t, func(w http.ResponseWriter, r *http.Request) {
