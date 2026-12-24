@@ -311,14 +311,16 @@ func TestConsentApproverStaysInAudit(t *testing.T) {
 	}
 }
 
-// 逾時後才同意:不執行,核准者丟掉。
+// 逾時那一刻才同意:不執行,核准者丟掉。答案與逾時誰先被看到不一定,重複多次兩種都會碰到。
 func TestConsentLateApproverDropped(t *testing.T) {
-	h, tool := consentSetup(entity.EffectsFSWrite, func(ctx context.Context, _ entity.ConsentRequest) (entity.ConsentAnswer, error) {
-		<-ctx.Done()
-		return entity.ConsentAnswer{OK: true, By: "u1"}, nil
-	}, func(p *entity.Policy) { p.Limits.ConsentTimeoutMs = 20 }, nil)
-	ExecuteToolCall(context.Background(), call(nil), h.deps)
-	if d := h.audit.find("consent_denied"); len(tool.calls) != 0 || d == nil || d.Reason != "等候同意逾時" || d.By != "" || h.audit.find("consent_granted") != nil {
-		t.Fatalf("calls=%d 稽核 %+v", len(tool.calls), d)
+	for range 300 {
+		h, tool := consentSetup(entity.EffectsFSWrite, func(ctx context.Context, _ entity.ConsentRequest) (entity.ConsentAnswer, error) {
+			<-ctx.Done()
+			return entity.ConsentAnswer{OK: true, By: "u1"}, nil
+		}, func(p *entity.Policy) { p.Limits.ConsentTimeoutMs = 1 }, nil)
+		ExecuteToolCall(context.Background(), call(nil), h.deps)
+		if d := h.audit.find("consent_denied"); len(tool.calls) != 0 || d == nil || d.Reason != "等候同意逾時" || d.By != "" || h.audit.find("consent_granted") != nil {
+			t.Fatalf("calls=%d 稽核 %+v", len(tool.calls), d)
+		}
 	}
 }
