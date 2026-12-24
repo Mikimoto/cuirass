@@ -13,7 +13,7 @@ const (
 	authLineMax   = 2000 // 超過這個長度的行(壓縮過的 JS、整份文件一行)只遮關鍵字附近
 	authLineNear  = 1000 // 長行裡關鍵字前後各遮多少
 	// 長行切在這些字元旁邊。JSON 的跳脫不含它們,也都是 ASCII,切在這裡不會切斷跳脫或多位元組字元。
-	authLineStop = " ,;(){}"
+	authLineStop = " \t,;(){}"
 )
 
 var (
@@ -173,13 +173,13 @@ func (m *authMask) json(i, end int, all bool) {
 				o := &frames[f.owner]
 				o.strs = append(o.strs, [2]int{a, i})
 			}
+			f.named = f.named || !f.array && authName.MatchString(m.s[a:i])
 			switch {
 			case f.all || f.under:
 				m.cover(a, i)
 			case f.array:
 				m.stringLines(a, i, &f.left)
 			default:
-				f.named = f.named || authName.MatchString(m.s[a:i])
 				m.stringLines(a, i, new(int))
 			}
 		}

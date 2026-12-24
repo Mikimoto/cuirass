@@ -37,11 +37,14 @@ func TestRedactAuthLine(t *testing.T) {
 		// 名稱和值分開寫,順序不拘;別的物件不受影響
 		{`[{"value":"s3cr3t","name":"Authorization","n":1},{"name":"Host","value":"h"}]`, `[{"value":"L","name":"L","n":1},{"name":"Host","value":"h"}]`},
 		{`{"header":"proxy-authorization:","value":["s3cr3t"]}`, `{"header":"L","value":["L"]}`},
+		{`{"authorization_header":"Authorization","value":"s3cr3t"}`, `{"authorization_header":"L","value":"L"}`},
+		{`{"value":"s3cr3t","authorizationHeaderName":"Authorization"}`, `{"value":"L","authorizationHeaderName":"L"}`},
 		{`{"m":"see Authorization docs","z":"w"}`, `{"m":"L","z":"w"}`},
 		{`{"allow":["x","Authorization"],"z":"w"}`, `{"allow":["x","L"],"z":"w"}`},
 		// JSONL:一行一行看;前一行不是 JSON 時,這一行的字串值都遮
 		{`{"a":"Authorization x"}` + "\n" + `{"a":"b"}`, `{"a":"L"}` + "\n" + `{"a":"b"}`},
 		{"see Authorization\n" + `{"t":"s3cr3t","n":1}` + "\nb\nc", "L\n" + `{"t":"L","n":1}` + "\nL\nc"},
+		{"Authorization\n12345\ntrue\nd", "L\nL\nL\nd"},
 		{"\"Authorization\"\n\"s3cr3t\"\n12345\nd", "\"L\"\n\"L\"\nL\nd"},
 		// #27 契約裡列為已知不遮的寫法
 		{`Authorization="Basic s3cr3t"`, "L"},
@@ -87,8 +90,9 @@ func TestRedactAuthLineLong(t *testing.T) {
 		{far + "Authorization " + tok + " z", ""},
 		{far + tok + " Authorization " + far, ""},
 		{"Authorization\n" + tok + " " + far, ""},
+		{far + tok + "\tAuthorization\t" + tok + "\t" + far, ""},
 	} {
-		for _, s := range []string{c.in, `{"a":"` + strings.ReplaceAll(c.in, "\n", `\n`) + `"}`} {
+		for _, s := range []string{c.in, `{"a":"` + strings.ReplaceAll(strings.ReplaceAll(c.in, "\n", `\n`), "\t", " ") + `"}`} {
 			out := Redact(s)
 			if strings.Contains(out, "s3cr3t") || !strings.Contains(out, "ab ab") && strings.Contains(s, far+far[:1]) {
 				t.Errorf("%.40q… → %.200q", s, out)

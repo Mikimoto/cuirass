@@ -12,13 +12,13 @@ func TestStringifyLineSeparators(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{"API_KEY=\u2028hunter2hunter2", `{"out":"API_KEY=` + "\u2028" + `[REDACTED:env]"}`},
 		{"API_KEY=\u2029hunter2hunter2", `{"out":"API_KEY=` + "\u2029" + `[REDACTED:env]"}`},
-		{"Authorization:\u2028Bearer abcdef123", `{"out":"[REDACTED:auth-line]"}`},
+		{"Authorization:\u2028Bearer abcdef123", `{"out":"Authorization:` + "\u2028" + `[REDACTED:auth-header]"}`},
 	} {
 		b, err := Stringify(map[string]string{"out": tc.in})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, n := RedactCount(string(b), nil); got != tc.want || n != 1 {
+		if got, n := RedactCount(string(b), defaultRedactPatterns); got != tc.want || n != 1 {
 			t.Errorf("%q:得到 %s(%d 筆),應為 %s", tc.in, got, n, tc.want)
 		}
 	}

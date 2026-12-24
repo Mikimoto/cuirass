@@ -16,16 +16,17 @@ behaviors: [tool-result-redact, tool-result-untrusted, tool-result-size-limit]
   - 前後緊接底線的機密照樣遮（`x_ghp_…`、`AKIA…_old`、`my_sk-…`、`a@b.com_bak`、`HTTP_AUTHORIZATION: …`）。GitHub、AWS 的 token 前後緊接英數字也遮。`sk-` 前面緊接英數字時不遮（`\n` 這類 JSON 跳脫的字母不算），否則 `task-…`、`disk-…` 這類一般文字會被誤遮。
   - 出現 `authorization`（不分大小寫，不管前後是什麼字）的那一行整行遮，接下來兩個有內容的行也整行遮，換成 `[REDACTED:auth-line]`。憑證的寫法太多，逐一認語法會漏，所以寧可多遮；一般文字提到這個字也會遮。
     - 在哪一行看原文，不受前面的規則或設定金鑰影響。這一層疊在其他規則的結果上，只會多遮，不會讓別的規則遮掉的內容露出來。
-    - 行以換行（`\n`、`\r`）分開；行首行尾的空白保留。超過 2000 bytes 的行不整行遮：遮每個 `authorization` 前後各 1000 bytes（接下來的行遮開頭 1000 bytes），再往外延伸到空白或 `,;(){}` 為止，不切斷一段值。
-    - 原文整段或單獨一行（JSONL）是合法 JSON 時，只遮字串的內容，鍵名、數字、`true`、`false`、`null` 不動，遮完仍是合法 JSON：
+    - 行以換行（`\n`、`\r`）分開；行首行尾的空白保留。超過 2000 bytes 的行不整行遮：遮每個 `authorization` 前後各 1000 bytes（接下來的行遮開頭 1000 bytes），再往外延伸到空格、tab 或 `,;(){}` 為止，不切斷一段值。
+    - 原文整段是合法 JSON，或以 `\n` 分開的一行（JSONL）是 JSON 物件、陣列或字串時，只遮字串的內容，鍵名、數字、`true`、`false`、`null` 不動，遮完仍是合法 JSON。單獨一行的數字、`true`、`false`、`null` 當成一般文字：
       - 字串裡的行以 `\n`、`\r` 跳脫分開，接下來兩行不會超出這個字串；陣列直接放的字串接著算，像一行一行的文字（`["Authorization","…"]`）。字串裡再包一層 JSON 時，`\\n` 不算換行。
       - 鍵名含 `authorization`：遮它的字串值，或陣列裡的每個字串（巢狀陣列、物件裡的字串值也算）。值直接是物件時不因鍵名而遮。
       - 物件有一個字串值剛好是標頭名稱（以 `authorization` 結尾，後面可以有冒號）：同一個物件的字串值全遮，值是陣列時裡面的字串也算（`{"name":"Authorization","value":"…"}`）。
       - 前一行（不是 JSON）提到 `authorization` 時，JSONL 的這一行遮每個字串值。
-  - 以 `authorization` 結尾的標頭鍵（`Proxy-Authorization`、`HTTP_AUTHORIZATION`）另有一條規則遮它的值，從值遮到行尾；值以 `[` 開頭、那一行沒有 `]` 時，遮到有 `]` 的那一行，找不到就遮到文字結尾。上面的範圍之外（很長的行、很長的陣列）靠它遮。
+  - 以 `authorization` 結尾的標頭鍵（`Proxy-Authorization`、`HTTP_AUTHORIZATION`）另有一條規則遮它的值，從值遮到行尾；合法 JSON 裡不超出字串。值以 `[` 開頭、那一行沒有 `]` 時，遮到有 `]` 的那一行，找不到就遮到文字結尾。上面的範圍之外（很長的行、很長的陣列）靠它遮。
   - `authorization` 已知不遮的寫法：
     - 憑證離關鍵字超過兩個有內容的行，例如很長的 Go `[]string{`、前面某個元素含 `]` 的長陣列；憑證寫在關鍵字的前一行。
     - 超過 2000 bytes 的行裡，離關鍵字超過 1000 bytes、中間隔著空白或標點的憑證。
+    - 關鍵字在 JSONL 的物件或陣列裡，憑證在下一行。
     - 關鍵字寫成 `\u` 跳脫、百分號編碼，或中間插了別的字（終端機顏色碼）。
     - JSON 裡名稱和值不在同一個物件或陣列（`[{"name":"Authorization"},{"value":"…"}]`）、`{"authorization":{"value":"…"}}`、數字的憑證。
   - 原文整段或單獨一行（JSONL）是合法 JSON 時，email 前面緊接 JSON 跳脫（`\n`、`\u003c`）只遮 email，跳脫保留，JSON 維持合法；跳脫後面直接接 `@`（`\n@functools.lru_cache`）不算 email。其他文字裡，反斜線後面的字母是帳號的一部分，一起遮（`CORP\bob@corp.com`）。帳號的字寫成 `\u` 跳脫（`\u0061@example.com`）時連跳脫一起遮；`@` 或網域寫成跳脫時不遮。
