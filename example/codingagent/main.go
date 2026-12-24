@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/user"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -47,6 +46,8 @@ func provider() (*cuirass.Provider, bool, error) {
 // askConsent 在終端機問使用者:只有 y(不分大小寫)放行,其他(含讀不到)都拒絕。可能被併發呼叫,一次問一個。
 // by 是坐在終端機前的人,寫進稽核;讀不到輸入時沒有人回答,不寫名字。
 // 排隊與等答案都照 ctx:逾時或取消就回 ctx.Err(),交出輸入,不印過期的提示。
+// 限制:提示印出之前就打好的那一行,會被當成這次的答案;從 stdin 分不出是提示前還是提示後打的。
+// 正式環境的介面要讓答案對得上是哪一次請求。
 func askConsent(in io.Reader, out io.Writer, by string) cuirass.ConsentFunc {
 	// 單一讀取者把每一行送進 lines,讀到 EOF 或錯誤就關掉。
 	// ponytail: 這個 goroutine 跟 in 一樣活到程式結束,example 用 stdin 夠了。
@@ -150,11 +151,8 @@ func run() error {
 	fmt.Println("工作區:", dir)
 	consent := autoConsent(os.Stdout)
 	if !offline {
-		me, err := user.Current() // 用作業系統的 uid:帳號名稱可能是 email 格式,會被擋下。Web 服務改用登入者的代號
-		if err != nil {
-			return err
-		}
-		consent = askConsent(os.Stdin, os.Stdout, "uid:"+me.Uid)
+		// 用作業系統的 uid:帳號名稱可能是 email 格式,會被擋下。Web 服務改用登入者的代號
+		consent = askConsent(os.Stdin, os.Stdout, fmt.Sprintf("uid:%d", os.Getuid()))
 	}
 	audit := &auditLog{}
 	agent, err := NewAgent(p, dir, audit, consent)

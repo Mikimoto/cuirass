@@ -24,6 +24,7 @@ go test -tags test ./example/...                    # 跑測試
   子 process 是同一個執行檔,所以 `main` 開頭一定要先呼叫 `cuirass.SandboxMain(Tools())`;
   子 process 從那裡進去跑工具,不會往下執行。工具的工作區從 `tc.WriteDirs[0]` 拿,不能靠 closure 帶進去。
 - **使用者同意**:`EffectsFS` 的工具每次呼叫都要 `Consent` 回同意,而且同意要寫明是誰、寫進稽核,所以 `Consent`、`Audit` 都必填。
+  這個範例的終端機提示有一個限制:提示印出之前就打好的 `y`,會被當成這次的同意。工具在跑的時候不要先打字;正式環境的介面要讓答案對得上是哪一次請求。
 - **路徑檢查**:模型給的路徑先過 `filepath.IsLocal`(不收空字串、絕對路徑、跳出工作區的 `..`),再接到工作區底下。
   `IsLocal` 只看字面;工作區內的符號連結指到外面時,由沙箱擋住。單檔上限 8 KiB。
   工具失敗時回 `IsError: true` 的結果給模型,讓它自己修正,而不是回 Go error。
