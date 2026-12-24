@@ -22,7 +22,7 @@
 ## 機密遮蔽的後續
 
 - [ ] **`password: 值` 這類寫法**：`password: hunter2`、`db_password = "hunter2"`、`--password hunter2` 現在不遮，只有 `NAME=值` 與 JSON 鍵名有規則。只遮值，不整行遮。
-- [ ] **工具 HTTP 錯誤的長度上限**：連到的主機回傳很長又格式錯誤的轉址時，錯誤訊息可達數 MB，沒先限制長度就進遮蔽（`internal/repository/http.go` 的 `httpErr`）。provider 錯誤已有 64 KiB 上限。
+- [x] **工具 HTTP 錯誤的長度上限**：連到的主機回傳很長又格式錯誤的轉址時，錯誤訊息可達數 MB。超過 64 KiB 換成固定文字，不進遮蔽，做法同 provider 錯誤。
 - [ ] **JSON 包 JSON 時，帳號的字寫成 `\\u0062` 的 email**：只遮到跳脫後面的部分。
 
 ## 不做
