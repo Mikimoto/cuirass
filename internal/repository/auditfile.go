@@ -35,6 +35,7 @@ type auditRecord struct {
 	To     string `json:"to,omitempty"`
 	Agent  string `json:"agent,omitempty"`
 	Name   string `json:"name,omitempty"`
+	By     string `json:"by,omitempty"`
 }
 
 // fileAudit 是 append-only 稽核日誌(JSON Lines)。建立時不碰檔案系統;寫入失敗回 false、永不 panic;
@@ -129,6 +130,7 @@ func encodeRecord(e entity.AuditEvent) ([]byte, error) {
 		To:     clean(e.To),
 		Agent:  cleanName(e.Agent),
 		Name:   cleanName(e.Name),
+		By:     clean(e.By),
 	}
 	if e.Args != nil {
 		// 呼叫端不一定先過濾過;寫入端再套同一套規則(只留原始型別、字串遮蔽截斷)

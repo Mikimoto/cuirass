@@ -313,15 +313,15 @@ func ExecuteToolCall(ctx context.Context, call entity.Part, deps ToolExecDeps) (
 
 	// ②' 使用者同意(只有要問的呼叫);拒絕不退還額度。同意寫不進稽核一律 halt:沒有紀錄的同意等於沒問
 	if needsConsent(deps, def, args) {
-		ok, reason := askConsent(ctx, deps, def, args)
+		ok, by, reason := askConsent(ctx, deps, def, args)
 		if reason == "" && !ok {
 			return ToolExecResult{Message: result(abortedText, true)}
 		}
 		if !ok {
-			write(entity.AuditEvent{Kind: "consent_denied", Tool: name, Args: auditArgs, Reason: reason, Agent: agent})
+			write(entity.AuditEvent{Kind: "consent_denied", Tool: name, Args: auditArgs, Reason: reason, Agent: agent, By: by})
 			return blocked(reason, false)
 		}
-		if !write(entity.AuditEvent{Kind: "consent_granted", Tool: name, Args: auditArgs, Agent: agent}) {
+		if !write(entity.AuditEvent{Kind: "consent_granted", Tool: name, Args: auditArgs, Agent: agent, By: by}) {
 			write(entity.AuditEvent{Kind: "audit_halt", Tool: name, Reason: auditFailed, Agent: agent})
 			return blocked(auditFailed, false)
 		}

@@ -26,6 +26,8 @@ type AuditEvent struct {
 	Agent string `json:"agent,omitempty"`
 	// Name 是主機呼叫的名稱。
 	Name string `json:"name,omitempty"`
+	// By 是誰決定的(consent_granted、consent_denied),來自 ConsentAnswer.By。
+	By string `json:"by,omitempty"`
 }
 
 // AuditSink:Write 回 false = 寫入失敗。

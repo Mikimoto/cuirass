@@ -547,14 +547,17 @@ func main() {
 			Confirm: func(name string, args map[string]any) bool { return name == "send_mail" },
 		},
 		Audit: audit, // 要問同意時必填
-		Consent: func(ctx context.Context, req cuirass.ConsentRequest) (bool, error) {
-			return askUser(ctx, req.Tool, req.Args) // req.Args 是完整參數,只給使用者看,稽核仍只記 AuditArgs
+		Consent: func(ctx context.Context, req cuirass.ConsentRequest) (cuirass.ConsentAnswer, error) {
+			ok, err := askUser(ctx, req.Tool, req.Args) // req.Args 是完整參數,只給使用者看,稽核仍只記 AuditArgs
+			return cuirass.ConsentAnswer{OK: ok, By: "slack:U012AB3CD"}, err // By 是誰決定的,寫進稽核的 by
 		},
 	})
 }
 ```
 
 - 有 `EffectsFSWrite`、`EffectsFS`、`EffectsExec` 工具或設了 `Confirm`,`Consent` 與 `Audit` 都必填,不然 `New` 回錯。
+- 同意時 `By` 必填,沒填就擋下。填使用者代號或自動規則的名稱(例如 `auto:allow-tests`):單行、最長 200 字、前後沒有空白。不能填 email:稽核檔會把它遮掉,事後查不到是誰,所以也擋下。框架只記你給的值,不驗證身分。
+- 從 v0.1.12 或更早的版本升級:`Consent` 原本回 `(bool, error)`,改成回 `(cuirass.ConsentAnswer, error)`,`true` 換成 `cuirass.ConsentAnswer{OK: true, By: …}`。
 - 拒絕、hook 回錯或 panic、等超過 `Limits.ConsentTimeoutMs`(預設 120000;`0` 不問直接當逾時)都擋下,寫 `consent_denied`;同意寫 `consent_granted`,這筆寫不進去就不執行。被擋的呼叫照樣算額度。
 - 一次同意只涵蓋這一次呼叫:`Execute` 返回後 `tc.Write` 就失效,工具把它留到之後用也寫不進去。
 - 等候同意的時間算進這輪的逾時。中止或逾時時不等 hook,`Consent` 拿到的 `ctx` 會被取消,請看 `ctx` 盡快返回。

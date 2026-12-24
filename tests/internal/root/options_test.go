@@ -35,11 +35,13 @@ func TestOptionsConvertAllFields(t *testing.T) {
 		TurnTimeout:     func(ProviderInfo) time.Duration { return time.Second },
 		Restore:         &BudgetState{},
 		NumberUnits:     []NumberUnit{{Name: "K", Mult: 1e3}},
-		Consent:         func(context.Context, ConsentRequest) (bool, error) { return true, nil },
-		Session:         []byte{1},
-		SessionKey:      bytes.Repeat([]byte{1}, 32),
-		HostCalls:       map[string]HostCall{"h": {}},
-		HTTPHeaders:     map[string]map[string]string{"h": {"k": "v"}},
+		Consent: func(context.Context, ConsentRequest) (ConsentAnswer, error) {
+			return ConsentAnswer{OK: true, By: "u1"}, nil
+		},
+		Session:     []byte{1},
+		SessionKey:  bytes.Repeat([]byte{1}, 32),
+		HostCalls:   map[string]HostCall{"h": {}},
+		HTTPHeaders: map[string]map[string]string{"h": {"k": "v"}},
 	}
 	zero := func(name string, v reflect.Value) {
 		for i := range v.NumField() {

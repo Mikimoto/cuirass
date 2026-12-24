@@ -35,7 +35,9 @@ func (m *memAudit) Write(e cuirass.AuditEvent) bool {
 	return true
 }
 
-func yes(context.Context, cuirass.ConsentRequest) (bool, error) { return true, nil }
+func yes(context.Context, cuirass.ConsentRequest) (cuirass.ConsentAnswer, error) {
+	return cuirass.ConsentAnswer{OK: true, By: "u1"}, nil
+}
 
 // workspace 建放了範例檔的暫存工作區,回真實路徑。
 func workspace(t *testing.T) string {
@@ -214,25 +216,25 @@ func TestCodingAgentRealFiles(t *testing.T) {
 // 終端機同意:只有 y(不分大小寫)放行;每次都印出工具與路徑。離線示範自動同意也印出。
 func TestConsentPrompts(t *testing.T) {
 	var out strings.Builder
-	ask := askConsent(strings.NewReader("y\nN\n\nY\n"), &out)
+	ask := askConsent(strings.NewReader("y\nN\n\nY\n"), &out, "u1")
 	req := cuirass.ConsentRequest{Tool: "write_file", Effects: cuirass.EffectsFS, Args: map[string]any{"path": "add.go"}}
-	var got []bool
-	for range 5 { // 第 5 次讀到 EOF:拒絕
-		ok, err := ask(context.Background(), req)
+	var got []cuirass.ConsentAnswer
+	for range 5 { // 第 5 次讀到 EOF:拒絕,沒有人回答
+		ans, err := ask(context.Background(), req)
 		if err != nil {
 			t.Fatal(err)
 		}
-		got = append(got, ok)
+		got = append(got, ans)
 	}
-	if !slices.Equal(got, []bool{true, false, false, true, false}) {
-		t.Fatalf("同意結果 %v", got)
+	if !slices.Equal(got, []cuirass.ConsentAnswer{{OK: true, By: "u1"}, {By: "u1"}, {By: "u1"}, {OK: true, By: "u1"}, {}}) {
+		t.Fatalf("同意結果 %+v", got)
 	}
 	if strings.Count(out.String(), "write_file") != 5 || !strings.Contains(out.String(), "add.go") {
 		t.Fatalf("提示 %q", out.String())
 	}
 	out.Reset()
-	if ok, err := autoConsent(&out)(context.Background(), req); !ok || err != nil || !strings.Contains(out.String(), "write_file") {
-		t.Fatalf("自動同意 %v %v %q", ok, err, out.String())
+	if ans, err := autoConsent(&out)(context.Background(), req); !ans.OK || ans.By == "" || err != nil || !strings.Contains(out.String(), "write_file") {
+		t.Fatalf("自動同意 %+v %v %q", ans, err, out.String())
 	}
 }
 
@@ -240,7 +242,7 @@ func TestConsentPrompts(t *testing.T) {
 func TestConsentPromptEscapesPath(t *testing.T) {
 	req := cuirass.ConsentRequest{Tool: "write_file", Effects: cuirass.EffectsFS, Args: map[string]any{"path": "a\r\x1b[2K\u202eb.go"}}
 	var out strings.Builder
-	if _, err := askConsent(strings.NewReader("n\n"), &out)(context.Background(), req); err != nil {
+	if _, err := askConsent(strings.NewReader("n\n"), &out, "u1")(context.Background(), req); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := autoConsent(&out)(context.Background(), req); err != nil {
@@ -256,16 +258,16 @@ func TestConsentHonorsCtx(t *testing.T) {
 	pr, pw := io.Pipe()
 	defer pw.Close()
 	out := &promptSignal{shown: make(chan struct{})}
-	ask := askConsent(pr, out)
+	ask := askConsent(pr, out, "u1")
 	req := cuirass.ConsentRequest{Tool: "write_file", Effects: cuirass.EffectsFS, Args: map[string]any{"path": "add.go"}}
 
 	// 等第一次提示真的印出來才取消:取消得太早,請求在印提示前就返回,不會欠下一行答案
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
-	var ok bool
+	var ans cuirass.ConsentAnswer
 	var err error
-	go func() { ok, err = ask(ctx, req); close(done) }()
+	go func() { ans, err = ask(ctx, req); close(done) }()
 	select {
 	case <-out.shown:
 	case <-time.After(2 * time.Second):
@@ -277,22 +279,22 @@ func TestConsentHonorsCtx(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("取消後還卡在讀輸入")
 	}
-	if ok || err == nil {
-		t.Fatalf("取消的請求 %v %v", ok, err)
+	if ans.OK || err == nil {
+		t.Fatalf("取消的請求 %+v %v", ans, err)
 	}
 
 	// 給被取消那次的 y 在第二次提示出現後才按 Enter:不能當成第二次的同意,要重新問
 	go func() { _, _ = pw.Write([]byte("y\n")); _, _ = pw.Write([]byte("n\n")) }()
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel2()
-	if ok, err := ask(ctx2, req); ok || err != nil {
-		t.Fatalf("第二次請求拿了上一次的答案 %v %v", ok, err)
+	if ans, err := ask(ctx2, req); ans.OK || err != nil {
+		t.Fatalf("第二次請求拿了上一次的答案 %+v %v", ans, err)
 	}
 	go func() { _, _ = pw.Write([]byte("y\n")) }()
 	ctx3, cancel3 := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel3()
-	if ok, err := ask(ctx3, req); !ok || err != nil {
-		t.Fatalf("第三次請求 %v %v", ok, err)
+	if ans, err := ask(ctx3, req); !ans.OK || err != nil {
+		t.Fatalf("第三次請求 %+v %v", ans, err)
 	}
 }
 

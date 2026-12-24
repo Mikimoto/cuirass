@@ -40,7 +40,9 @@ func TestFSWriteViaNew(t *testing.T) {
 		Tools:     []cuirass.ToolDef{fswriteSave},
 		Policy:    cuirass.PolicyOptions{WriteDirs: []string{dir}},
 		Audit:     audit,
-		Consent:   func(context.Context, cuirass.ConsentRequest) (bool, error) { return true, nil },
+		Consent: func(context.Context, cuirass.ConsentRequest) (cuirass.ConsentAnswer, error) {
+			return cuirass.ConsentAnswer{OK: true, By: "u1"}, nil
+		},
 	})
 	if err != nil {
 		t.Fatal(err)

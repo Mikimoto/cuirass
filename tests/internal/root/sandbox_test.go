@@ -263,7 +263,9 @@ func TestSandboxEndToEnd(t *testing.T) {
 			events = append(events, e)
 			return true
 		}),
-		Consent: func(context.Context, cuirass.ConsentRequest) (bool, error) { return true, nil },
+		Consent: func(context.Context, cuirass.ConsentRequest) (cuirass.ConsentAnswer, error) {
+			return cuirass.ConsentAnswer{OK: true, By: "u1"}, nil
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -388,7 +390,9 @@ func TestSandboxToolCannotChmod(t *testing.T) {
 			defer mu.Unlock()
 			warns = append(warns, m)
 		}),
-		Consent: func(context.Context, cuirass.ConsentRequest) (bool, error) { return true, nil },
+		Consent: func(context.Context, cuirass.ConsentRequest) (cuirass.ConsentAnswer, error) {
+			return cuirass.ConsentAnswer{OK: true, By: "u1"}, nil
+		},
 	})
 	if err != nil {
 		t.Fatal(err)

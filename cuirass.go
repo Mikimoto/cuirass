@@ -48,6 +48,7 @@ type (
 	HostCallInfo   = entity.HostCallInfo
 	HostFunc       = entity.HostFunc
 	ConsentRequest = entity.ConsentRequest
+	ConsentAnswer  = entity.ConsentAnswer
 	ConsentFunc    = entity.ConsentFunc
 	Message        = entity.Message
 	Part           = entity.Part

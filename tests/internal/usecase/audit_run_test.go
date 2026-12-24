@@ -179,9 +179,9 @@ func TestAgentName(t *testing.T) {
 		Policy: PolicyOptions{
 			Confirm: func(string, map[string]any) bool { return true },
 		},
-		Consent: func(_ context.Context, r entity.ConsentRequest) (bool, error) {
+		Consent: func(_ context.Context, r entity.ConsentRequest) (entity.ConsentAnswer, error) {
 			see("consent", r.Agent)
-			return true, nil
+			return entity.ConsentAnswer{OK: true, By: "u1"}, nil
 		},
 	}
 	opts.Providers = stub(callStep("t"), stubp.Step{Text: "完"})
@@ -266,8 +266,10 @@ func TestAuditEveryRecordTagged(t *testing.T) {
 			Parameters: hostSchema(),
 			Run:        func(context.Context, entity.HostCallInfo, map[string]any) (any, error) { return "ok", nil },
 		}},
-		Policy:    PolicyOptions{ReadDirs: []string{dir}, WriteDirs: []string{dir}, Limits: limits},
-		Consent:   func(_ context.Context, r entity.ConsentRequest) (bool, error) { return r.Tool == "all", nil },
+		Policy: PolicyOptions{ReadDirs: []string{dir}, WriteDirs: []string{dir}, Limits: limits},
+		Consent: func(_ context.Context, r entity.ConsentRequest) (entity.ConsentAnswer, error) {
+			return entity.ConsentAnswer{OK: r.Tool == "all", By: "u1"}, nil
+		},
 		Masking:   &Masking{Snapshot: func() ([]float64, error) { return nil, errors.New("壞") }},
 		Verifiers: []Verifier{func(context.Context, string, VerifyCtx) (string, error) { return "", errors.New("壞") }},
 		Audit:     rec,
