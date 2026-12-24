@@ -183,7 +183,7 @@ func TestRedactTokenBoundary(t *testing.T) {
 		{`{"m":"'http_authorization':","ok":true}`, `{"m":"'http_authorization':","ok":true}`},
 		{`{"requires_authorization":true,"z":"x"}`, `{"requires_authorization":true,"z":"x"}`},
 	} {
-		if out := Redact(c.in); out != c.want {
+		if out := redactRules(c.in); out != c.want {
 			t.Errorf("Redact(%q) = %q,要 %q", c.in, out, c.want)
 		}
 	}
@@ -192,7 +192,7 @@ func TestRedactTokenBoundary(t *testing.T) {
 		"task-management-system-overview-page", "disk-usage-report-for-production",
 		"preauthorization: approved", "pkg@v1.beta1", "TABLE users (id, email_verified)",
 	} {
-		if out := Redact(s); out != s {
+		if out := redactRules(s); out != s {
 			t.Errorf("誤遮:Redact(%q) = %q", s, out)
 		}
 	}
@@ -205,7 +205,7 @@ func TestRedactTokenBoundary(t *testing.T) {
 		t.Errorf("金鑰的底線外洩:%q", out)
 	}
 	// 一個標頭只算一筆
-	if out, n := RedactCount("x_Proxy-Authorization: Basic abcdefgh then more", nil); out != "x_Proxy-Authorization: [REDACTED:auth-header]" || n != 1 {
+	if out, n := RedactCount("x_Proxy-Authorization: Basic abcdefgh then more", defaultRedactPatterns); out != "x_Proxy-Authorization: [REDACTED:auth-header]" || n != 1 {
 		t.Errorf("重複遮蔽:%q,%d 筆", out, n)
 	}
 }
@@ -439,7 +439,7 @@ func TestRedactWith(t *testing.T) {
 		{"pass", `{"password":"hunter2-xyz"}`, `{"[REDACTED]word":"[REDACTED:json-secret]"}`, 1},
 		{"KEY", `API_KEY=hunter2-xyz-abc`, `API_[REDACTED]=[REDACTED:env]`, 1},
 		{"xyz-abc", `API_KEY=hunter2-xyz-abc rest`, `API_KEY=[REDACTED:env] rest`, 1},
-		{"Bear", `Authorization: Bearer abcdefghijklmnop`, `Authorization: [REDACTED:auth-header]`, 1},
+		{"Bear", `Authorization: Bearer abcdefghijklmnop`, `[REDACTED:auth-line]`, 2},
 		{"xoxb-1234567890abc.tailpart", `bad status: xoxb-1234567890abc.tailpart`, `bad status: [REDACTED]`, 0},
 		{"absent-key", `API_KEY=hunter2-xyz-abc`, `API_KEY=[REDACTED:env]`, 1},
 		{"pass", `pass pass`, `[REDACTED] [REDACTED]`, 0},

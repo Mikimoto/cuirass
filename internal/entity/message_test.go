@@ -18,7 +18,7 @@ func TestStringifyLineSeparators(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, n := RedactCount(string(b), nil); got != tc.want || n != 1 {
+		if got, n := RedactCount(string(b), defaultRedactPatterns); got != tc.want || n != 1 {
 			t.Errorf("%q:得到 %s(%d 筆),應為 %s", tc.in, got, n, tc.want)
 		}
 	}
