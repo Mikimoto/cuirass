@@ -22,12 +22,17 @@ const (
 
 const maxApprover = 200 // UTF-16 code unit,跟稽核參數的截斷長度一樣
 
-// usableApprover:核准者要能原樣留在稽核檔,否則事後查不到是誰(契約 tool-consent)。先看長度,再跑遮蔽。
+// blankGraphic 是 Unicode 當成看得見、字型卻畫成空白的字元:空白點字、空白聖書體、空白音符。
+const blankGraphic = "\u2800\U00013441\U00013442\U0001d159"
+
+// usableApprover:核准者要能原樣留在稽核檔,否則事後查不到是誰(契約 tool-consent)。先用位元組數擋掉過長的(一個 code unit 最多 3 bytes),
+// 後面的檢查才不會拖住這一輪。
 // 要有字母或數字,而且不含看不見的字元(IsGraphic 收得進變體選擇符、韓文填充字元等),否則紀錄裡看起來是空的。
 func usableApprover(by string) bool {
-	return by != "" && utf8.ValidString(by) && entity.OneLine(by, maxApprover) == by &&
+	return by != "" && len(by) <= 3*maxApprover && utf8.ValidString(by) && entity.OneLine(by, maxApprover) == by &&
 		!strings.ContainsFunc(by, func(r rune) bool {
-			return !unicode.IsGraphic(r) || unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+			return !unicode.IsGraphic(r) || unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) ||
+				strings.ContainsRune(blankGraphic, r)
 		}) &&
 		strings.ContainsFunc(by, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) &&
 		entity.Redact(by) == by

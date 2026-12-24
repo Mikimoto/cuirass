@@ -31,7 +31,7 @@ behaviors: [tool-consent]
 | 逾時（到了期限才回答就算，跟同意同時發生也算；`By` 丟掉） | 拒絕 | `等候同意逾時` |
 | 這一輪中止（問之前已中止也算，這時不看設定、不叫 hook） | 照中止流程，工具不執行；不寫 `consent_denied`、不發 `tool_blocked` | — |
 
-6. `By` 能用，要同時符合：不是空的；是合法 UTF-8；最長 200 個 UTF-16 code unit；前後沒有空白；沒有控制字元、換行與看不見的字元（`unicode.IsGraphic` 不收的、預設可忽略字元、變體選擇符）；至少有一個字母或數字；機密遮蔽不會改到它。email 會被遮，所以不能用，改用帳號代號。框架只記 app 回報的值，不驗證身分。`By` 只寫進稽核：事件、給模型的文字、`Reason` 都不含它。
+6. `By` 能用，要同時符合：不是空的；是合法 UTF-8；最長 200 個 UTF-16 code unit；前後沒有空白；沒有控制字元、換行與看不見的字元（`unicode.IsGraphic` 不收的、預設可忽略字元、變體選擇符，以及畫成空白的 U+2800、U+13441、U+13442、U+1D159）；至少有一個字母或數字；機密遮蔽不會改到它。email 會被遮，所以不能用，改用帳號代號。框架只記 app 回報的值，不驗證身分。`By` 只寫進稽核：事件、給模型的文字、`Reason` 都不含它。
 7. 拒絕時寫 `{Kind:"consent_denied", Tool, Agent, Args, Reason, By}`，發 `tool_blocked` 事件，模型收到的文字經過 `PublicReason`，跟 gate 擋下一樣。`consent_denied` 寫入失敗不影響結果。
 8. 同意時寫 `{Kind:"consent_granted", Tool, Agent, Args, By}`。這筆寫不進去，**不管 `AuditFailure` 是什麼**都寫 `audit_halt` 並擋下，回給模型 `稽核寫入失敗`。同意了就一定有紀錄。自訂的 `AuditSink` 要連 `By` 一起存下來才能回 `true`，框架查不出 sink 漏存。
 9. `Args` 依 `AuditArgs` 過濾。
