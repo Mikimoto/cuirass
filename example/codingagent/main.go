@@ -150,11 +150,11 @@ func run() error {
 	fmt.Println("工作區:", dir)
 	consent := autoConsent(os.Stdout)
 	if !offline {
-		me, err := user.Current() // 終端機程式用作業系統帳號;Web 服務改用登入者的代號(不能用 email,稽核會遮)
+		me, err := user.Current() // 用作業系統的 uid:帳號名稱可能是 email 格式,會被擋下。Web 服務改用登入者的代號
 		if err != nil {
 			return err
 		}
-		consent = askConsent(os.Stdin, os.Stdout, me.Username)
+		consent = askConsent(os.Stdin, os.Stdout, "uid:"+me.Uid)
 	}
 	audit := &auditLog{}
 	agent, err := NewAgent(p, dir, audit, consent)

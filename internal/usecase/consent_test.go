@@ -256,6 +256,14 @@ func TestConsentApprover(t *testing.T) {
 		{"控制字元", "alice\x1b[2K", true, "核准者名稱不能用", ""},
 		{"改變顯示順序", "alice\u202ebob", true, "核准者名稱不能用", ""},
 		{"行分隔", "alice\u2028bob", true, "核准者名稱不能用", ""},
+		{"只有看不見的組合字元", "\u034f", true, "核准者名稱不能用", ""},
+		{"變體選擇符", "alice\ufe0f", true, "核准者名稱不能用", ""},
+		{"補充變體選擇符", "葛\U000e0100城", true, "核准者名稱不能用", ""},
+		{"韓文填充字元", "\u3164", true, "核准者名稱不能用", ""},
+		{"空白點字", "\u2800", true, "核准者名稱不能用", ""},
+		{"只有標點", "--", true, "核准者名稱不能用", ""},
+		{"組合字母", "Jose\u0301", true, "", "Jose\u0301"},
+		{"印地文", "राम", true, "", "राम"},
 		{"壞掉的 UTF-8", "alice\xff", true, "核准者名稱不能用", ""},
 		{"email", "alice@example.com", true, "核准者名稱不能用", ""},
 		{"整行遮,像名稱", "authorization-check", true, "核准者名稱不能用", ""},
@@ -313,26 +321,22 @@ func TestConsentApproverStaysInAudit(t *testing.T) {
 	}
 }
 
-// 剛好在期限那一刻同意:誰先到不一定,但只能是「同意、有核准者、執行」或「逾時、沒有核准者、不執行」。
-// 重複多次,讓「答案先到、檢查時已逾時」的情況也碰得到;期限過後很久才回的答案一律丟掉。
+// 到了期限才同意就是逾時:不執行,核准者丟掉。忙等的那些在計時器響之前就回答,只看 ctx 會誤放行。
 func TestConsentLateApproverDropped(t *testing.T) {
 	for i := range 400 {
-		late := i%4 == 0
 		h, tool := consentSetup(entity.EffectsFSWrite, func(ctx context.Context, _ entity.ConsentRequest) (entity.ConsentAnswer, error) {
-			if late {
+			d, ok := ctx.Deadline()
+			if i%4 == 0 || !ok {
 				<-ctx.Done()
-			} else if d, ok := ctx.Deadline(); ok {
-				for time.Now().Before(d) { // 忙等:睡眠的誤差比要碰的時間窗大
-				}
+			}
+			for time.Now().Before(d) { // 忙等:睡眠的誤差比要碰的時間窗大
 			}
 			return entity.ConsentAnswer{OK: true, By: "u1"}, nil
 		}, func(p *entity.Policy) { p.Limits.ConsentTimeoutMs = 1 }, nil)
 		ExecuteToolCall(context.Background(), call(nil), h.deps)
-		g, d := h.audit.find("consent_granted"), h.audit.find("consent_denied")
-		granted := !late && g != nil && g.By == "u1" && d == nil && len(tool.calls) == 1
-		timedOut := g == nil && d != nil && d.Reason == "等候同意逾時" && d.By == "" && len(tool.calls) == 0
-		if !granted && !timedOut {
-			t.Fatalf("late=%v calls=%d 同意 %+v 拒絕 %+v", late, len(tool.calls), g, d)
+		d := h.audit.find("consent_denied")
+		if len(tool.calls) != 0 || d == nil || d.Reason != "等候同意逾時" || d.By != "" || h.audit.find("consent_granted") != nil {
+			t.Fatalf("第 %d 次:calls=%d 稽核 %v %+v", i, len(tool.calls), h.audit.kinds(), d)
 		}
 	}
 }

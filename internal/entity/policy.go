@@ -82,7 +82,7 @@ type ConsentRequest struct {
 type ConsentAnswer struct {
 	OK bool
 	// By 是誰決定的:使用者代號,或自動規則的名稱(例如 "auto:allow-tests")。只寫進稽核。同意時必填。
-	// 最長 200 個 UTF-16 code unit、單行、前後沒有空白、沒有看不見的字元,而且不能是會被機密遮蔽改掉的值,例如 email。框架不驗證身分。
+	// 最長 200 個 UTF-16 code unit、單行、前後沒有空白、沒有看不見的字元、至少有一個字母或數字,而且不能是會被機密遮蔽改掉的值,例如 email。框架不驗證身分。
 	By string
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -22,9 +23,13 @@ const (
 const maxApprover = 200 // UTF-16 code unit,跟稽核參數的截斷長度一樣
 
 // usableApprover:核准者要能原樣留在稽核檔,否則事後查不到是誰(契約 tool-consent)。先看長度,再跑遮蔽。
+// 要有字母或數字,而且不含看不見的字元(IsGraphic 收得進變體選擇符、韓文填充字元等),否則紀錄裡看起來是空的。
 func usableApprover(by string) bool {
 	return by != "" && utf8.ValidString(by) && entity.OneLine(by, maxApprover) == by &&
-		!strings.ContainsFunc(by, func(r rune) bool { return !unicode.IsGraphic(r) }) &&
+		!strings.ContainsFunc(by, func(r rune) bool {
+			return !unicode.IsGraphic(r) || unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+		}) &&
+		strings.ContainsFunc(by, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) &&
 		entity.Redact(by) == by
 }
 
@@ -67,7 +72,8 @@ func askConsent(ctx context.Context, deps ToolExecDeps, def entity.ToolDef, args
 	if err != nil {
 		return false, "", consentFailed
 	}
-	hctx, cancel := context.WithTimeout(ctx, msDuration(ms))
+	deadline := time.Now().Add(msDuration(ms))
+	hctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	type answer struct {
 		ans entity.ConsentAnswer
@@ -95,7 +101,7 @@ func askConsent(ctx context.Context, deps ToolExecDeps, def entity.ToolDef, args
 	switch {
 	case ctx.Err() != nil:
 		return false, "", ""
-	case hctx.Err() != nil: // 同意與逾時同時發生也不放行
+	case hctx.Err() != nil || !time.Now().Before(deadline): // 同意與逾時同時發生也不放行;計時器可能晚響,所以也看時鐘
 		return false, "", consentTimeout
 	case a.err != nil:
 		return false, "", consentFailed
