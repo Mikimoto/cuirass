@@ -287,12 +287,15 @@ func RedactWith(text string, secrets SecretRedactor) (string, int) {
 		}
 	}
 	hide := func(i int) bool { o := org[i]; return o >= 0 && (isKey[o] || !kept[o]) }
+	line := authLines(text)
 	var b strings.Builder
-	var no []int
+	var no []int // 只有整行遮要用
 	for i := 0; i < len(out); {
 		if !hide(i) {
 			b.WriteByte(out[i])
-			no = append(no, org[i])
+			if line != nil {
+				no = append(no, org[i])
+			}
 			i++
 			continue
 		}
@@ -301,10 +304,12 @@ func RedactWith(text string, secrets SecretRedactor) (string, int) {
 		}
 		b.WriteString("[REDACTED]")
 		for range len("[REDACTED]") {
-			no = append(no, -1)
+			if line != nil {
+				no = append(no, -1)
+			}
 		}
 	}
-	if line := authLines(text); line != nil {
+	if line != nil {
 		out, lines := hideAuthLines(b.String(), no, line)
 		return out, n + lines
 	}

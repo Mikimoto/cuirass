@@ -18,8 +18,8 @@ const (
 
 var (
 	authWord = regexp.MustCompile(`(?i)` + authKey)
-	// authName:整個字串就是標頭名稱
-	authName = regexp.MustCompile(`(?i)^\s*[\w-]*` + authKey + `\s*:?\s*$`)
+	// authName:整個字串就是標頭名稱。前面可以是 HTTP 標頭名稱允許的任何字元(RFC 9110 的 tchar)
+	authName = regexp.MustCompile("(?i)^\\s*[\\w!#$%&'*+.^`|~-]*" + authKey + `\s*:?\s*$`)
 )
 
 // authMask 記原文 s 的哪些位元組要遮。left 是接下來還要遮幾個有內容的行。

@@ -39,6 +39,9 @@ func TestRedactAuthLine(t *testing.T) {
 		{`{"header":"proxy-authorization:","value":["s3cr3t"]}`, `{"header":"L","value":["L"]}`},
 		{`{"authorization_header":"Authorization","value":"s3cr3t"}`, `{"authorization_header":"L","value":"L"}`},
 		{`{"value":"s3cr3t","authorizationHeaderName":"Authorization"}`, `{"value":"L","authorizationHeaderName":"L"}`},
+		{`{"name":"X.Authorization","value":"s3cr3t"}`, `{"name":"L","value":"L"}`},
+		{"{\"name\":\"a!#$%&'*+.^_`|~-Authorization\",\"value\":\"s3cr3t\"}", `{"name":"L","value":"L"}`},
+		{`{"url":"https://x/authorization","z":"w"}`, `{"url":"L","z":"w"}`},
 		{`{"m":"see Authorization docs","z":"w"}`, `{"m":"L","z":"w"}`},
 		{`{"allow":["x","Authorization"],"z":"w"}`, `{"allow":["x","L"],"z":"w"}`},
 		// JSONL:一行一行看;前一行不是 JSON 時,這一行的字串值都遮
