@@ -258,6 +258,7 @@ func TestConsentApprover(t *testing.T) {
 		{"行分隔", "alice\u2028bob", true, "核准者名稱不能用", ""},
 		{"壞掉的 UTF-8", "alice\xff", true, "核准者名稱不能用", ""},
 		{"email", "alice@example.com", true, "核准者名稱不能用", ""},
+		{"整行遮,像名稱", "authorization-check", true, "核准者名稱不能用", ""},
 		{"整行遮", "auto:authorization-check", true, "核准者名稱不能用", ""},
 		{"金鑰", "ghp_" + strings.Repeat("a1B2", 9), true, "核准者名稱不能用", ""},
 		{"拒絕,有名字", "u1", false, "使用者拒絕", "u1"},

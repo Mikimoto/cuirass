@@ -556,7 +556,7 @@ func main() {
 ```
 
 - 有 `EffectsFSWrite`、`EffectsFS`、`EffectsExec` 工具或設了 `Confirm`,`Consent` 與 `Audit` 都必填,不然 `New` 回錯。
-- 同意時 `By` 必填,沒填就擋下。填使用者代號或自動規則的名稱(例如 `auto:allow-tests`):單行、最長 200 字、前後沒有空白。不能填 email:稽核檔會把它遮掉,事後查不到是誰,所以也擋下。框架只記你給的值,不驗證身分。
+- 同意時 `By` 必填,沒填就擋下。填使用者代號或自動規則的名稱(例如 `auto:allow-tests`):單行、最長 200 字(一個 emoji 算兩字)、前後沒有空白、沒有控制字元或看不見的字元。不能填 email:稽核檔會把它遮掉,事後查不到是誰,所以也擋下。框架只記你給的值,不驗證身分。
 - 從 v0.1.12 或更早的版本升級:`Consent` 原本回 `(bool, error)`,改成回 `(cuirass.ConsentAnswer, error)`,`true` 換成 `cuirass.ConsentAnswer{OK: true, By: …}`。
 - 拒絕、hook 回錯或 panic、等超過 `Limits.ConsentTimeoutMs`(預設 120000;`0` 不問直接當逾時)都擋下,寫 `consent_denied`;同意寫 `consent_granted`,這筆寫不進去就不執行。被擋的呼叫照樣算額度。
 - 一次同意只涵蓋這一次呼叫:`Execute` 返回後 `tc.Write` 就失效,工具把它留到之後用也寫不進去。

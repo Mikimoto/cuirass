@@ -80,7 +80,7 @@
 
 ## 使用者同意（tool-consent）
 
-- `tool-consent`：`EffectsFSWrite`、`EffectsFS`、`EffectsExec` 的工具每次呼叫、`Policy.Confirm` 回 true 的呼叫，要 `AgentOptions.Consent` 同意並寫明核准者（`ConsentAnswer{OK, By}`）才執行；沒寫核准者、名稱會被遮蔽、hook 沒設、回錯、panic、逾時、拒絕都不執行，寫 `consent_denied`；同意寫 `consent_granted`（核准者在 `by`），寫不進去一律 halt
+- `tool-consent`：`EffectsFSWrite`、`EffectsFS`、`EffectsExec` 的工具每次呼叫、`Policy.Confirm` 回 true 的呼叫，要 `AgentOptions.Consent` 同意並寫明核准者（`ConsentAnswer{OK, By}`）才執行；沒寫核准者、名稱不能用（例如會被遮蔽）、hook 沒設、回錯、panic、逾時、拒絕都不執行，寫 `consent_denied`；同意寫 `consent_granted`（核准者在 `by`），寫不進去一律 halt
 
 ## local provider（local-provider-loopback-only）
 
