@@ -462,9 +462,9 @@ func (t *turn) call(ctx context.Context, p LLMProvider, system string, msgs []en
 		for ev := range p.Stream(ctx, req) {
 			// 要在交出去之前複製:交出去後 provider 就繼續跑
 			if ev.Message != nil {
-				m, err := ownMessage(*ev.Message)
-				if err != nil {
-					panic(err) // 由上面的 recover 變成出錯的回應
+				var m *entity.Message
+				if try(func() (err error) { m, err = ownMessage(*ev.Message); return err }) != nil {
+					panic("模型回應的工具參數不能複製") // 由上面的 recover 變成出錯的回應;原本的錯誤可能帶參數內容,不用
 				}
 				ev.Message = m
 			}

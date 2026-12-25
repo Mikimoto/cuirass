@@ -4,6 +4,7 @@ package usecase_test
 
 import (
 	"context"
+	"encoding/json"
 	"runtime"
 	"slices"
 	"sync"
@@ -229,9 +230,9 @@ func TestProviderMessageNotShared(t *testing.T) {
 	}
 }
 
-// 參數不能複製(含 MarshalJSON panic):這次回應當成出錯,工具不執行。
+// 參數不能複製(含 MarshalJSON panic):這次回應當成出錯,工具不執行;錯誤不帶參數內容;壞參數不進對話紀錄,之後照常能用。
 func TestProviderArgsUncopyable(t *testing.T) {
-	for name, v := range map[string]any{"func": func() {}, "panic": panicJSON{}} {
+	for name, v := range map[string]any{"func": func() {}, "panic": panicJSON{}, "壞數字": json.Number("SECRET")} {
 		ran := false
 		a := mustAgent(t, AgentOptions{
 			Providers: []LLMProvider{&fakeLLM{privacy: entity.Local, stream: func(_ context.Context, _ LLMRequest, yield func(LLMEvent) bool) {
@@ -248,6 +249,10 @@ func TestProviderArgsUncopyable(t *testing.T) {
 		awaitOK(t, promptAsync(a, "一"))
 		if ran || !slices.Equal(ends, []string{"error"}) {
 			t.Error(name, ran, ends)
+		}
+		msgs := a.Messages()
+		if len(msgs) != 2 || msgs[1].StopReason != "error" || msgs[1].ErrorMessage != "模型回應的工具參數不能複製" {
+			t.Errorf("%s:%+v", name, msgs)
 		}
 		a.Dispose()
 	}
