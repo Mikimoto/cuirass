@@ -183,35 +183,76 @@ func TestTurnGoexitDisposes(t *testing.T) {
 	}
 }
 
-// provider 之後改自己交出來的參數,不影響對話紀錄:規則看到的、送出去的、執行的都是收到當下的內容。
-func TestProviderArgsNotShared(t *testing.T) {
-	mine := map[string]any{"p": "old"}
+// provider 交出 done 之後馬上改自己的資料(內容、參數、用量),不影響也不搶(-race)對話紀錄:
+// 規則看到的、送出去的都是交出當下的內容。
+func TestProviderMessageNotShared(t *testing.T) {
 	n := 0
 	var seen, sent []any
 	p := &fakeLLM{privacy: entity.Local, stream: func(_ context.Context, req LLMRequest, yield func(LLMEvent) bool) {
-		if n++; n == 3 {
-			sent = append(sent, req.Messages[1].Content[0].Args["p"])
+		n++
+		for _, m := range req.Messages {
+			if m.Role == entity.RoleAssistant {
+				sent = append(sent, m.Content[0].Args["p"])
+			}
+		}
+		if n == 40 {
 			yield(doneEv([]entity.Part{textPart("完")}, entity.Local, "stop"))
 			return
 		}
-		args := mine
-		if n == 2 {
-			mine["p"], args = "new", map[string]any{"p": "x"}
-		}
-		yield(doneEv([]entity.Part{{Type: entity.PartToolCall, ID: "a", Name: "read", Args: args}}, entity.Local, "toolUse"))
+		args := map[string]any{"p": "old"}
+		ev := doneEv([]entity.Part{{Type: entity.PartToolCall, ID: "a", Name: "read", Args: args}}, entity.Local, "toolUse")
+		ev.Message.Usage = &entity.Usage{Input: 1, Output: 1}
+		yield(ev)
+		args["p"] = "new"
+		ev.Message.Content[0].Name = "send"
+		ev.Message.Usage.Output = 1 << 30
+		ev.Message.StopReason = "error"
 	}}
+	big := 1000
 	a := mustAgent(t, AgentOptions{
 		Providers: []LLMProvider{p}, Tools: []entity.ToolDef{pastTool("read", entity.EffectsFSRead, nil)},
-		Policy: PolicyOptions{Rules: []entity.ToolRule{func(_ string, _ map[string]any, ctx entity.RuleCtx) (string, bool) {
-			for _, c := range ctx.Calls() {
-				seen = append(seen, c.Args["p"])
-			}
-			return "", false
-		}}},
+		Policy: PolicyOptions{
+			Limits: LimitsOptions{MaxModelCallsPerTurn: &big, PerTurn: &big, PerSession: &big},
+			Rules: []entity.ToolRule{func(_ string, _ map[string]any, ctx entity.RuleCtx) (string, bool) {
+				for _, c := range ctx.Calls() {
+					seen = append(seen, c.Tool+":"+c.Args["p"].(string))
+				}
+				return "", false
+			}},
+		},
 	})
 	defer a.Dispose()
 	awaitOK(t, promptAsync(a, "一"))
-	if !slices.Equal(seen, []any{"old"}) || !slices.Equal(sent, []any{"old"}) {
-		t.Fatal(seen, sent)
+	bad := func(want any) func(any) bool { return func(v any) bool { return v != want } }
+	if n != 40 || len(seen) != 38*39/2 || len(sent) != 39*40/2 || slices.ContainsFunc(seen, bad("read:old")) || slices.ContainsFunc(sent, bad("old")) {
+		t.Fatal(n, len(seen), len(sent), seen, sent)
 	}
 }
+
+// 參數不能複製(含 MarshalJSON panic):這次回應當成出錯,工具不執行。
+func TestProviderArgsUncopyable(t *testing.T) {
+	for name, v := range map[string]any{"func": func() {}, "panic": panicJSON{}} {
+		ran := false
+		a := mustAgent(t, AgentOptions{
+			Providers: []LLMProvider{&fakeLLM{privacy: entity.Local, stream: func(_ context.Context, _ LLMRequest, yield func(LLMEvent) bool) {
+				yield(doneEv([]entity.Part{{Type: entity.PartToolCall, ID: "a", Name: "read", Args: map[string]any{"p": v}}}, entity.Local, "toolUse"))
+			}}},
+			Tools: []entity.ToolDef{pastTool("read", entity.EffectsFSRead, func(context.Context) { ran = true })},
+		})
+		var ends []string
+		a.On(func(e Event) {
+			if e.Type == "turn_end" {
+				ends = append(ends, e.Reason)
+			}
+		})
+		awaitOK(t, promptAsync(a, "一"))
+		if ran || !slices.Equal(ends, []string{"error"}) {
+			t.Error(name, ran, ends)
+		}
+		a.Dispose()
+	}
+}
+
+type panicJSON struct{}
+
+func (panicJSON) MarshalJSON() ([]byte, error) { panic("壞") }

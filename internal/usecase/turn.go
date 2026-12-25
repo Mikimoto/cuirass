@@ -289,16 +289,22 @@ func stripMessageLinks(m entity.Message) entity.Message {
 	return m
 }
 
-// ownArgs 複製工具呼叫的參數:provider 可能留著原本的 map,之後再改會改到對話紀錄。
-// 不能複製的留原樣,ExecuteToolCall 會擋下。
-func ownArgs(ps []entity.Part) []entity.Part {
-	ps = slices.Clone(ps)
-	for i, p := range ps {
-		if args, err := entity.CloneJSON(p.Args); err == nil {
-			ps[i].Args = args
+// ownMessage 複製 provider 交出來的訊息:provider 可能留著原本的資料繼續改(參數 map、用量),不能改到對話紀錄。
+// 只有參數可以是任意值,所以只有它要深複製;不能複製就回錯,不留共用的資料。
+func ownMessage(m entity.Message) (*entity.Message, error) {
+	m.Content = slices.Clone(m.Content)
+	for i, p := range m.Content {
+		args, err := entity.CloneJSON(p.Args)
+		if err != nil {
+			return nil, err
 		}
+		m.Content[i].Args = args
 	}
-	return ps
+	if m.Usage != nil {
+		u := *m.Usage
+		m.Usage = &u
+	}
+	return &m, nil
 }
 
 func (t *turn) emitMessage(m entity.Message, final bool) {
@@ -454,6 +460,14 @@ func (t *turn) call(ctx context.Context, p LLMProvider, system string, msgs []en
 			}
 		}()
 		for ev := range p.Stream(ctx, req) {
+			// 要在交出去之前複製:交出去後 provider 就繼續跑
+			if ev.Message != nil {
+				m, err := ownMessage(*ev.Message)
+				if err != nil {
+					panic(err) // 由上面的 recover 變成出錯的回應
+				}
+				ev.Message = m
+			}
 			select {
 			case ch <- streamItem{ev: ev}:
 			case <-quit:
@@ -555,7 +569,6 @@ func (t *turn) loop() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		msg.Content = ownArgs(msg.Content)
 
 		// 輸出檢查:text、thinking、toolCall 參數、錯誤訊息都比
 		if t.leaks(msg) {
