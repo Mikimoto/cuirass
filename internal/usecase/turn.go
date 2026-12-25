@@ -116,12 +116,17 @@ func (t *turn) spend(ctxs ...context.Context) (ok, stopped bool) {
 	return t.deps.Budget.Spend(), false
 }
 
-// reserveTokens:這輪還沒結束才預扣。規則同 spend。
-func (t *turn) reserveTokens(n int) (int, error) {
+// reserveTokens:這輪還沒結束(含 Ask 自己的 ctx)才預扣。規則同 spend。
+func (t *turn) reserveTokens(n int, ctxs ...context.Context) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.closed {
 		return 0, errStopped
+	}
+	for _, c := range ctxs {
+		if c.Err() != nil {
+			return 0, errStopped
+		}
 	}
 	reserved, ok := t.deps.Budget.ReserveTokens(n)
 	if !ok {
@@ -388,8 +393,9 @@ type streamItem struct {
 }
 
 // call 送一次。provider panic 或沒有 done → stopReason error 的訊息。ctx 結束 → errStopped(不等 provider 自己停)。
+// also 是送出前另外要檢查的 ctx:Ask 的 actx 結束時,ctx 可能還沒跟上。
 // PrepareRequest 在呼叫端的 goroutine 跑(用呼叫端給的 MaskSet);只有讀串流在另一個 goroutine。
-func (t *turn) call(ctx context.Context, p LLMProvider, system string, msgs []entity.Message, tools []ToolSpec, forward bool, set *entity.MaskSet) (entity.Message, error) {
+func (t *turn) call(ctx context.Context, p LLMProvider, system string, msgs []entity.Message, tools []ToolSpec, forward bool, set *entity.MaskSet, also ...context.Context) (entity.Message, error) {
 	maxOut := t.deps.Policy.Limits.MaxOutputTokens
 	if n := p.MaxTokens(); n > 0 { // 0 或負數不照送:有些服務把 -1 當不限,MaxOutputTokens 就失效了
 		maxOut = min(maxOut, n)
@@ -415,14 +421,11 @@ func (t *turn) call(ctx context.Context, p LLMProvider, system string, msgs []en
 		select {
 		case t.slot <- struct{}{}:
 			defer func() { <-t.slot }()
-			if ctx.Err() != nil { // 排隊時就結束了,沒送出去,不預扣
-				return entity.Message{}, errStopped
-			}
 		case <-ctx.Done():
 			return entity.Message{}, errStopped
 		}
 	}
-	reserved, err := t.reserveTokens(addTokens(estIn, maxOut))
+	reserved, err := t.reserveTokens(addTokens(estIn, maxOut), append(also, t.ctx, ctx)...)
 	if err != nil {
 		return entity.Message{}, err
 	}
@@ -692,7 +695,7 @@ func (t *turn) final(p LLMProvider, msg entity.Message) (string, error) {
 				return "", errNoBudget
 			}
 			q := entity.Message{Role: entity.RoleUser, Content: []entity.Part{{Type: entity.PartText, Text: user}}, Privacy: entity.Local, Ts: time.Now().UnixMilli()}
-			m, err := t.call(sctx, p, system, []entity.Message{q}, []ToolSpec{}, false, vs.setCopy()) // 空切片:Apple FM 估 token 時序列化成 "[]" 而不是 "null"
+			m, err := t.call(sctx, p, system, []entity.Message{q}, []ToolSpec{}, false, vs.setCopy(), actx) // 空切片:Apple FM 估 token 時序列化成 "[]" 而不是 "null"
 			if err != nil {
 				return "", err
 			}

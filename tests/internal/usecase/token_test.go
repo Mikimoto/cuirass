@@ -219,3 +219,32 @@ func TestTurnTokenParallelAsk(t *testing.T) {
 		t.Fatal(calls.Load(), n)
 	}
 }
+
+// 排隊時 Ask 的 ctx 就結束:只有已送出的那一個算用量,其他的不送也不預扣。
+func TestTurnTokenQueuedAskCancelled(t *testing.T) {
+	for range 50 {
+		var calls atomic.Int32
+		p := &fakeLLM{privacy: entity.Local, stream: func(ctx context.Context, _ LLMRequest, yield func(LLMEvent) bool) {
+			if calls.Add(1) > 1 {
+				<-ctx.Done()
+				return
+			}
+			yield(usageEv([]entity.Part{textPart("答")}, "stop", &entity.Usage{Input: 5, Output: 5}))
+		}}
+		v := func(ctx context.Context, s string, vc VerifyCtx) (string, error) {
+			actx, cancel := context.WithTimeout(ctx, 2*time.Millisecond)
+			defer cancel()
+			var wg sync.WaitGroup
+			for range 10 {
+				wg.Go(func() { _, _ = vc.Ask(actx, "s", "u") })
+			}
+			wg.Wait()
+			return s, nil
+		}
+		h := newTurnH(turnOpts{provider: p, verifiers: []Verifier{v}, limits: tokenCap(1000000)})
+		h.run(t, nil, userMsg("hi", entity.Local))
+		if n := usedTokens(t, h.deps.Budget.Snapshot()); calls.Load() > 2 || n > 2*4096 {
+			t.Fatalf("送了 %d 次,用量 %d", calls.Load(), n)
+		}
+	}
+}
