@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+	"slices"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -53,8 +55,9 @@ func TestSandboxDarwinKillsForkChain(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for range 4 {
+			call := func() {
 				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
 				tc, pidc := pidCtx()
 				host := tc.Host
 				tc.Host = func(c context.Context, name string, args map[string]any) (any, error) {
@@ -66,15 +69,26 @@ func TestSandboxDarwinKillsForkChain(t *testing.T) {
 				}
 				res := r.Run(ctx, usecase.ToolRun{Agent: "ag", Args: map[string]any{"end": end}, Ctx: tc,
 					Def: entity.ToolDef{Name: "forkchain", Effects: entity.EffectsExec}})
-				cancel()
 				if res.Failed != (end != "ok") {
-					t.Fatalf("結果 = %+v", res)
+					t.Errorf("結果 = %+v", res)
+					return
 				}
 				pg := <-pidc
-				if ids, alive, err := groupScan(pg); err != nil || alive {
-					t.Fatalf("群組 %d 還有活的:%v %v", pg, ids, err)
+				time.Sleep(20 * time.Millisecond) // 漏掉的還在 fork:讓它長出來
+				if ids, err := groupPids(pg); err != nil || slices.ContainsFunc(ids, func(p int) bool { return !pidDead(p) }) {
+					t.Errorf("群組 %d 還有活的:%v %v", pg, ids, err)
 				}
 			}
+			// 同時跑:機器忙的時候,列名單與查狀態之間才會被擠開
+			var wg sync.WaitGroup
+			for range 8 {
+				wg.Go(func() {
+					for range 3 {
+						call()
+					}
+				})
+			}
+			wg.Wait()
 			if len(a.kinds()) != 0 {
 				t.Fatalf("稽核 = %v", a.kinds())
 			}
@@ -82,54 +96,57 @@ func TestSandboxDarwinKillsForkChain(t *testing.T) {
 	}
 }
 
-// groupScan 看得到活的與殭屍,分得出來。
-func TestGroupScan(t *testing.T) {
+// 名單含殭屍,分得出死活。
+func TestGroupPids(t *testing.T) {
 	c := exec.Command("/bin/sleep", "20")
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
 	pid := c.Process.Pid
-	if ids, alive, err := groupScan(pid); err != nil || !alive || len(ids) != 1 || ids[0] != pid {
-		t.Fatalf("活的:%v %v %v", ids, alive, err)
+	check := func(when string, ids int, dead bool) {
+		t.Helper()
+		if got, err := groupPids(pid); err != nil || len(got) != ids || pidDead(pid) != dead {
+			t.Fatalf("%s:%v %v dead=%v", when, got, err, pidDead(pid))
+		}
 	}
+	check("活的", 1, false)
 	_ = c.Process.Kill()
-	time.Sleep(200 * time.Millisecond)
-	if ids, alive, err := groupScan(pid); err != nil || alive || len(ids) != 1 {
-		t.Fatalf("殭屍:%v %v %v", ids, alive, err)
+	for i := 0; i < 200 && !pidDead(pid); i++ {
+		time.Sleep(10 * time.Millisecond)
 	}
+	check("殭屍", 1, true)
 	_ = c.Wait()
-	if ids, alive, err := groupScan(pid); err != nil || alive || len(ids) != 0 {
-		t.Fatalf("回收後:%v %v %v", ids, alive, err)
-	}
+	check("回收後", 0, true)
 }
 
-func TestKillLoop(t *testing.T) {
-	type scan struct {
-		ids   []int
-		alive bool
-		err   error
-	}
+func TestGroupEmpty(t *testing.T) {
 	for name, c := range map[string]struct {
-		scans []scan // 用完就重複最後一個
-		kills int
-		ok    bool
+		lists [][]int // nil = 列不出來
+		alive int
+		want  bool
 	}{
-		"一次就清空":        {[]scan{{ids: []int{1}}}, 2, true},
-		"還有活的就再殺":      {[]scan{{ids: []int{1, 2}, alive: true}, {ids: []int{1, 2}}}, 2, true},
-		"檢查途中又生出新的":    {[]scan{{ids: []int{1, 2}}, {ids: []int{1, 3}}, {ids: []int{1}}}, 3, true},
-		"一直有活的,次數用完":   {[]scan{{ids: []int{1}, alive: true}}, killRounds, false},
-		"列不出來,不能當成清空了": {[]scan{{err: errors.New("x")}}, killRounds, false},
+		"沒有成員":        {[][]int{{}, {}}, 0, true},
+		"全是殭屍":        {[][]int{{1, 2}, {1, 2}}, 0, true},
+		"殭屍途中被回收":     {[][]int{{1, 2}, {1}}, 0, true},
+		"有活的":         {[][]int{{1, 2}, {1, 2}}, 2, false},
+		"列完才出現子代":     {[][]int{{1, 2}, {1, 3}}, 3, false},
+		"子代在第二次列時也死了": {[][]int{{1, 2}, {1, 3}}, 0, false}, // 它可能又生了一個
+		"第一次列不出來":     {[][]int{nil, {}}, 0, false},
+		"第二次列不出來":     {[][]int{{1}, nil}, 0, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			kills, i := 0, 0
-			ok := killLoop(func() { kills++ }, func() ([]int, bool, error) {
-				s := c.scans[min(i, len(c.scans)-1)]
+			i := 0
+			got := groupEmpty(func() ([]int, error) {
+				l := c.lists[i]
 				i++
-				return s.ids, s.alive, s.err
-			})
-			if ok != c.ok || kills != c.kills {
-				t.Fatalf("ok=%v kills=%d,應為 %v %d", ok, kills, c.ok, c.kills)
+				if l == nil {
+					return nil, errors.New("x")
+				}
+				return l, nil
+			}, func(p int) bool { return p != c.alive })
+			if got != c.want {
+				t.Fatalf("得到 %v", got)
 			}
 		})
 	}
