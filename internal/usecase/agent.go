@@ -94,7 +94,7 @@ type AgentOptions struct {
 	Restore *entity.BudgetState
 	// NumberUnits 是自訂單位,遮蔽與 NumberVerifier 共用;不合法 NewAgent 回錯。
 	NumberUnits []entity.NumberUnit
-	// Consent 是使用者同意的 hook:EffectsFSWrite、EffectsFS、EffectsExec 的工具每次呼叫、Policy.Confirm 回 true 的呼叫都要它回 (true, nil) 才執行。
+	// Consent 是使用者同意的 hook:EffectsFSWrite、EffectsFS、EffectsExec 的工具每次呼叫、Policy.Confirm 回 true 的呼叫都要它回 ConsentAnswer{OK: true, By: 核准者} 與 nil 才執行。
 	// 需要同意時 Consent 與 Audit 都必填,否則 NewAgent 回錯。
 	Consent entity.ConsentFunc
 	// Session 是 Agent.Save 的存檔;nil = 不還原。非 nil 但壞掉(含長度 0)時不回錯:紀錄清空、額度用完、

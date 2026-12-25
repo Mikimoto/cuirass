@@ -29,7 +29,10 @@ func TestConfirmViaNew(t *testing.T) {
 			Tools:     []cuirass.ToolDef{confirmRun},
 			Policy:    cuirass.PolicyOptions{Confirm: func(string, map[string]any) bool { return true }},
 			Audit:     cuirass.NullAudit(),
-			Consent:   func(context.Context, cuirass.ConsentRequest) (bool, error) { asked.Add(1); return allow, nil },
+			Consent: func(context.Context, cuirass.ConsentRequest) (cuirass.ConsentAnswer, error) {
+				asked.Add(1)
+				return cuirass.ConsentAnswer{OK: allow, By: "u1"}, nil
+			},
 		})
 		if err != nil {
 			t.Fatal(err)

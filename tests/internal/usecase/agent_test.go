@@ -1274,7 +1274,9 @@ func TestFSAfterDispose(t *testing.T) {
 	}
 }
 
-func allowConsent(context.Context, entity.ConsentRequest) (bool, error) { return true, nil }
+func allowConsent(context.Context, entity.ConsentRequest) (entity.ConsentAnswer, error) {
+	return entity.ConsentAnswer{OK: true, By: "u1"}, nil
+}
 
 // 需要同意(fs-write 工具或 Confirm 有設)而 Consent 是 nil:New 回錯。
 func TestNewFSWriteNeedsConsent(t *testing.T) {
@@ -1508,11 +1510,11 @@ func TestFSExecConsentEveryCall(t *testing.T) {
 	var mu sync.Mutex
 	var asked []string
 	answers := []bool{true, false, true, false}
-	consent := func(_ context.Context, req entity.ConsentRequest) (bool, error) {
+	consent := func(_ context.Context, req entity.ConsentRequest) (entity.ConsentAnswer, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		asked = append(asked, req.Tool+"/"+string(req.Effects))
-		return answers[len(asked)-1], nil
+		return entity.ConsentAnswer{OK: answers[len(asked)-1], By: "u1"}, nil
 	}
 	call := func(n string) stubp.Step { return stubp.Step{ToolCall: &stubp.Call{Name: n}} }
 	r, rec := &sandboxedRunner{}, &turnRec{}

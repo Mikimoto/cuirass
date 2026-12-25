@@ -24,7 +24,7 @@ var allowedCallbacks = map[string]string{
 	"NullAudit.ret#0":            "什麼都不記的 AuditSink",
 	"NumberVerifier.ret#0":       "框架建的 Verifier:開發者放進 AgentOptions.Verifiers,走 VerifyCtx.Ask(送出管線)",
 	"Agent.On.l":                 "listener:開發者在本機看事件",
-	"AgentOptions.Consent":       "Consent:app 在本機問使用者是否同意這次工具呼叫,只回 bool",
+	"AgentOptions.Consent":       "Consent:app 在本機問使用者是否同意這次工具呼叫,只回同不同意與核准者;核准者只進稽核",
 	"AgentOptions.Audit":         "AuditSink:開發者自己的稽核 sink",
 	"AgentOptions.LeakSources":   "LeakSources:回外洩比對來源,框架只讀",
 	"AgentOptions.Rewrite":       "ContentRewrite:改寫內容的 hook,在送出管線之內",

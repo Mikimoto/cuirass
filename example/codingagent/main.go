@@ -44,8 +44,11 @@ func provider() (*cuirass.Provider, bool, error) {
 }
 
 // askConsent 在終端機問使用者:只有 y(不分大小寫)放行,其他(含讀不到)都拒絕。可能被併發呼叫,一次問一個。
+// by 是坐在終端機前的人,寫進稽核;讀不到輸入時沒有人回答,不寫名字。
 // 排隊與等答案都照 ctx:逾時或取消就回 ctx.Err(),交出輸入,不印過期的提示。
-func askConsent(in io.Reader, out io.Writer) cuirass.ConsentFunc {
+// 限制:提示印出之前就打好的那一行,會被當成這次的答案;從 stdin 分不出是提示前還是提示後打的。
+// 正式環境的介面要讓答案對得上是哪一次請求。
+func askConsent(in io.Reader, out io.Writer, by string) cuirass.ConsentFunc {
 	// 單一讀取者把每一行送進 lines,讀到 EOF 或錯誤就關掉。
 	// ponytail: 這個 goroutine 跟 in 一樣活到程式結束,example 用 stdin 夠了。
 	lines := make(chan string)
@@ -64,15 +67,15 @@ func askConsent(in io.Reader, out io.Writer) cuirass.ConsentFunc {
 	}()
 	lock := make(chan struct{}, 1) // 容量 1 的 channel 當鎖,取鎖時才能配 ctx.Done()
 	stale := 0                     // 印了提示卻被取消的次數,只在持鎖時讀寫
-	return func(ctx context.Context, req cuirass.ConsentRequest) (bool, error) {
+	return func(ctx context.Context, req cuirass.ConsentRequest) (cuirass.ConsentAnswer, error) {
 		select {
 		case lock <- struct{}{}:
 		case <-ctx.Done():
-			return false, ctx.Err()
+			return cuirass.ConsentAnswer{}, ctx.Err()
 		}
 		defer func() { <-lock }()
 		if ctx.Err() != nil { // 鎖和 ctx 同時就緒時 select 可能選到鎖
-			return false, ctx.Err()
+			return cuirass.ConsentAnswer{}, ctx.Err()
 		}
 		// 被取消的提示還欠一行答案(stale > 0)時,接下來到的那一行不算這次的答案:可能是給那次提示、
 		// 這次提示出現後才按 Enter 的。丟掉並重印提示,要使用者對這次重新確認(fail closed)。
@@ -82,17 +85,17 @@ func askConsent(in io.Reader, out io.Writer) cuirass.ConsentFunc {
 			select {
 			case line, ok := <-lines:
 				if !ok { // 讀不到:拒絕
-					return false, nil
+					return cuirass.ConsentAnswer{}, nil
 				}
 				if stale > 0 {
 					stale--
 					fmt.Fprintln(out, "(這行可能是給上一個已取消的提示,不算,請重新回答)")
 					continue
 				}
-				return strings.EqualFold(strings.TrimSpace(line), "y"), nil
+				return cuirass.ConsentAnswer{OK: strings.EqualFold(strings.TrimSpace(line), "y"), By: by}, nil
 			case <-ctx.Done():
 				stale++
-				return false, ctx.Err()
+				return cuirass.ConsentAnswer{}, ctx.Err()
 			}
 		}
 	}
@@ -100,9 +103,9 @@ func askConsent(in io.Reader, out io.Writer) cuirass.ConsentFunc {
 
 // autoConsent 給離線示範:自動同意,但照樣印出來,讓你看到每次 fs 工具呼叫都經過同意。path 用 %q 印(見 askConsent)。
 func autoConsent(out io.Writer) cuirass.ConsentFunc {
-	return func(_ context.Context, req cuirass.ConsentRequest) (bool, error) {
+	return func(_ context.Context, req cuirass.ConsentRequest) (cuirass.ConsentAnswer, error) {
 		fmt.Fprintf(out, "[同意] %s(%s)path=%q:離線示範自動同意\n", req.Tool, req.Effects, req.Args["path"])
-		return true, nil
+		return cuirass.ConsentAnswer{OK: true, By: "auto:offline-demo"}, nil // 自動規則也要取名,稽核才查得到
 	}
 }
 
@@ -115,7 +118,7 @@ type auditLog struct {
 func (l *auditLog) Write(e cuirass.AuditEvent) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.lines = append(l.lines, strings.TrimSpace(e.Kind+" "+e.Tool))
+	l.lines = append(l.lines, strings.TrimSpace(e.Kind+" "+e.Tool+" "+e.By))
 	return true
 }
 
@@ -146,9 +149,10 @@ func run() error {
 		return err
 	}
 	fmt.Println("工作區:", dir)
-	consent := askConsent(os.Stdin, os.Stdout)
-	if offline {
-		consent = autoConsent(os.Stdout)
+	consent := autoConsent(os.Stdout)
+	if !offline {
+		// 用作業系統的 uid:帳號名稱可能是 email 格式,會被擋下。Web 服務改用登入者的代號
+		consent = askConsent(os.Stdin, os.Stdout, fmt.Sprintf("uid:%d", os.Getuid()))
 	}
 	audit := &auditLog{}
 	agent, err := NewAgent(p, dir, audit, consent)

@@ -78,9 +78,17 @@ type ConsentRequest struct {
 	Args    map[string]any
 }
 
-// ConsentFunc 由 app 實作:回 (true, nil) 才放行。ctx 在框架不再等(逾時或中止)時取消。
+// ConsentAnswer 是 Consent hook 的回答。OK 為 true 而且 By 能用才放行。
+type ConsentAnswer struct {
+	OK bool
+	// By 是誰決定的:使用者代號,或自動規則的名稱(例如 "auto:allow-tests")。只寫進稽核。同意時必填。
+	// 最長 200 個 UTF-16 code unit、單行、前後沒有空白、沒有看不見的字元、至少有一個字母或數字,而且不能是會被機密遮蔽改掉的值,例如 email。框架不驗證身分。
+	By string
+}
+
+// ConsentFunc 由 app 實作:回 ConsentAnswer{OK: true, By: …} 與 nil 才放行。ctx 在框架不再等(逾時或中止)時取消。
 // 可能被併發呼叫(被放棄的那次可能還在跑)。
-type ConsentFunc func(ctx context.Context, req ConsentRequest) (bool, error)
+type ConsentFunc func(ctx context.Context, req ConsentRequest) (ConsentAnswer, error)
 
 // ToolOutput 是工具的回傳:{ content, isError, details }。Content 會先 JSON 字串化再 redact、截斷,字串也照 JSON 規則處理。
 type ToolOutput struct {

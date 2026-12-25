@@ -50,3 +50,17 @@ func TestAuditFileKeepsNames(t *testing.T) {
 		t.Error(ls[1])
 	}
 }
+
+// 核准者寫在 by。直接寫 sink 的人放了別的東西,寫入端照樣遮、壓單行。
+func TestAuditFileWritesBy(t *testing.T) {
+	dir := t.TempDir()
+	a := NewFileAudit(dir, nil)
+	for _, by := range []string{"王小明", `CORP\alice`, "", "a\nb", "alice@example.com"} {
+		a.Write(entity.AuditEvent{Kind: "consent_granted", Agent: "g", By: by})
+	}
+	for i, want := range []string{`,"by":"王小明"}`, `,"by":"CORP\\alice"}`, ``, `,"by":"a b"}`, `,"by":"[REDACTED:email]"}`} {
+		if l := logLines(t, dir)[i]; !strings.HasSuffix(l, `"agent":"g"`+strings.TrimSuffix(want, "}")+"}") {
+			t.Errorf("%s", l)
+		}
+	}
+}

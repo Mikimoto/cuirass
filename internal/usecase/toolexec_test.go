@@ -210,7 +210,9 @@ func TestExecuteToolCall(t *testing.T) {
 		for _, eff := range []entity.Effects{entity.EffectsFSRead, entity.EffectsFS, entity.EffectsExec} {
 			def := newTool(func(d *entity.ToolDef) { d.Effects = eff })
 			h := setup(def, nil, &recAudit{failOn: "tool"})
-			h.deps.Consent = func(context.Context, entity.ConsentRequest) (bool, error) { return true, nil }
+			h.deps.Consent = func(context.Context, entity.ConsentRequest) (entity.ConsentAnswer, error) {
+				return entity.ConsentAnswer{OK: true, By: "u1"}, nil
+			}
 			r := ExecuteToolCall(ctx, call(nil), h.deps)
 			if len(def.calls) != 0 || !r.Message.IsError {
 				t.Fatalf("%s:%+v", eff, r)
