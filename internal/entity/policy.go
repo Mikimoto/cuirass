@@ -118,7 +118,7 @@ type RuleCtx struct {
 	Privacy   Privacy
 	TurnCount func(tool string) int
 	// Calls 回這個對話裡先前執行過的工具呼叫,依時間順序,跨輪、跨存檔還原都有效;不含這一次。
-	// 開始執行就算,失敗、逾時、中止也算。每次呼叫都重新整理一份複本。整理失敗回 nil,這次工具呼叫一律擋下。
+	// 開始執行就算,失敗、逾時、中止也算。內容固定在這次檢查當下:留著 ctx 之後再呼叫,看不到後來的。每次回一份新的複本。整理失敗回 nil,這次工具呼叫一律擋下。
 	Calls func() []PastCall
 }
 

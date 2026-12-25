@@ -909,7 +909,6 @@ func TestToolTimeout(t *testing.T) {
 	}
 }
 
-// ToolTimeoutMs 0 = 不准執行:工具不被呼叫。
 // Message.NotRun:有沒有開始執行工具。開始之後失敗、逾時、中止、panic 都算執行過。
 func TestToolExecNotRun(t *testing.T) {
 	blockAll := func(p *entity.Policy) {
@@ -994,6 +993,7 @@ type panicRunner struct{}
 func (panicRunner) Run(context.Context, ToolRun) RunResult { panic("x") }
 func (panicRunner) Sandboxed() bool                        { return false }
 
+// ToolTimeoutMs 0 = 不准執行:工具不被呼叫。
 func TestToolTimeoutZero(t *testing.T) {
 	def := newTool(nil)
 	h := setup(def, func(p *entity.Policy) { p.Limits.ToolTimeoutMs = 0 }, nil)

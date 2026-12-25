@@ -567,14 +567,15 @@ func (t *turn) loop() (string, error) {
 			t.added = append(t.added, msg)
 			t.emitMessage(msg, false)
 			cap := false
-			// 規則執行時才整理;同步呼叫,那時 t.added 剛好到前一個結果為止
-			past := func() ([]entity.PastCall, error) {
-				return entity.PastCalls(slices.Concat(t.history, t.added), func(name string) entity.Effects { return d.Tools[name].Effects })
-			}
 			for _, c := range calls {
 				if t.stopped() != "" {
 					t.aborted(c, msg.Privacy, true)
 					continue
+				}
+				// 訊息先固定在這一刻,規則用到才整理:規則可能留著 ctx,之後在別的 goroutine 呼叫
+				msgs := slices.Concat(t.history, t.added)
+				past := func() ([]entity.PastCall, error) {
+					return entity.PastCalls(msgs, func(name string) entity.Effects { return d.Tools[name].Effects })
 				}
 				r := ExecuteToolCall(t.ctx, c, ToolExecDeps{
 					AgentID: agent, Turn: d.Turn, Tools: d.Tools, Policy: d.Policy, Budget: d.Budget, Privacy: msg.Privacy,

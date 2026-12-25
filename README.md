@@ -543,7 +543,7 @@ func noLeak(name string, _ map[string]any, ctx cuirass.RuleCtx) (string, bool) {
 - 條件寫成「只准這些」。寫成「不准這些」時,新加的工具很容易漏。
 - 只看類型也可以:`c.Effects` 是 `EffectsFSRead` 就代表讀過檔案。空字串代表工具已經不在了,請當成碰過。`EffectsNone`、`EffectsNetwork` 的工具也可能經主機呼叫或 HTTP 拿到資料。
 - 看 `Args` 時用 `v, ok := c.Args["path"].(string)` 取值:舊存檔的參數可能沒檢查過。比路徑前先 `filepath.Clean`,不然 `/pub/../customers/a` 會混過去。
-- 從 v0.1.12 或更早的版本升級:舊存檔照常還原,但分不出哪些呼叫被擋過,有結果的都算執行過。新存檔拿到舊版還原會鎖死。
+- 從 v0.1.12 或更早的版本升級:舊存檔照常還原,但分不出哪些呼叫被擋過,有結果的都算執行過。新存檔只要有呼叫沒執行(被擋下或中止),拿到舊版還原就會鎖死。
 - 擋不到的:工具自己記住資料、換一個 `Agent` 或不帶存檔重開、使用者自己貼進來的機密。
 
 完整的多工具範例看 `example/codingagent`;用規則、次數上限與稽核管住會動到錢的工具,看 `example/refundagent`。

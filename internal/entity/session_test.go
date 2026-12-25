@@ -273,7 +273,6 @@ func TestSessionNullableFields(t *testing.T) {
 	}
 }
 
-// badRawMessages 的合法鍵名要和 struct 的 json 標籤一致:少了會誤殺合法存檔,多了會放過未知鍵
 // notRun 只在 true 時寫;存檔再還原值不變;沒有這個鍵的舊存檔還原成 false,null 是壞存檔。
 func TestSessionNotRun(t *testing.T) {
 	st := emptySession()
@@ -295,6 +294,7 @@ func TestSessionNotRun(t *testing.T) {
 	}
 }
 
+// badRawMessages 的合法鍵名要和 struct 的 json 標籤一致:少了會誤殺合法存檔,多了會放過未知鍵
 func TestSessionKeysMatchTags(t *testing.T) {
 	for _, c := range []struct {
 		typ  reflect.Type

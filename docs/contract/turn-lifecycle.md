@@ -1,6 +1,6 @@
 ---
 id: turn-lifecycle
-tests: [TestAgent, TestAgentConcurrentSendQueues, TestAgentSetProviderMidTurnQueued, TestAgentQueuedPromptExits, TestRunTurn, TestTurnAbortNoGoroutineLeak, TestTurnLateWritesRaceClean, TestTurnAskAfterReturnNoSpend, TestTurnVerifierHangTimesOut, TestTurnSystemCalledEachTurn]
+tests: [TestTurnGoexitDisposes, TestAgent, TestAgentConcurrentSendQueues, TestAgentSetProviderMidTurnQueued, TestAgentQueuedPromptExits, TestRunTurn, TestTurnAbortNoGoroutineLeak, TestTurnLateWritesRaceClean, TestTurnAskAfterReturnNoSpend, TestTurnVerifierHangTimesOut, TestTurnSystemCalledEachTurn]
 behaviors: [prompt-queues, abort-current-turn, set-provider-between-turns, system-reset-each-turn, turn-timeout]
 ---
 # 一個 agent 同時只跑一輪，中止、換 provider、逾時都只影響輪與輪之間的邊界
@@ -19,6 +19,7 @@ behaviors: [prompt-queues, abort-current-turn, set-provider-between-turns, syste
   - 之後可以再 `Prompt`。
   - 沒有輪在跑時什麼都不做。
 - `Agent.Dispose()` 中止目前這輪，排隊中與之後的 `Prompt` 都回「agent 已停用」。可重複呼叫。
+- 一輪沒有正常結束時（hook 在這輪的 goroutine 上呼叫 `runtime.Goexit`，例如誤用 `t.FailNow`；或框架沒接住的 panic），agent 停用，等同 `Dispose()`：之後的 `Prompt` 與 `Save` 都回「agent 已停用」。那輪執行過的工具呼叫沒進對話紀錄，繼續用會讓規則的 `RuleCtx.Calls` 漏看。
 - `Agent.SetProvider(name)` 在輪與輪之間生效：
   - 閒置時立刻換。
   - 有輪在跑或排隊時，排進佇列。排在它前面的輪仍用舊的 provider，它後面才排隊的輪用新的。

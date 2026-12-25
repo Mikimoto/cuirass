@@ -4,6 +4,7 @@ package usecase_test
 
 import (
 	"context"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
@@ -113,5 +114,71 @@ func TestRulePastCallsAfterRestore(t *testing.T) {
 	awaitOK(t, promptAsync(b, "二"))
 	if got := rec.take(); !slices.Equal(got, []string{"send<read:A:,send:A:network,"}) {
 		t.Fatal(got)
+	}
+}
+
+// Calls 的內容固定在這次檢查當下:規則回來後才在別的 goroutine 呼叫,或留到下一輪再呼叫,都一樣,也不搶資料(-race)。
+func TestRulePastCallsFixed(t *testing.T) {
+	var kept []entity.RuleCtx
+	var wg sync.WaitGroup
+	rule := func(_ string, _ map[string]any, ctx entity.RuleCtx) (string, bool) {
+		want := len(kept)
+		kept = append(kept, ctx)
+		wg.Go(func() {
+			for range 200 {
+				if n := len(ctx.Calls()); n != want {
+					t.Errorf("第 %d 次檢查看到 %d 筆", want, n)
+					return
+				}
+				runtime.Gosched()
+			}
+		})
+		return "", false
+	}
+	a := mustAgent(t, AgentOptions{
+		Providers: []LLMProvider{batches([]string{"read", "read"}, nil, []string{"read", "read"})},
+		Tools:     []entity.ToolDef{pastTool("read", entity.EffectsFSRead, nil)},
+		Policy:    PolicyOptions{Rules: []entity.ToolRule{rule}},
+	})
+	defer a.Dispose()
+	awaitOK(t, promptAsync(a, "一"))
+	awaitOK(t, promptAsync(a, "二"))
+	wg.Wait()
+	for i, ctx := range kept {
+		if n := len(ctx.Calls()); n != i {
+			t.Errorf("留到最後:第 %d 次檢查看到 %d 筆", i, n)
+		}
+	}
+	if len(kept) != 4 {
+		t.Fatal(len(kept))
+	}
+}
+
+// hook 用 runtime.Goexit 結束這輪(例如誤用 t.FailNow):執行過的呼叫沒進紀錄,agent 停用,不能再問也不能存檔。
+func TestTurnGoexitDisposes(t *testing.T) {
+	n, ran := 0, 0
+	a := mustAgent(t, AgentOptions{
+		Providers: []LLMProvider{batches([]string{"read", "send"}, []string{"send"})},
+		Tools:     []entity.ToolDef{pastTool("read", entity.EffectsFSRead, nil), pastTool("send", entity.EffectsNetwork, func(context.Context) { ran++ })},
+		Policy: PolicyOptions{Rules: []entity.ToolRule{func(string, map[string]any, entity.RuleCtx) (string, bool) {
+			if n++; n == 2 {
+				runtime.Goexit()
+			}
+			return "", false
+		}}},
+		Audit: &sessAudit{}, SessionKey: sessKey,
+	})
+	defer a.Dispose()
+	done := make(chan struct{})
+	go func() { defer close(done); _ = a.Prompt(context.Background(), "一") }()
+	<-done
+	if err := a.Prompt(context.Background(), "二"); err == nil || err.Error() != "agent 已停用" {
+		t.Errorf("Prompt:%v", err)
+	}
+	if _, err := a.Save(); err == nil || err.Error() != "agent 已停用" {
+		t.Errorf("Save:%v", err)
+	}
+	if ran != 0 {
+		t.Error("send 不該執行")
 	}
 }
