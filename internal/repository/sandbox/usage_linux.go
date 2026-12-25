@@ -46,13 +46,28 @@ func (m *procMeter) sample(max uint64) (procs int, mem uint64, err error) {
 	if mem <= max {
 		return len(all), mem, nil
 	}
-	for p, u := range use {
+	// 先看誰在等子程式 execve,再重讀數字:讀到的數字是共用那份的話,前面一定看得到上一代在等
+	waits := make(map[int]int)
+	for p, st := range all {
+		if _, ok := all[st.ppid]; ok && prev[p] {
+			if _, done := waits[st.ppid]; !done {
+				waits[st.ppid] = blocked(st.ppid)
+			}
+		}
+	}
+	for p := range use {
+		u, err := status(p)
+		if err != nil { // 剛結束
+			use[p] = usage{}
+			continue
+		}
+		use[p] = u
 		if pss, ok := smaps(u.dir); ok { // 跑工具的子 process 不可 dump,讀不到就沿用第一步
 			u.shared = pss
 			use[p] = u
 		}
 	}
-	mergeShared(use, all, prev, m.pid)
+	mergeShared(use, all, prev, waits, m.pid)
 	mem = 0
 	for _, u := range use {
 		mem += u.shared + u.own
@@ -61,18 +76,37 @@ func (m *procMeter) sample(max uint64) (procs int, mem uint64, err error) {
 }
 
 // mergeShared:剛開的程式在 execve 之前可能跟上一代用同一份記憶體(vfork、Go 的 os/exec),這時兩邊的平分數字都是整份。
-// 看起來是這樣的(上次還不在、上一代在群組裡、虛擬大小差不多)兩個只算大的那個;其他新開的照算,一直換新程式也躲不掉。
-func mergeShared(use map[int]usage, all map[int]stat, prev map[int]bool, leader int) {
+// 上一代在群組裡、虛擬大小差不多,而且剛開(上次還不在)的,兩個只算大的那個;其他新開的照算,一直換新程式也躲不掉。
+// 機器忙的時候會卡在 execve 之前好一陣子,上次就在了:這時上一代要有執行緒在等(waits),等幾條就最多合併幾個。
+func mergeShared(use map[int]usage, all map[int]stat, prev map[int]bool, waits map[int]int, leader int) {
 	for p, st := range all {
 		par, ok := all[st.ppid]
-		if !ok || p == leader || prev[p] || !near(st.vsize, par.vsize) {
+		if !ok || p == leader || !near(st.vsize, par.vsize) {
 			continue
+		}
+		if prev[p] {
+			if waits[st.ppid] == 0 {
+				continue
+			}
+			waits[st.ppid]--
 		}
 		if c, u := use[p], use[st.ppid]; c.shared+c.own > u.shared+u.own {
 			use[st.ppid] = c
 		}
 		use[p] = usage{}
 	}
+}
+
+// blocked 數 pid 有幾條執行緒在不可中斷的等待(D):vfork 之後等子程式 execve 就是這個狀態。
+func blocked(pid int) (n int) {
+	dir := "/proc/" + strconv.Itoa(pid) + "/task"
+	tids, _ := dirNames(dir)
+	for _, t := range tids {
+		if st, err := readStat(dir + "/" + t + "/stat"); err == nil && st.state == 'D' {
+			n++
+		}
+	}
+	return n
 }
 
 // members 是跑工具的子 process 與它群組裡的 process(含殭屍)。/proc 只列 process,不列執行緒。
@@ -117,8 +151,10 @@ type stat struct {
 	vsize      uint64
 }
 
-func procStat(pid int) (st stat, err error) {
-	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+func procStat(pid int) (stat, error) { return readStat("/proc/" + strconv.Itoa(pid) + "/stat") }
+
+func readStat(path string) (st stat, err error) {
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return st, err
 	}

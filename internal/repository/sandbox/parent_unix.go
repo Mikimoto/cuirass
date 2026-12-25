@@ -40,13 +40,9 @@ type runner struct {
 	exec     []string // Policy.Exec 原樣:組 PATH
 	execReal []string // Policy.Exec 的真實路徑:給 locker
 	audit    entity.AuditSink
-<<<<<<< HEAD
 	meter    func(pid int) meter // 每次呼叫一個;測試會換掉
-||||||| f619618
-=======
 	// killGroup 殺群組,回有沒有確認清空;測試會換掉
 	killGroup func(pg int) bool
->>>>>>> feature/darwin-kill-forks
 
 	mu   sync.Mutex
 	dirs map[string]os.FileInfo // ReadDirs、WriteDirs 每個路徑第一次解析到的目錄身分
@@ -66,13 +62,7 @@ func newRunnerWith(lk locker, exec []string, audit entity.AuditSink) (*runner, e
 			return nil, err
 		}
 	}
-<<<<<<< HEAD
-	return &runner{lk: lk, self: self, exec: slices.Clone(exec), execReal: real, audit: audit, meter: newMeter, dirs: map[string]os.FileInfo{}}, nil
-||||||| f619618
-	return &runner{lk: lk, self: self, exec: slices.Clone(exec), execReal: real, audit: audit, dirs: map[string]os.FileInfo{}}, nil
-=======
-	return &runner{lk: lk, self: self, exec: slices.Clone(exec), execReal: real, audit: audit, killGroup: killGroup, dirs: map[string]os.FileInfo{}}, nil
->>>>>>> feature/darwin-kill-forks
+	return &runner{lk: lk, self: self, exec: slices.Clone(exec), execReal: real, audit: audit, meter: newMeter, killGroup: killGroup, dirs: map[string]os.FileInfo{}}, nil
 }
 
 func (*runner) Sandboxed() bool { return true }

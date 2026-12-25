@@ -128,21 +128,23 @@ func TestMeterLinuxMainThreadExited(t *testing.T) {
 	t.Fatal("主執行緒沒結束")
 }
 
-// 只有剛開、上一代在群組裡、虛擬大小差不多的才合併。
+// 上一代在群組裡、虛擬大小差不多,而且剛開或上一代在等的才合併。
 func TestMergeShared(t *testing.T) {
 	const mb = 1 << 20
 	for name, c := range map[string]struct {
 		child stat
 		seen  bool
+		waits int
 		want  uint64
 	}{
-		"共用同一份":   {stat{ppid: 1, vsize: 1040 * mb}, false, 500 * mb},
-		"上次就在":    {stat{ppid: 1, vsize: 1040 * mb}, true, 900 * mb},
-		"虛擬大小差很多": {stat{ppid: 1, vsize: 1100 * mb}, false, 900 * mb},
-		"上一代不在群組": {stat{ppid: 9, vsize: 1040 * mb}, false, 900 * mb},
+		"共用同一份":      {stat{ppid: 1, vsize: 1040 * mb}, false, 0, 500 * mb},
+		"上次就在":       {stat{ppid: 1, vsize: 1040 * mb}, true, 0, 900 * mb},
+		"上次就在、上一代在等": {stat{ppid: 1, vsize: 1040 * mb}, true, 1, 500 * mb},
+		"虛擬大小差很多":    {stat{ppid: 1, vsize: 1100 * mb}, false, 1, 900 * mb},
+		"上一代不在群組":    {stat{ppid: 9, vsize: 1040 * mb}, false, 1, 900 * mb},
 	} {
 		use := map[int]usage{1: {shared: 400 * mb}, 2: {shared: 500 * mb}}
-		mergeShared(use, map[int]stat{1: {vsize: 1000 * mb}, 2: c.child}, map[int]bool{1: true, 2: c.seen}, 1)
+		mergeShared(use, map[int]stat{1: {vsize: 1000 * mb}, 2: c.child}, map[int]bool{1: true, 2: c.seen}, map[int]int{1: c.waits}, 1)
 		if got := use[1].shared + use[2].shared; got != c.want {
 			t.Errorf("%s:%d MiB", name, got/mb)
 		}
