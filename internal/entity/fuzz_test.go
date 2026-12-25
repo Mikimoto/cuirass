@@ -131,7 +131,8 @@ func FuzzStripUnsafeLinks(f *testing.F) {
 		"", "a < b [x](https://ok.example)", `![x](https://e.example/?d=1 "t")`, "![x][r]\n\n[r]: https://e.example/x",
 		"[![x](https://e.example/i)](https://ok.example)", "!![[b]](https://e.example/x)", `[a](http\://e.example "t")`,
 		"[a](&#106;avascript:alert(1))", "https://ok.example](http://evil.example)", "[^1]: javascript:x", "<img src=x> <video poster=x>",
-		"<https://ok.example/a b>", "!http://x(https://e.example/x )", "`[`](data:text/html,x)", "[a]:\n> //evil.example", "<a@b.example>", "\xff![\x00", "javaſcript:x", "ftp://evil.example", "https:evil", "https://ok.example)(http://evil.example)", "](a" + strings.Repeat("b", 505) + "<x>",
+		"<https://ok.example/a b>", "!http://x(https://e.example/x )", "`[`](data:text/html,x)", "[a]:\n> //evil.example", "<a@b.example>", "\xff![\x00", "javaſcript:x", "ftp://evil.example", "https:evil", "https://ok(ftp://e![)javascript:x " + strings.Repeat("a", 500),
+		"https://ok](<x,http://evil) " + strings.Repeat("https://ok](http://e) ", 3) + strings.Repeat("a", 402), "https://ok.example)(http://evil.example)", "](a" + strings.Repeat("b", 505) + "<x>",
 	} {
 		f.Add(s)
 	}
