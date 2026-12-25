@@ -172,7 +172,10 @@ func (p maxTokensLLM) MaxTokens() int { return p.max }
 func TestTurnTokenOddMaxTokens(t *testing.T) {
 	for _, max := range []int{-1, 1<<53 - 1, 1 << 62} {
 		calls, stop := 0, "stop"
-		p := maxTokensLLM{&fakeLLM{privacy: entity.Local, stream: func(_ context.Context, _ LLMRequest, yield func(LLMEvent) bool) {
+		p := maxTokensLLM{&fakeLLM{privacy: entity.Local, stream: func(_ context.Context, req LLMRequest, yield func(LLMEvent) bool) {
+			if want := map[bool]int{true: 1<<53 - 1, false: max}[max < 0 || max > 1<<53-1]; req.MaxTokens != want {
+				t.Errorf("MaxTokens=%d:送出 %d", max, req.MaxTokens) // 計數與請求要用同一個數字
+			}
 			calls++
 			yield(usageEv([]entity.Part{textPart("好")}, stop, &entity.Usage{Input: 500, Output: 100}))
 		}}, max}

@@ -761,7 +761,7 @@ limit := 200_000
 Policy: cuirass.PolicyOptions{Limits: cuirass.LimitsOptions{TokensPerSession: &limit}},
 ```
 
-到了上限就不再呼叫模型,這輪以 `cap` 結束,最多超出一次呼叫。已用的量看 `agent.Budget().Tokens`(`nil` = 不知道)。provider 沒回報用量或中途斷掉時用估算,寧可多算。舊版的存檔沒有這個數字,設了上限就當成已用完;新版的存檔不能拿回舊版還原。細節看契約 `docs/contract/session-token-limit.md`。
+到了上限就不再呼叫模型,這輪以 `cap` 結束,最多超出一次呼叫。已用的量看 `agent.Budget().Tokens`(`nil` = 不知道)。provider 沒回報用量或中途斷掉時用估算,輸出寧可多算。舊版的存檔沒有這個數字,設了上限就當成已用完;新版的存檔不能拿回舊版還原。細節看契約 `docs/contract/session-token-limit.md`。
 
 ## session 存檔與還原
 

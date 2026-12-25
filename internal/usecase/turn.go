@@ -390,8 +390,12 @@ type streamItem struct {
 // call 送一次。provider panic 或沒有 done → stopReason error 的訊息。ctx 結束 → errStopped(不等 provider 自己停)。
 // PrepareRequest 在呼叫端的 goroutine 跑(用呼叫端給的 MaskSet);只有讀串流在另一個 goroutine。
 func (t *turn) call(ctx context.Context, p LLMProvider, system string, msgs []entity.Message, tools []ToolSpec, forward bool, set *entity.MaskSet) (entity.Message, error) {
+	maxOut := t.deps.Policy.Limits.MaxOutputTokens
+	if n := p.MaxTokens(); n > 0 { // 0 或負數不照送:有些服務把 -1 當不限,MaxOutputTokens 就失效了
+		maxOut = min(maxOut, n)
+	}
 	req, err := PrepareRequest(PrepareInput{
-		Provider: p, System: system, Messages: msgs, Tools: tools, MaxTokens: min(t.deps.Policy.Limits.MaxOutputTokens, p.MaxTokens()),
+		Provider: p, System: system, Messages: msgs, Tools: tools, MaxTokens: maxOut,
 		Rewrite: t.deps.Rewrite, MaskSet: set, Masking: t.deps.Masking, Units: t.deps.Units, Audit: t.deps.Audit,
 	})
 	if err != nil {
@@ -407,14 +411,13 @@ func (t *turn) call(ctx context.Context, p LLMProvider, system string, msgs []en
 		return entity.Message{}, err
 	}
 	estIn := entity.EstimateTokens(string(raw))
-	maxOut := req.MaxTokens
-	if maxOut <= 0 { // provider 的 MaxTokens 沒設好(有些服務把 -1 當不限)
-		maxOut = max(0, t.deps.Policy.Limits.MaxOutputTokens)
-	}
 	if t.deps.Policy.Limits.TokensPerSession != nil {
 		select {
 		case t.slot <- struct{}{}:
 			defer func() { <-t.slot }()
+			if ctx.Err() != nil { // 排隊時就結束了,沒送出去,不預扣
+				return entity.Message{}, errStopped
+			}
 		case <-ctx.Done():
 			return entity.Message{}, errStopped
 		}

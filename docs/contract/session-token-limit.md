@@ -24,7 +24,7 @@ behaviors: [session-token-cap, session-token-count]
   - 正常結束但沒回報（或回報 0、負數）時，用請求與回答的文字估算。
   - 出錯、或 provider 沒送完成訊息時，輸出算「這次的輸出上限」與回報值中較大的；輸入照上面的規則。
   - 中止、逾時時預扣的不退。輪結束後才回來的 `Ask` 也不退。
-- 這次的輸出上限是 `Limits.MaxOutputTokens` 與 provider 的 `MaxTokens` 中較小的；provider 的值是 0 或負數時用 `Limits.MaxOutputTokens`。
+- 這次的輸出上限是 `Limits.MaxOutputTokens` 與 provider 的 `MaxTokens` 中較小的；provider 的值是 0 或負數時用 `Limits.MaxOutputTokens`。送給 provider 的請求也用這個數字，有沒有設 token 上限都一樣。
 - 估算是粗估：ASCII 字母與空白 4 個一個 token，數字、標點與非 ASCII 字元各一個，16 字以上的長串 1.5 個字元一個。
 - 內建 provider 回報的輸入含快取讀寫的 token（Anthropic）與工具使用的提示（Google），輸出含思考的 token（Google）。收到用量之後才出錯的回應也帶用量。
 
