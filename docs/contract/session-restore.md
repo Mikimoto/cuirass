@@ -1,6 +1,6 @@
 ---
 id: session-restore
-tests: [TestSessionRoundTrip, TestSessionTamper, TestSessionBadContent, TestSessionLockedRoundTrip, TestSessionEncodeRejectsInvalid, TestSessionEncodeAfterInf, TestSessionArgsStayFloat, TestSessionNullableFields, TestSessionKeysMatchTags, TestSessionArgsInvalidUTF8Keys, TestNewSessionConfig, TestSessionRestoreFailClosed, TestSessionAgentRoundTrip, TestSessionSaveAfterOverflowPrompt, TestSessionLockedRestoreNoAudit, TestSessionAuditPanic, TestSessionRestoreMasksRemote, TestSessionRestoreMaskFallback, TestSaveErrors, TestSessionKeyCopied, TestSessionViaNew]
+tests: [TestSessionNotRun, TestRulePastCallsAfterRestore, TestSessionRoundTrip, TestSessionTamper, TestSessionBadContent, TestSessionLockedRoundTrip, TestSessionEncodeRejectsInvalid, TestSessionEncodeAfterInf, TestSessionArgsStayFloat, TestSessionNullableFields, TestSessionKeysMatchTags, TestSessionArgsInvalidUTF8Keys, TestNewSessionConfig, TestSessionRestoreFailClosed, TestSessionAgentRoundTrip, TestSessionSaveAfterOverflowPrompt, TestSessionLockedRestoreNoAudit, TestSessionAuditPanic, TestSessionRestoreMasksRemote, TestSessionRestoreMaskFallback, TestSaveErrors, TestSessionKeyCopied, TestSessionViaNew]
 behaviors: [session-save-signed, session-restore-fail-closed, session-config-required]
 ---
 # session 存檔用 HMAC-SHA512 簽章，壞的存檔一律 fail closed
@@ -11,6 +11,7 @@ behaviors: [session-save-signed, session-restore-fail-closed, session-config-req
 
 - `Agent.Save()` 回一包不透明的 `[]byte`，內含對話紀錄（含每則訊息的 `Privacy`）、額度（`BudgetState`）、遮蔽集合 `MaskSet`、`NumberBook`（已知數字與最近工具資料）。
 - 格式：`[1 byte 版本 = 1][payload][64 bytes HMAC-SHA512]`。HMAC 輸入是固定用途前綴 `cuirass-session\x00`、版本 byte、payload 原始位元組。前綴不寫進存檔。
+- 沒有開始執行的工具呼叫，它的 toolResult 帶 `"notRun": true`；執行過的不寫這個鍵。規則的 `RuleCtx.Calls` 靠它分辨（見 `tool-call-gate`）。沒有這個鍵的舊存檔照常還原，每個有結果的呼叫都算執行過。不認得這個鍵的舊版把含 `notRun` 的存檔當成壞存檔。
 - payload 是 JSON 物件，五個鍵 `messages`、`budget`、`mask`、`numbers`、`data` 都必填、都不能是 `null`、不准未知鍵。空集合寫成 `[]`。
 - `Save` 簽章前先對自己的 payload 跑還原時的同一套驗證，不過就回錯。
 - 下列情況 `Save` 回錯：沒有 `SessionKey`；一輪正在跑或排隊中（含排隊中的 provider 切換）；`Dispose` 之後。在 `turn_end` listener 裡呼叫一定回錯，要在 `Prompt` 返回後才存。

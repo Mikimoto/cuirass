@@ -97,6 +97,9 @@ func PrepareRequest(o PrepareInput) (LLMRequest, error) {
 	if err != nil {
 		return LLMRequest{}, fmt.Errorf("複製訊息失敗:%w", err)
 	}
+	for i := range msgs {
+		msgs[i].NotRun = false // 給規則看的內部記號,不送出去
+	}
 	// ②
 	if o.Rewrite != nil {
 		for i, m := range msgs {

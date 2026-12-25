@@ -358,11 +358,11 @@ func (t *turn) leaks(m entity.Message) bool {
 	return err != nil || leak
 }
 
-// notRun 補上未執行的工具結果,對話紀錄才不會有沒結果的工具呼叫。
-func (t *turn) notRun(c entity.Part, privacy entity.Privacy) {
+// aborted 補上「已中止」的工具結果,對話紀錄才不會有沒結果的工具呼叫。notRun:這個呼叫沒有開始執行。
+func (t *turn) aborted(c entity.Part, privacy entity.Privacy, notRun bool) {
 	t.added = append(t.added, entity.Message{
 		Role: entity.RoleToolResult, ToolCallID: c.ID, ToolName: c.Name,
-		Content: []entity.Part{{Type: entity.PartText, Text: abortedText}}, IsError: true, Privacy: privacy, Ts: time.Now().UnixMilli(),
+		Content: []entity.Part{{Type: entity.PartText, Text: abortedText}}, IsError: true, Privacy: privacy, Ts: time.Now().UnixMilli(), NotRun: notRun,
 	})
 }
 
@@ -557,7 +557,7 @@ func (t *turn) loop() (string, error) {
 			// 串流中途斷掉時 content 可能已有工具呼叫:不執行,但補上結果,
 			// 否則對話紀錄留下沒結果的工具呼叫,之後每一輪都被 provider 拒絕(400)
 			for _, c := range toolCalls(msg) {
-				t.notRun(c, msg.Privacy)
+				t.aborted(c, msg.Privacy, true)
 			}
 			t.emitMessage(msg, true)
 			return msg.StopReason, nil
@@ -567,19 +567,23 @@ func (t *turn) loop() (string, error) {
 			t.added = append(t.added, msg)
 			t.emitMessage(msg, false)
 			cap := false
+			// 規則執行時才整理;同步呼叫,那時 t.added 剛好到前一個結果為止
+			past := func() ([]entity.PastCall, error) {
+				return entity.PastCalls(slices.Concat(t.history, t.added), func(name string) entity.Effects { return d.Tools[name].Effects })
+			}
 			for _, c := range calls {
 				if t.stopped() != "" {
-					t.notRun(c, msg.Privacy)
+					t.aborted(c, msg.Privacy, true)
 					continue
 				}
 				r := ExecuteToolCall(t.ctx, c, ToolExecDeps{
 					AgentID: agent, Turn: d.Turn, Tools: d.Tools, Policy: d.Policy, Budget: d.Budget, Privacy: msg.Privacy,
 					Audit: d.Audit, Emit: d.Emit, HTTP: d.HTTP, FS: d.FS, Write: d.Write, Consent: d.Consent, MaskSet: d.MaskSet, Masking: d.Masking,
-					Runner: d.Runner, HostCalls: d.HostCalls, Secrets: d.Secrets,
+					Runner: d.Runner, HostCalls: d.HostCalls, Secrets: d.Secrets, Past: past,
 				})
-				// 已中止:結果不用;被放棄的 Execute 回來後也不會寫任何東西
+				// 已中止:結果不用;被放棄的 Execute 回來後也不會寫任何東西。有沒有執行過照實記,規則要看
 				if t.ctx.Err() != nil {
-					t.notRun(c, msg.Privacy)
+					t.aborted(c, msg.Privacy, r.Message.NotRun)
 					continue
 				}
 				t.added = append(t.added, r.Message)

@@ -35,6 +35,7 @@ type (
 	ToolOutput     = entity.ToolOutput
 	ToolRule       = entity.ToolRule
 	RuleCtx        = entity.RuleCtx
+	PastCall       = entity.PastCall
 	Effects        = entity.Effects
 	Schema         = entity.Schema
 	Policy         = entity.Policy

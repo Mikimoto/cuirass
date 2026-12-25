@@ -71,6 +71,8 @@ type ToolExecDeps struct {
 	HostCalls map[string]entity.HostCall
 	// Secrets 是 AgentOptions.HTTPHeaders 的值:工具結果與 details 裡出現的都換成 [REDACTED](與機密遮蔽一起依原文判斷)。nil = 沒有要遮的金鑰。
 	Secrets []string
+	// Past 回先前執行過的工具呼叫,給規則的 RuleCtx.Calls;nil 或回錯時,用到它的規則一律擋。
+	Past func() ([]entity.PastCall, error)
 }
 
 // errContent 是錯誤結果的內容;用 struct 保持 { ok: false, error } 的鍵順序(map 會排序)。
@@ -184,11 +186,11 @@ func runTool(ctx context.Context, deps ToolExecDeps, def entity.ToolDef, args ma
 	}()
 	execArgs, err := entity.CloneJSON(args)
 	if err != nil {
-		return RunResult{Failed: true, Msg: err.Error()}, false
+		return RunResult{Failed: true, Msg: err.Error(), NotRun: true}, false
 	}
 	// 規則、稽核寫入這些同步步驟期間可能已中止:這時不開始執行,有副作用的工具才不會在中止後動手
 	if ctx.Err() != nil {
-		return RunResult{Failed: true, Msg: abortedText}, false
+		return RunResult{Failed: true, Msg: abortedText, NotRun: true}, false
 	}
 	tctx, cancel := context.WithTimeout(ctx, msDuration(deps.Policy.Limits.ToolTimeoutMs))
 	defer cancel()
@@ -196,9 +198,9 @@ func runTool(ctx context.Context, deps ToolExecDeps, def entity.ToolDef, args ma
 	if deps.Policy.Limits.ToolTimeoutMs == 0 || tctx.Err() != nil {
 		// 外層在上面的檢查之後、WithTimeout 前後剛好結束:tctx 也結束了,但這是中止,不是逾時
 		if ctx.Err() != nil {
-			return RunResult{Failed: true, Msg: abortedText}, false
+			return RunResult{Failed: true, Msg: abortedText, NotRun: true}, false
 		}
-		return RunResult{Failed: true, Msg: toolTimeout}, true
+		return RunResult{Failed: true, Msg: toolTimeout, NotRun: true}, true
 	}
 	if def.Effects != entity.EffectsNetwork {
 		http = deniedHTTP
@@ -241,6 +243,7 @@ func runTool(ctx context.Context, deps ToolExecDeps, def entity.ToolDef, args ma
 		HTTP: http, FS: fs, Write: write, Host: hostFunc(tctx, deps, def, args),
 		ReadDirs: slices.Clone(deps.Policy.ReadDirs), WriteDirs: slices.Clone(deps.Policy.WriteDirs),
 	}, Done: revoke})
+	res.NotRun = false // 交給 runner 就算執行過,runner 自己說沒有也不算
 	switch {
 	case ctx.Err() != nil:
 		return RunResult{Failed: true, Msg: abortedText}, false
@@ -253,11 +256,12 @@ func runTool(ctx context.Context, deps ToolExecDeps, def entity.ToolDef, args ma
 // ExecuteToolCall 執行一個工具呼叫,永遠回一則 toolResult(不 panic)。
 func ExecuteToolCall(ctx context.Context, call entity.Part, deps ToolExecDeps) (res ToolExecResult) {
 	name, id, args, agent := call.Name, call.ID, call.Args, deps.AgentID
+	notRun := true // 交給 runTool 之前都是沒執行
 	result := func(text string, isError bool) entity.Message {
 		return entity.Message{
 			Role: entity.RoleToolResult, ToolCallID: id, ToolName: name,
 			Content: []entity.Part{{Type: entity.PartText, Text: text}},
-			IsError: isError, Privacy: deps.Privacy, Ts: time.Now().UnixMilli(),
+			IsError: isError, Privacy: deps.Privacy, Ts: time.Now().UnixMilli(), NotRun: notRun,
 		}
 	}
 	defer func() {
@@ -307,7 +311,7 @@ func ExecuteToolCall(ctx context.Context, call entity.Part, deps ToolExecDeps) (
 		if err != nil {
 			return err
 		}
-		gate = entity.CheckToolCall(agent, name, ruleArgs, deps.Policy, deps.Budget, deps.Privacy)
+		gate = entity.CheckToolCall(agent, name, ruleArgs, deps.Policy, deps.Budget, deps.Privacy, deps.Past)
 		return nil
 	}) != nil {
 		gate = entity.GateResult{Reason: ruleFailed}
@@ -352,7 +356,9 @@ func ExecuteToolCall(ctx context.Context, call entity.Part, deps ToolExecDeps) (
 
 	// ④ 執行;工具拿另一份深複本,改了也不影響歷史訊息、稽核與事件
 	deps.Emit.Emit(Event{Type: "tool_start", Agent: agent, ID: id, Name: name, Args: args})
+	notRun = false // runTool 出乎意料地 panic 時當成執行過
 	out, timedOut := runTool(ctx, deps, def, args)
+	notRun = out.NotRun
 	if timedOut {
 		write(entity.AuditEvent{Kind: "tool_timeout", Tool: name, Agent: agent})
 	}

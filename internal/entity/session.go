@@ -239,7 +239,7 @@ func objectOf(raw json.RawMessage) (map[string]json.RawMessage, bool) {
 
 var (
 	messageKeys = keySet("role", "content", "privacy", "ts", "provider", "stopReason", "errorMessage", "usage",
-		"unverified", "toolCallId", "toolName", "isError")
+		"unverified", "toolCallId", "toolName", "isError", "notRun")
 	partKeys  = keySet("type", "text", "id", "name", "args", "signature")
 	usageKeys = keySet("input", "output")
 )

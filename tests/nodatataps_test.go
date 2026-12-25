@@ -45,6 +45,7 @@ var allowedCallbacks = map[string]string{
 	"PolicyOptions.Rules":        "ToolRule:工具政策規則",
 	"ToolCtx.Host":               "HostFunc:框架給工具呼叫宣告過的主機呼叫,回傳值交還工具",
 	"HostCall.Run":               "主機呼叫:開發者在主機端執行,只收工具參數與呼叫參數",
+	"RuleCtx.Calls":              "ToolRule 的參數:框架給規則查這個對話先前執行過的工具呼叫(本機)",
 	"RuleCtx.TurnCount":          "ToolRule 的參數:框架給規則查本輪呼叫次數",
 	"ToolCtx.HTTP":               "ToolCtx.HTTP:框架建的 https + 白名單 client,唯一的對外連線出口",
 	"ToolCtx.Write":              "ToolCtx.Write:框架建的檔案 writer,只寫 Policy.WriteDirs、呼叫結束即撤銷;不送任何資料出去",

@@ -43,6 +43,7 @@
 - `gate-tool-allowlist`：模型只能呼叫 `Policy.Tools` 開放的已註冊工具
 - `gate-schema-check`：沒註冊的工具或參數不符 schema 時，工具不執行，模型看到 `參數不符 schema`
 - `gate-rules`：`Policy.Rules` 第一個回 block 的規則擋下；規則 panic 也算擋下
+- `gate-rules-past-calls`：規則用 `RuleCtx.Calls()` 看得到這個對話裡先前執行過的工具呼叫（名稱、參數、`Effects`），跨輪、跨存檔還原都有效；分不出有沒有執行時算執行過，紀錄對不上時擋下
 - `gate-call-limits`：每 session、每輪、每個工具的呼叫次數有上限，超過擋下並讓這輪以 `cap` 結束
 
 ## 工具結果（tool-result-untrusted）
