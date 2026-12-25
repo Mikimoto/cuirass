@@ -38,8 +38,12 @@ func TestSignedAuditViaRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// agent 自己寫的那筆也在,不是只有手動寫的
+	if want := []byte(`"kind":"output_block","run":"` + agent.RunID() + `","seq":1`); !bytes.Contains(b, want) {
+		t.Fatalf("缺 agent 寫的 output_block:%s", b)
+	}
 	rep, err := cuirass.VerifyAudit([][]byte{key}, bytes.NewReader(b))
-	if err != nil || len(rep.Problems) != 0 || rep.Records < 2 {
+	if err != nil || len(rep.Problems) != 0 || rep.Records != 3 {
 		t.Fatalf("%+v %v", rep, err)
 	}
 	rep, err = cuirass.VerifyAudit([][]byte{key}, bytes.NewReader(bytes.Replace(b, []byte("quote"), []byte("quota"), 1)))
