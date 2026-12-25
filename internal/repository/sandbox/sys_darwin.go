@@ -72,31 +72,67 @@ type regionInfo struct {
 	refs            uint32
 	_               [2]uint32 // shadow_depth、share_mode
 	private, shared uint32    // 頁數
-	_               [2]uint32 // obj_id、depth
+	obj, _          uint32    // obj_id、depth
 	addr, size      uint64
 }
 
-// splitFootprint 走過 pid 的每個記憶體區,共用的頁除以共用數。fork 出來的程式讀過上一代的資料時,
-// phys_footprint 會把同一份各算一次。算出來不超過 footprint(檔案對應等不算在內的頁會讓它偏大);讀不到、或途中結束回 false。
-// 共用數最多算 procs(這次呼叫的 process 數):程式自己把同一份對應很多次,也不能把數字除小。
-// 區太多(maxRegions)或 stop 關閉時不走完,直接回 footprint:只會多算。
-func splitFootprint(stop <-chan struct{}, pid, procs int, footprint uint64) (uint64, bool) {
-	page, sum := uint64(syscall.Getpagesize()), uint64(0)
+// regions 是一個 process 的記憶體區:自己的頁數,與每份共用記憶體的頁數。
+type regions struct {
+	own    uint64
+	shared []sharedPart
+	full   bool // 區太多或停止量測,沒走完
+}
+
+type sharedPart struct {
+	obj, refs uint32
+	pages     uint64
+}
+
+// readRegions 走過 pid 的每個記憶體區;讀不到、或途中結束回 false。
+func readRegions(stop <-chan struct{}, pid int) (rs regions, ok bool) {
 	for at, n := uint64(0), 0; ; n++ {
 		if n >= maxRegions || stopped(stop) {
-			return footprint, true
+			return regions{full: true}, true
 		}
 		var r regionInfo
 		got, _, e := syscall.Syscall6(sysProcInfo, procPidInfo, uintptr(pid), procPidRegion, uintptr(at), uintptr(unsafe.Pointer(&r)), unsafe.Sizeof(r))
 		if e != 0 || got < unsafe.Sizeof(r) || r.addr+r.size <= at {
-			if n == 0 || pidDead(pid) {
-				return footprint, false
-			}
-			return min(sum, footprint), true
+			return rs, n > 0 && !pidDead(pid)
 		}
-		sum += (uint64(r.private) + (uint64(r.shared)+uint64(r.swapped))/uint64(min(max(int(r.refs), 1), procs))) * page
+		rs.own += uint64(r.private)
+		if n := uint64(r.shared) + uint64(r.swapped); n > 0 {
+			rs.shared = append(rs.shared, sharedPart{r.obj, r.refs, n})
+		}
 		at = r.addr + r.size
 	}
+}
+
+// splitShared 回每個 process 分到多少 bytes:共用的頁除以群組裡有幾個 process 對應到同一份(看 obj),
+// 也不超過核心給的共用數。fork 出來的程式讀過上一代的資料時,phys_footprint 會把同一份各算一次。
+// 自己把同一份對應很多次只算一個 process,數字除不小。
+// 不超過 footprint(檔案對應等不算在內的頁會讓它偏大);沒走完的直接用 footprint,只會多算。
+func splitShared(all []regions, footprint []uint64) []uint64 {
+	holders := make(map[uint32]uint64)
+	for _, rs := range all {
+		seen := make(map[uint32]bool)
+		for _, p := range rs.shared {
+			if !seen[p.obj] {
+				seen[p.obj] = true
+				holders[p.obj]++
+			}
+		}
+	}
+	out, page := make([]uint64, len(all)), uint64(syscall.Getpagesize())
+	for i, rs := range all {
+		sum := rs.own
+		for _, p := range rs.shared {
+			sum += p.pages / min(max(uint64(p.refs), 1), holders[p.obj])
+		}
+		if out[i] = min(sum*page, footprint[i]); rs.full {
+			out[i] = footprint[i]
+		}
+	}
+	return out
 }
 
 // killLimit 是最多殺多久。通常幾毫秒;機器很忙時實測到 0.8 秒。

@@ -5,22 +5,45 @@ package sandbox
 import (
 	"os"
 	"os/exec"
+	"slices"
+	"syscall"
 	"testing"
 	"time"
 )
 
-// 停止量測時不走完記憶體區,回原本的數字;超過上限的單一 process 不會被平分到上限以下。
-func TestSplitFootprint(t *testing.T) {
-	stop := make(chan struct{})
-	if n, ok := splitFootprint(stop, os.Getpid(), 1, 1<<40); !ok || n == 0 || n == 1<<40 {
-		t.Fatalf("沒有真的算:%d %v", n, ok)
+func TestSplitShared(t *testing.T) {
+	page := uint64(syscall.Getpagesize())
+	same := regions{own: 10, shared: []sharedPart{{obj: 1, refs: 3, pages: 300}}}
+	// 自己把同一份對應三次,核心給的共用數一樣是 3
+	alias := func(obj uint32) regions {
+		return regions{shared: []sharedPart{{obj, 3, 100}, {obj, 3, 100}, {obj, 3, 100}}}
 	}
-	if n, ok := splitFootprint(stop, os.Getpid(), 1, 1); !ok || n != 1 {
-		t.Fatalf("不能超過 footprint:%d %v", n, ok)
+	for name, c := range map[string]struct {
+		all        []regions
+		foot, want uint64 // 頁
+	}{
+		"三個共用同一份":       {[]regions{same, same, same}, 310, 110},
+		"各自重複對應自己的":     {[]regions{alias(1), alias(2), alias(3)}, 300, 300},
+		"不超過 footprint": {[]regions{same}, 50, 50},
+		"沒走完":           {[]regions{{full: true}}, 70, 70},
+	} {
+		foot := slices.Repeat([]uint64{c.foot * page}, len(c.all))
+		for _, got := range splitShared(c.all, foot) {
+			if got != c.want*page {
+				t.Errorf("%s:得到 %d 頁,要 %d", name, got/page, c.want)
+			}
+		}
+	}
+}
+
+func TestReadRegions(t *testing.T) {
+	stop := make(chan struct{})
+	if rs, ok := readRegions(stop, os.Getpid()); !ok || rs.full || rs.own == 0 || len(rs.shared) == 0 {
+		t.Fatalf("沒有真的走:%+v %v", rs, ok)
 	}
 	close(stop)
-	if n, ok := splitFootprint(stop, os.Getpid(), 1, 1<<40); !ok || n != 1<<40 {
-		t.Fatalf("停止後還在走:%d %v", n, ok)
+	if rs, ok := readRegions(stop, os.Getpid()); !ok || !rs.full {
+		t.Fatalf("停止後還在走:%+v %v", rs, ok)
 	}
 	// 途中結束(這裡用殭屍):不能把走到一半的數字當真
 	c := exec.Command("/usr/bin/true")
@@ -30,8 +53,8 @@ func TestSplitFootprint(t *testing.T) {
 	for i := 0; i < 500 && !pidDead(c.Process.Pid); i++ {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if n, ok := splitFootprint(nil, c.Process.Pid, 1, 7); ok || n != 7 {
-		t.Fatalf("已結束的 process:%d %v", n, ok)
+	if _, ok := readRegions(nil, c.Process.Pid); ok {
+		t.Fatal("已結束的 process 要回 false")
 	}
 	_ = c.Wait()
 	own, err := footprint(os.Getpid())
