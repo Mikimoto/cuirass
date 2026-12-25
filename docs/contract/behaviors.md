@@ -4,7 +4,7 @@
 
 ## 建立 agent（agent-new-fails-closed）
 
-- `new-rejects-bad-tool`：工具名不符 `^[a-zA-Z0-9_-]{1,64}$`、重複、`Effects` 無法辨識、在沒有沙箱的平台宣告 fs/exec（`這個平台沒有沙箱，不支援 fs/exec 工具`）、宣告未登記的主機呼叫或沒設定 header 的 `HTTPAuth` 主機時，`New` 回 error；Linux、macOS 上 `Tools` 非空時，沒呼叫 `SandboxMain`、工具沒登記或宣告不一致、機器不能用沙箱也回 error（`fs-read`、`fs-write` 所有平台都可以註冊；consent／audit 必填的錯誤先於平台拒絕）
+- `new-rejects-bad-tool`：工具名不符 `^[a-zA-Z0-9_-]{1,64}$`、重複、`Effects` 無法辨識、在沒有沙箱的平台宣告 fs/exec（`這個平台沒有沙箱，不支援 fs/exec 工具`）、宣告未登記的主機呼叫、沒設定 header 的 `HTTPAuth` 主機，或不是 `EffectsNetwork` 卻有 `HTTPAuth` 時，`New` 回 error；Linux、macOS 上 `Tools` 非空時，沒呼叫 `SandboxMain`、工具沒登記或宣告不一致、機器不能用沙箱也回 error（`fs-read`、`fs-write` 所有平台都可以註冊；consent／audit 必填的錯誤先於平台拒絕）
 - `new-rejects-bad-units`：`NumberUnits` 的單位名稱不是 1 到 16 個 ASCII 英文字母、重複，或倍數不是大於 1 的有限值時，`New` 回 error
 - `new-rejects-open-schema`：工具 schema 根層不是封閉的 object、用了不支援的關鍵字或值型別不對時，`New` 回 error
 - `new-rejects-bad-policy`：`Policy.Tools` 含未註冊工具、`Limits` 是負數或超過 2^53-1、`AuditFailure` 不是 `""`/`halt`/`warn`、`ReadDirs` 不是存在的非根目錄絕對路徑（或沒 Clean 過）、`Policy.Exec` 不是 `EvalSymlinks` 後存在的一般檔案（`policy.exec:`）時，`New` 回 error
@@ -54,6 +54,7 @@
 ## 工具對外連線（tool-egress-allowlist）
 
 - `egress-https-allowlist`：`ToolCtx.HTTP` 只連 https 且主機在 `Policy.Hosts`；不跟轉址，回應有大小與逾時上限，不讀 proxy 環境變數
+- `egress-network-only`：只有宣告 `EffectsNetwork` 的工具能用 `ToolCtx.HTTP`；其他工具呼叫一律回錯，不送出請求
 
 ## 工具讀檔（tool-fs-read）
 
@@ -80,7 +81,7 @@
 
 ## HTTP 金鑰注入（tool-http-auth）
 
-- `http-auth-inject`：`HTTPHeaders` 的 header 只在宣告了該主機 `HTTPAuth` 的工具經 `tc.HTTP` 連到那個主機時由父 process 注入，同名 header 以設定為準；主機不在 `Policy.Hosts` 或宣告的主機沒設定時 `New` 回 error
+- `http-auth-inject`：`HTTPHeaders` 的 header 只在宣告了該主機 `HTTPAuth` 的工具經 `tc.HTTP` 連到那個主機時由父 process 注入，同名 header 以設定為準；主機不在 `Policy.Hosts`、宣告的主機沒設定，或不是 `EffectsNetwork` 的工具設了 `HTTPAuth` 時 `New` 回 error
 - `http-auth-redact`：`HTTPHeaders` 的每個值都當金鑰加進機密遮蔽，`<scheme> <token>` 形式另外比對至少 8 bytes 的 token（依原值切出、量長度）；回應 header、body 與連線錯誤裡另外比對兩者經 Go `%q` 跳脫後的形式，工具結果裡另外比對兩者 JSON 跳脫後的形式；回應 header 與 body 裡的金鑰值在交給工具前換成 `[REDACTED]`，名稱含金鑰的回應 header 整個丟掉；工具結果與連線錯誤裡，金鑰與遮蔽規則都依原文判斷，金鑰是鍵名的一段時依鍵名的規則仍生效
 
 ## 使用者同意（tool-consent）

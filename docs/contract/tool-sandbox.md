@@ -42,7 +42,7 @@ behaviors: [sandbox-all-tools, sandbox-machine-required, sandbox-fs-exec, sandbo
 | 讀檔（直接用 `os`） | 所有工具：執行所需的系統路徑（執行檔本身、動態連結器與系統函式庫等最小集合）。`EffectsFS`、`EffectsExec` 另外能讀 `ReadDirs`、`WriteDirs` 與這次呼叫的暫存目錄底下。`EffectsExec` 另外能讀被執行程式常用的系統路徑（`/etc`、`/usr/share`、locale 等） |
 | 寫檔（直接用 `os`） | `EffectsFS`、`EffectsExec` 能寫 `WriteDirs` 與這次呼叫專用的暫存目錄。其他工具一律不能寫 |
 | 執行程式 | `EffectsExec` 能執行 `Policy.Exec` 列的檔案；每一次 exec 都檢查，包括被執行的程式再開的程式，所以腳本的直譯器、`git` 的子程式都要列。其他工具不能執行 `Policy.Exec` 的檔案，但見下方 `ld.so` 的例外 |
-| 網路 | 一律不能連線、bind、送封包。Linux 連 socket 都開不了；macOS 的沙箱不管 `socket()` 本身（`AF_INET`、`AF_INET6`、`AF_UNIX` 開得起來），但 `connect`、`bind`、`listen`、送封包都被拒。`tc.HTTP` 經父 process 代辦，規則同 `tool-egress-allowlist`，宣告過 `HTTPAuth` 才注入金鑰（見 `tool-http-auth`） |
+| 網路 | 一律不能連線、bind、送封包。Linux 連 socket 都開不了；macOS 的沙箱不管 `socket()` 本身（`AF_INET`、`AF_INET6`、`AF_UNIX` 開得起來），但 `connect`、`bind`、`listen`、送封包都被拒。`tc.HTTP` 只給 `EffectsNetwork`，經父 process 代辦，規則同 `tool-egress-allowlist`，宣告過 `HTTPAuth` 才注入金鑰（見 `tool-http-auth`） |
 | `tc.FS`、`tc.Write` | 經父 process 代辦，規則同 `tool-fs-read`、`tool-fs-write`。`fs-read` 給 `tc.FS`，`fs-write` 給 `tc.Write`，`EffectsFS` 兩個都給，`EffectsExec` 都不給 |
 | `tc.Host` | 經父 process 代辦，只能呼叫這個工具宣告的主機呼叫（見 `host-call`） |
 

@@ -17,7 +17,7 @@
 
 - agent 只做你允許的事:只能呼叫開放的工具,參數不合格式就不執行,呼叫次數有上限。
 - 工具關在沙箱裡:Linux、macOS 上,每一次工具呼叫都在被作業系統鎖住的子 process 裡跑。工具宣告不實、偷用 `net/http`、`os`、`os/exec`,也碰不到網路與範圍外的檔案。其他平台沒有沙箱,見「遷移到沙箱」。
-- 連網有白名單:工具用 framework 給的 `tc.HTTP` 連線(由父 process 代辦),只連得到白名單上的 https 主機,不跟轉址。API 金鑰由父 process 注入,工具看不到值(macOS 上金鑰別放在啟動的環境變數,見「7. 沙箱做不到的事」)。
+- 連網有白名單:只有宣告 `EffectsNetwork` 的工具能連網,用 framework 給的 `tc.HTTP` 連線(由父 process 代辦),只連得到白名單上的 https 主機,不跟轉址。API 金鑰由父 process 注入,工具看不到值(macOS 上金鑰別放在啟動的環境變數,見「7. 沙箱做不到的事」)。
 - 讀檔有白名單:宣告 `EffectsFSRead` 的工具用 `tc.FS` 讀檔,只讀得到 `Policy.ReadDirs` 裡的一般檔案。
 - 寫檔要使用者同意:宣告 `EffectsFSWrite` 的工具用 `tc.Write` 寫檔,只寫得到 `Policy.WriteDirs` 裡的檔案,而且每次呼叫前都先問你的 `Consent`。`EffectsFS`(直接讀寫檔案)、`EffectsExec`(執行程式)的工具也每次都問。其他工具也可以用 `Policy.Confirm` 標成要問。
 - 機密先遮再送:工具結果先遮掉機密才給模型看;回答照抄系統提示詞時,最後那則訊息整則攔下;送去雲端模型前,可以先遮掉敏感數字。
@@ -43,7 +43,7 @@ Security usually depends on each developer adding it by hand, and one missed or 
 
 - The agent only does what you allow: only allowlisted tools, arguments must match the schema, and calls are capped per turn and per session.
 - Tools run in a sandbox: on Linux and macOS, every tool call runs in a child process locked down by the OS. A tool that lies about its `Effects` or calls `net/http`, `os`, or `os/exec` directly still cannot reach the network or files outside its scope. Other platforms have no sandbox; see 遷移到沙箱 (migrating to the sandbox).
-- Network allowlist: tools connect through the framework's `tc.HTTP` (handled by the parent process), which only reaches allowlisted HTTPS hosts and does not follow redirects. API keys are injected by the parent process; the tool never sees them.
+- Network allowlist: only tools that declare `EffectsNetwork` can connect, through the framework's `tc.HTTP` (handled by the parent process), which only reaches allowlisted HTTPS hosts and does not follow redirects. API keys are injected by the parent process; the tool never sees them.
 - File read allowlist: tools that declare `EffectsFSRead` read files through `tc.FS`, which only reads regular files inside `Policy.ReadDirs`.
 - File writes need user consent: tools that declare `EffectsFSWrite` write files through `tc.Write`, which only writes inside `Policy.WriteDirs`, and every call asks your `Consent` hook first. Tools that declare `EffectsFS` (direct file access) or `EffectsExec` (run programs) are asked every call too. `Policy.Confirm` can mark other tool calls as needing consent.
 - Secrets are masked first: tool results are masked before the model sees them; a final answer that copies the system prompt is blocked entirely; sensitive numbers can be masked before a request goes to a cloud model.
@@ -422,11 +422,11 @@ agent.SetProvider("claude")
 | `Name` | 模型呼叫時用的名字,符合 `^[a-zA-Z0-9_-]{1,64}$`,不能重複 |
 | `Description` | 告訴模型這個工具做什麼、什麼時候用 |
 | `Parameters` | 參數的 JSON Schema。根層必須是 `"type": "object"` 加 `"additionalProperties": false` |
-| `Effects` | 工具會碰到什麼:`EffectsNone`(只在記憶體裡算)、`EffectsNetwork`(會連網)、`EffectsFSRead`(透過 `tc.FS` 只讀 `Policy.ReadDirs` 內的一般檔案;其他工具呼叫 `tc.FS` 會回錯)、`EffectsFSWrite`(透過 `tc.Write` 只寫 `Policy.WriteDirs` 內的檔案,每次呼叫前都要 `Consent` 同意;`tc.FS` 也能用)、`EffectsFS`(在沙箱裡直接用 `os` 讀 `ReadDirs`、`WriteDirs`,寫 `WriteDirs`;`tc.FS`、`tc.Write` 也能用;每次都要同意)、`EffectsExec`(在沙箱裡執行 `Policy.Exec` 列的檔案,也能直接讀寫,規則同 `EffectsFS`;不給 `tc.FS`、`tc.Write`;每次都要同意)。`EffectsFS`、`EffectsExec` 只有 Linux、macOS 能註冊。`tc.HTTP` 不分 `Effects` 都能用,一樣受 `Policy.Hosts` 管 |
+| `Effects` | 工具會碰到什麼:`EffectsNone`(只在記憶體裡算)、`EffectsNetwork`(會連網;只有它能用 `tc.HTTP`,其他工具呼叫會回錯)、`EffectsFSRead`(透過 `tc.FS` 只讀 `Policy.ReadDirs` 內的一般檔案;其他工具呼叫 `tc.FS` 會回錯)、`EffectsFSWrite`(透過 `tc.Write` 只寫 `Policy.WriteDirs` 內的檔案,每次呼叫前都要 `Consent` 同意;`tc.FS` 也能用)、`EffectsFS`(在沙箱裡直接用 `os` 讀 `ReadDirs`、`WriteDirs`,寫 `WriteDirs`;`tc.FS`、`tc.Write` 也能用;每次都要同意)、`EffectsExec`(在沙箱裡執行 `Policy.Exec` 列的檔案,也能直接讀寫,規則同 `EffectsFS`;不給 `tc.FS`、`tc.Write`;每次都要同意)。`EffectsFS`、`EffectsExec` 只有 Linux、macOS 能註冊。只能選一種,所以沙箱裡同一個工具不能又讀寫 `ReadDirs`、`WriteDirs` 的檔案、又用 `tc.HTTP` |
 | `Execute` | 真正做事的函式。Linux、macOS 上在沙箱的子 process 裡執行,只拿得到參數與 `tc` |
 | `AuditArgs` | 哪些參數可以寫進稽核紀錄;沒列的不記 |
 | `HostCalls` | 這個工具能經 `tc.Host` 呼叫哪些主機呼叫(在父 process 執行,見「遷移到沙箱」) |
-| `HTTPAuth` | 這個工具經 `tc.HTTP` 連到哪些主機時,由父 process 注入 `AgentOptions.HTTPHeaders` 的金鑰 |
+| `HTTPAuth` | 這個工具經 `tc.HTTP` 連到哪些主機時,由父 process 注入 `AgentOptions.HTTPHeaders` 的金鑰。只有 `EffectsNetwork` 的工具能設 |
 
 下面是一個查天氣的工具,也示範怎麼用規則和次數上限管住它:
 
@@ -513,8 +513,9 @@ framework 在工具前後替你做的事:
 
 - `Parameters` 只用支援的關鍵字:`type`、`properties`、`required`、`additionalProperties`、`items`、`enum`、`const`、`anyOf`、`minimum`、`maximum`、`exclusiveMinimum`、`minLength`、`maxLength`、`minItems`、`maxItems`、`pattern`、`description`、`title`、`default`。用了其他的(例如 `$ref`、`oneOf`、`format`),`New` 會回 error。
 - 參數盡量收窄:能用 `enum` 就不要開放任意字串,字串加 `maxLength`,數字加 `minimum`/`maximum`。
-- `Effects` 照實宣告。會連網的工具不要標成 `EffectsNone`,讀寫檔案的工具不要為了過關改標別的。
+- `Effects` 照實宣告。會連網的工具要標 `EffectsNetwork`,標成別的 `tc.HTTP` 會回錯;讀寫檔案的工具不要為了過關改標別的。
 - 連網一律用 `tc.HTTP`。Linux、macOS 上工具自己用 `net/http` 會被沙箱擋下(連不出去);沒有沙箱的平台上擋不到。
+- 要把檔案內容送出去,拆成「讀」和「送」兩個工具。內容不能經過模型時(例如太大或不是文字),用主機呼叫。
 
 完整的多工具範例看 `example/codingagent`;用規則、次數上限與稽核管住會動到錢的工具,看 `example/refundagent`。
 
@@ -662,7 +663,7 @@ HTTPHeaders: map[string]map[string]string{
 | 直接用 `os` 寫 | 不能 | `WriteDirs`、暫存目錄 | 同 `fs` |
 | 執行程式 | 不能 | 不能 | `Policy.Exec` 列的檔案 |
 | 網路 | 不能 | 不能 | 不能 |
-| `tc.HTTP` | 能,照白名單 | 能 | 能 |
+| `tc.HTTP` | 只有 `network` 能,照白名單 | 不能 | 不能 |
 | `tc.FS`、`tc.Write` | 照 `Effects` | 都能 | 都不能 |
 
 - 每次呼叫建一個暫存目錄(0700),呼叫結束刪掉;`fs`、`exec` 工具讀寫都可以。工作目錄是第一個 `WriteDirs`,沒有就是暫存目錄。
@@ -707,6 +708,13 @@ Policy: cuirass.PolicyOptions{
 - `WriteDirs` 含暫存目錄的上層(`os.TempDir()`,Linux 通常是 `/tmp`)時,能寫那裡的其他程式可以把這次呼叫的暫存目錄換成符號連結,讓工具拿到別的目錄。別把暫存目錄的上層放進 `WriteDirs`。
 - 工作全在主機呼叫裡的工具,沙箱隔離不到任何東西(見第 2 點)。
 - macOS 上任何工具(包括 `none`)都讀得到 agent process 啟動時的環境變數與命令列參數(`sysctl` 的 `KERN_PROCARGS2`,沙箱擋不到),同使用者其他 process 的也讀得到。API 金鑰等祕密在 macOS 上不要放在啟動的環境變數或參數,改從檔案或鑰匙圈讀。Linux 讀 `/proc/<pid>/environ` 會被擋。
+
+### 8. 用 `tc.HTTP` 的工具要標 `EffectsNetwork`
+
+v0.1.12 或更早的版本,`tc.HTTP` 不分 `Effects` 都能用。現在只有 `EffectsNetwork` 的工具能用,其他工具呼叫會回 `工具未宣告 EffectsNetwork`;有 `HTTPAuth` 卻不是 `EffectsNetwork` 時,`New` 回錯。
+
+- 只連網的工具:改標 `EffectsNetwork`。
+- 又讀寫檔案又連網的工具:拆成兩個,或把要一起做的事放進主機呼叫。
 
 ## 併發與時序契約(寫 hook 前必讀)
 
@@ -793,7 +801,7 @@ agent, err = cuirass.New(cuirass.AgentOptions{ /* … */ Audit: audit, SessionKe
 - `Policy.ReadDirs`、`Policy.WriteDirs` 有不是絕對路徑、沒 Clean 過、是根目錄或打不開的資料夾。
 - 有 `EffectsFSWrite`、`EffectsFS`、`EffectsExec` 工具或 `Policy.Confirm`,但沒設 `Consent` 或 `Audit`;`Limits.ConsentTimeoutMs` 是負數。
 - `ToolDef.HostCalls` 有沒登記的主機呼叫;`HostCall` 名稱不合法、`Parameters` 不是封閉 schema、`Run` 是 nil。
-- `HTTPHeaders` 的主機不在 `Policy.Hosts`、主機或 header 名稱重複、header 名稱不合法、值含 CR/LF/NUL;`ToolDef.HTTPAuth` 的主機沒設定 header。
+- `HTTPHeaders` 的主機不在 `Policy.Hosts`、主機或 header 名稱重複、header 名稱不合法、值含 CR/LF/NUL;`ToolDef.HTTPAuth` 的主機沒設定 header,或工具不是 `EffectsNetwork`。
 - Linux、macOS 上有工具時:沒在 `main` 開頭呼叫 `SandboxMain`、`SandboxMain` 呼叫兩次或名稱重複、工具沒用 `SandboxMain` 登記、同名工具的 `Effects`、`HostCalls`、`HTTPAuth` 與登記的不一致。
 - `Policy.Exec` 有不是絕對路徑、沒 Clean 過、`EvalSymlinks` 後不是存在的一般檔案的項目(訊息以 `policy.exec:` 開頭);沒有沙箱的平台上 `Policy.Exec` 非空。
 - 這台機器不能用沙箱:Linux 的 landlock ABI 低於 3(核心低於 6.2)、Linux 架構不是 amd64 或 arm64,macOS 的 `/usr/bin/sandbox-exec` 不存在或無法執行(含已在 App Sandbox 裡)。不會退回不隔離的跑法。
@@ -819,7 +827,7 @@ agent, err = cuirass.New(cuirass.AgentOptions{ /* … */ Audit: audit, SessionKe
 
 ## 注意
 
-- **出口白名單的範圍**:`Policy.Hosts` 只管 `ToolCtx.HTTP`;provider 的請求只送到它設定的 `BaseURL`。`tc.HTTP` 不分 `Effects`,所有工具都能用,一律由父 process 代辦、照白名單。Linux、macOS 上工具自己用 `net/http` 等會被沙箱擋下(Linux 連 socket 都開不了;macOS 開得了 socket,但 `connect`、`bind`、送封包都被拒);其他平台**擋不到**。工具請一律用 `tc.HTTP`,HTTP 以外的網路(資料庫等)改用主機呼叫。framework 自己的程式碼由 `TestNetworkSites` 鎖住:只有 `internal/repository/http.go`、`internal/repository/sse.go` 與 `internal/repository/providers/**` 可以連線。
+- **出口白名單的範圍**:`Policy.Hosts` 只管 `ToolCtx.HTTP`;provider 的請求只送到它設定的 `BaseURL`。`tc.HTTP` 只給宣告 `EffectsNetwork` 的工具,由父 process 代辦、照白名單。擋不到的:連網工具從一台主機讀、送到另一台;主機呼叫自己讀了又送;沒有沙箱的平台上,連網工具把自己的 `tc.HTTP` 存起來給別的工具用。Linux、macOS 上工具自己用 `net/http` 等會被沙箱擋下(Linux 連 socket 都開不了;macOS 開得了 socket,但 `connect`、`bind`、送封包都被拒);其他平台**擋不到**。工具請一律用 `tc.HTTP`,HTTP 以外的網路(資料庫等)改用主機呼叫。framework 自己的程式碼由 `TestNetworkSites` 鎖住:只有 `internal/repository/http.go`、`internal/repository/sse.go` 與 `internal/repository/providers/**` 可以連線。
 - **唯讀檔案(`tc.FS`)**:`Policy.ReadDirs` 管 `tc.FS`(在父 process 讀)。Linux、macOS 上,只有 `fs`/`exec` 工具能在沙箱裡直接用 `os` 讀 `ReadDirs`;其他工具直接讀會被擋。沒有沙箱的平台上,工具自己用 `os.Open` 等**擋不到**。`tc.FS` 的行為:
   - 請求路徑不解 symlink,照字面比對:路徑大小寫不同(Windows 除外,那裡比對不分大小寫)、macOS `/var` 與 `/private/var` 對不上、相對路徑,一律擋(`blocked path`,寫 `fs_block` 稽核)。請用跟 `ReadDirs` 一致的路徑。
   - 資料夾裡指向絕對路徑的 symlink(例如 `current -> /var/log/app/x.log`)會被擋,就算目標在資料夾裡也一樣。只讀一般檔案,FIFO、裝置檔、資料夾都擋。類型在開檔之後才檢查,開裝置檔本身可能有副作用,也可能卡住,`ReadDirs` 裡不要放裝置檔。js、plan9 上有 `ReadDirs` 時 `New` 回錯(那裡的 `os.Root` 釘不住資料夾)。

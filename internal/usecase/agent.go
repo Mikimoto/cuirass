@@ -208,6 +208,9 @@ func checkHTTPHeaders(headers map[string]map[string]string, hosts []string, defs
 		}
 	}
 	for _, t := range defs {
+		if len(t.HTTPAuth) > 0 && t.Effects != entity.EffectsNetwork {
+			return nil, nil, fmt.Errorf("工具 %s 有 httpAuth,effects 必須是 network", t.Name)
+		}
 		for _, h := range t.HTTPAuth {
 			if _, ok := out[strings.ToLower(h)]; !ok {
 				return nil, nil, fmt.Errorf("工具 %s 的 httpAuth 主機沒有設定 header:%s", t.Name, h)

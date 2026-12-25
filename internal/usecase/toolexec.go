@@ -39,6 +39,11 @@ func deniedWrite(context.Context, string, string) error {
 	return errors.New("工具未宣告 EffectsFSWrite")
 }
 
+// deniedHTTP 是沒宣告 EffectsNetwork 的工具拿到的 ToolCtx.HTTP:一律回錯。
+func deniedHTTP(context.Context, string, entity.HTTPOptions) (entity.HTTPResponse, error) {
+	return entity.HTTPResponse{}, errors.New("工具未宣告 EffectsNetwork")
+}
+
 type ToolExecResult struct {
 	Message entity.Message
 	Cap     bool
@@ -158,6 +163,7 @@ const toolTimeout = "工具執行逾時"
 // 交給 runner 的 ctx 包一層 Limits.ToolTimeoutMs 的逾時(0 = 不准執行)。runner 返回後只看 ctx 判斷:
 // 外層 ctx(這輪)已結束 → abortedText;只有逾時那層到期 → toolTimeout,timedOut 為 true。
 // 工具剛好在到期時成功返回也一樣當逾時,判斷才不會看誰先到。
+// http 只給宣告 EffectsNetwork 的工具,其他工具拿 deniedHTTP:讀寫檔案的工具不能自己把內容送出去。
 // fs 只給宣告 EffectsFSRead、EffectsFSWrite、EffectsFS 的工具;其他工具(含 EffectsExec)拿 deniedFS(不是 nil:nil 會 panic)。
 // write 只給 EffectsFSWrite、EffectsFS 的工具,而且 Execute 一返回(含 panic)、或 runTool 因中止、逾時先放棄 runner,就撤銷:
 // 同意只涵蓋這一次呼叫,工具把 tc.Write 留到之後再用也寫不進去。撤銷就是 ToolRun.Done。
@@ -193,6 +199,9 @@ func runTool(ctx context.Context, deps ToolExecDeps, def entity.ToolDef, args ma
 			return RunResult{Failed: true, Msg: abortedText}, false
 		}
 		return RunResult{Failed: true, Msg: toolTimeout}, true
+	}
+	if def.Effects != entity.EffectsNetwork {
+		http = deniedHTTP
 	}
 	if def.Effects != entity.EffectsFSRead && def.Effects != entity.EffectsFSWrite && def.Effects != entity.EffectsFS {
 		fs = deniedFS

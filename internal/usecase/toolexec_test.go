@@ -737,6 +737,31 @@ func TestWriteDeniedWithoutEffect(t *testing.T) {
 	}
 }
 
+// 只有 EffectsNetwork 的工具能用 tc.HTTP;其他工具(含讀得到檔案的)一律回錯,請求到不了 client。
+func TestHTTPDeniedWithoutEffect(t *testing.T) {
+	for _, eff := range []entity.Effects{entity.EffectsNone, entity.EffectsNetwork, entity.EffectsFSRead, entity.EffectsFSWrite, entity.EffectsFS, entity.EffectsExec, ""} {
+		calls, want := 0, "工具未宣告 EffectsNetwork"
+		if eff == entity.EffectsNetwork {
+			want = ""
+		}
+		d := runDeps(deniedFS, deniedWrite)
+		d.HTTP = func(context.Context, string, entity.HTTPOptions) (entity.HTTPResponse, error) {
+			calls++
+			return entity.HTTPResponse{}, nil
+		}
+		got := ""
+		runTool(context.Background(), d, fsTool(eff, func(ctx context.Context, tc entity.ToolCtx) error {
+			if _, err := tc.HTTP(ctx, "https://api.test/", entity.HTTPOptions{}); err != nil {
+				got = err.Error()
+			}
+			return nil
+		}), map[string]any{})
+		if got != want || (calls == 1) != (want == "") {
+			t.Errorf("%q:%q,client 被呼叫 %d 次", eff, got, calls)
+		}
+	}
+}
+
 func TestFSWriteToolGetsFS(t *testing.T) {
 	read := func(context.Context, string) (string, error) { return "內容", nil }
 	var got string

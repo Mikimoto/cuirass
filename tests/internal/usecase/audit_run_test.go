@@ -101,6 +101,12 @@ func TestAuditSeqGapOnFailure(t *testing.T) {
 
 // 第一輪的工具不理會中止,到第二輪進行中才連外、讀檔:稽核記第一輪。工具自己塞的 ctx 也蓋不掉。
 func TestAuditTurnFollowsCall(t *testing.T) {
+	for eff, kind := range map[entity.Effects]string{entity.EffectsNetwork: "egress_block", entity.EffectsFSRead: "fs_block"} {
+		t.Run(kind, func(t *testing.T) { auditTurnFollowsCall(t, eff, kind) })
+	}
+}
+
+func auditTurnFollowsCall(t *testing.T, eff entity.Effects, kind string) {
 	dir, _ := fsDir(t)
 	started, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	probe := func(tc entity.ToolCtx) {
@@ -110,7 +116,7 @@ func TestAuditTurnFollowsCall(t *testing.T) {
 	}
 	mk := func(name string, f func(entity.ToolCtx)) entity.ToolDef {
 		return agentTool(func(d *entity.ToolDef) {
-			d.Name, d.Effects = name, entity.EffectsFSRead
+			d.Name, d.Effects = name, eff
 			d.Execute = func(_ context.Context, _ map[string]any, tc entity.ToolCtx) (entity.ToolOutput, error) {
 				f(tc)
 				return entity.ToolOutput{Content: "ok"}, nil
@@ -138,12 +144,12 @@ func TestAuditTurnFollowsCall(t *testing.T) {
 		if e.Turn != want[e.Tool] || e.Agent != "main" {
 			t.Errorf("%+v", e)
 		}
-		if e.Kind == "egress_block" || e.Kind == "fs_block" {
+		if e.Kind == kind {
 			n++
 		}
 	}
-	if n != 4 {
-		t.Fatalf("擋下的稽核應有 4 筆:%+v", rec.all())
+	if n != 2 {
+		t.Fatalf("擋下的稽核應有 2 筆:%+v", rec.all())
 	}
 }
 
@@ -246,12 +252,15 @@ func TestAuditEveryRecordTagged(t *testing.T) {
 	limits := LimitsOptions{ToolTimeoutMs: ip(300), PerTool: map[string]int{"capped": 1}}
 	a := mustAgent(t, AgentOptions{
 		Providers: []LLMProvider{stubOf("", entity.Remote, []stubp.Step{
-			callStep("all"), callStep("slow"), callStep("denied"), callStep("capped"), callStep("capped"), // 到上限,這輪結束
+			callStep("all"), callStep("net"), callStep("slow"), callStep("denied"), callStep("capped"), callStep("capped"), // 到上限,這輪結束
 			{Text: "完"},
 		}, nil)},
 		Tools: []entity.ToolDef{
-			tool("all", entity.EffectsFSWrite, func(ctx context.Context, tc entity.ToolCtx) string {
+			tool("net", entity.EffectsNetwork, func(ctx context.Context, tc entity.ToolCtx) string {
 				_, _ = tc.HTTP(ctx, "https://evil.example/x", entity.HTTPOptions{})
+				return ""
+			}),
+			tool("all", entity.EffectsFSWrite, func(ctx context.Context, tc entity.ToolCtx) string {
 				_, _ = tc.FS(ctx, filepath.Join(dir, "..", "x"))
 				_ = tc.Write(ctx, file, "新")
 				_ = tc.Write(ctx, filepath.Join(dir, "..", "x"), "新")
@@ -351,6 +360,7 @@ func TestAuditSeqConcurrent(t *testing.T) {
 	a := mustAgent(t, AgentOptions{
 		Providers: []LLMProvider{stubOf("", "", []stubp.Step{callStep("t"), {Text: "完"}}, nil)},
 		Tools: []entity.ToolDef{agentTool(func(d *entity.ToolDef) {
+			d.Effects = entity.EffectsNetwork
 			d.Execute = func(ctx context.Context, _ map[string]any, tc entity.ToolCtx) (entity.ToolOutput, error) {
 				var wg sync.WaitGroup
 				for range 50 {
