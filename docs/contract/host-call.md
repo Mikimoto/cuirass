@@ -44,7 +44,7 @@ behaviors: [host-call-declared, host-call-limits, host-call-cancel]
 
 中止與逾時（`host-call-cancel`）
 
-- `Run` 拿到的 `ctx` 在這次工具呼叫逾時或這一輪中止時取消。
+- `Run` 拿到的 `ctx` 在這次工具呼叫逾時、超過資源上限、已經結束，或這一輪中止時取消。
 - ctx 結束時框架不等 `Run`：工具收到 ctx 的錯誤，稽核記 `aborted`，`Run` 之後回來的結果丟棄。結果丟棄，副作用可能已發生：`Run` 已經改了的狀態不會還原。
 
 ## 原因

@@ -60,7 +60,7 @@ type hostOutcome struct {
 	err error
 }
 
-// hostFunc 組這次工具呼叫的 tc.Host。ctx 是交給 runner 的 ctx(中止、工具逾時都會取消),
+// hostFunc 組這次工具呼叫的 tc.Host。ctx 在中止、工具逾時、runner 呼叫 Done(工具結束或超過資源上限)時取消,
 // 工具傳進來的 ctx 不用:工具可以傳 context.Background()。toolArgs 是已過 schema 與規則的工具參數。
 // 同一次工具呼叫內依序執行(mutex);ctx 結束時不等 Run,Run 之後回來的結果丟棄。
 func hostFunc(ctx context.Context, deps ToolExecDeps, def entity.ToolDef, toolArgs map[string]any) entity.HostFunc {

@@ -952,7 +952,6 @@ func TestSandboxOpenTempRejectsFIFO(t *testing.T) {
 	}
 }
 
-// ctx 在子 process 開始後才取消:還沒送出的 run 不送,子 process 就不會執行工具。
 // 代辦到一半 ctx 結束:已經排在 pipe 裡的下一個請求不執行。
 func TestSandboxServeCanceledSkipsQueued(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -966,6 +965,7 @@ func TestSandboxServeCanceledSkipsQueued(t *testing.T) {
 	}
 }
 
+// ctx 在子 process 開始後才取消:還沒送出的 run 不送,子 process 就不會執行工具。
 func TestSandboxServeCanceledSkipsRun(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
