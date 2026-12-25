@@ -79,7 +79,7 @@ behaviors: [audit-events, audit-correlation, audit-declared-args-only, audit-fil
   - `after`：只在 `n` 是 1 時有。開檔時檔尾最後一筆簽章正確的紀錄，寫成 `chain:n`；空檔寫 `new`；檔尾 64 KiB 內沒有這樣的紀錄或讀不到，寫 `unknown`，照樣寫稽核。
   - `end`：`true` 代表這是 `Close` 寫的最後一筆（`kind` 是 `audit_close`）。`kind` 是呼叫端給的，所以不拿它判斷。
   - `mac`：固定是最後一個欄位，128 個小寫十六進位字元。HMAC-SHA512，輸入是 `cuirass-audit\x00` 加上這一行在 `,"mac":"` 之前的原始位元組。
-- 每次寫入前看檔尾：最後一個字元不是換行（自己或另一個 sink 寫到一半、上次斷電）或讀不到時，先補換行，這一筆才不會黏在半行上。可能多補出空行。
+- 每次寫入前看檔尾：最後一個字元不是換行（自己或另一個 sink 寫到一半、上次斷電）或讀不到時，先補換行，這一筆才不會黏在已經有的半行上。看完檔尾到寫入之間，另一個 sink 剛好留下半行，還是會黏上去：這一筆變成 `bad-line`，黏到的是 `Close` 那一筆時還有 `open-end`。多個 agent 共用同一個 sink 就沒有這個問題。可能多補出空行。
 - 字串欄位截到 1024 個 UTF-16 code unit（先遮蔽再截）；`args` 裡超過 200 字元的 `json.Number` 換成截短的字串。整行仍超過 1 MiB 算寫入失敗。
 - `Close` 在寫過至少一筆時先寫 `end` 那一筆；寫不進去照樣關檔並回錯。
 - 檔案內容有沒有被動過，寫入端不檢查，照樣寫。
@@ -102,7 +102,7 @@ behaviors: [audit-events, audit-correlation, audit-declared-args-only, audit-fil
   - 整個 `chain` 被刪，而且後面沒有紀錄的 `after` 指到它：刪掉最後一次執行、多個 sink 共用一個檔時刪掉其中一個的整段、刪掉整個檔。
   - 尾端被截掉：只有 `open-end`，跟還在寫、被強制結束分不出來。重啟之後才去截上一次執行的尾端，會報 `missing`。
   - 執行中換掉檔案、刪掉檔案開頭：報得出 `missing` 或 `no-predecessor`，但跟舊檔依保存期限刪掉一樣。
-  - 對調不同 `chain` 的行、每個 `chain` 內的順序沒變；同一把金鑰簽的另一個稽核目錄整段搬過來；增減空行、拿掉檔案最後的換行。
+  - 對調不同 `chain` 的行、每個 `chain` 內的順序沒變（例外：`n` 是 1 的那一筆移到它的 `after` 所指 `chain` 的第一筆之前，會報 `no-predecessor`）；同一把金鑰簽的另一個稽核目錄整段搬過來；增減空行、拿掉檔案最後的換行。
   - 要看得出來，就把 `Chains` 定期存到別台機器比對：最大的 `n` 變小、`chain` 不見，就是被刪。
 - 金鑰跟 `SessionKey` 分開，每個稽核目錄一把，放在工具讀不到的地方；macOS 不要放啟動的環境變數（見 `tool-sandbox`）。
 
