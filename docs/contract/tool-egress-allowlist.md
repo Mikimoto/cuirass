@@ -32,7 +32,7 @@ behaviors: [egress-https-allowlist, egress-network-only]
 - 宣告 `EffectsNetwork` 的工具從一台主機讀，送到另一台。`Policy.Hosts` 是所有工具共用的。
 - 主機呼叫（見 `host-call`）是 app 自己的程式碼，框架看不到它讀了或送了什麼；任何工具都能宣告 `HostCalls`。
 - 讀檔工具把內容回給模型，模型再交給連網工具。
-- 沒有沙箱的平台上，工具自己用 `net/http`。
+- 沒有沙箱的平台上，工具自己用 `net/http`，或連網工具把自己的 `ToolCtx.HTTP` 存起來給別的工具用（稽核與金鑰仍算連網工具的）。有沙箱時每次呼叫各在自己的子 process，存不下來。
 
 ## 原因
 

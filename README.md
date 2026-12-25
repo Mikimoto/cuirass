@@ -827,7 +827,7 @@ agent, err = cuirass.New(cuirass.AgentOptions{ /* … */ Audit: audit, SessionKe
 
 ## 注意
 
-- **出口白名單的範圍**:`Policy.Hosts` 只管 `ToolCtx.HTTP`;provider 的請求只送到它設定的 `BaseURL`。`tc.HTTP` 只給宣告 `EffectsNetwork` 的工具,由父 process 代辦、照白名單。擋不到的:連網工具從一台主機讀、送到另一台;主機呼叫自己讀了又送。Linux、macOS 上工具自己用 `net/http` 等會被沙箱擋下(Linux 連 socket 都開不了;macOS 開得了 socket,但 `connect`、`bind`、送封包都被拒);其他平台**擋不到**。工具請一律用 `tc.HTTP`,HTTP 以外的網路(資料庫等)改用主機呼叫。framework 自己的程式碼由 `TestNetworkSites` 鎖住:只有 `internal/repository/http.go`、`internal/repository/sse.go` 與 `internal/repository/providers/**` 可以連線。
+- **出口白名單的範圍**:`Policy.Hosts` 只管 `ToolCtx.HTTP`;provider 的請求只送到它設定的 `BaseURL`。`tc.HTTP` 只給宣告 `EffectsNetwork` 的工具,由父 process 代辦、照白名單。擋不到的:連網工具從一台主機讀、送到另一台;主機呼叫自己讀了又送;沒有沙箱的平台上,連網工具把自己的 `tc.HTTP` 存起來給別的工具用。Linux、macOS 上工具自己用 `net/http` 等會被沙箱擋下(Linux 連 socket 都開不了;macOS 開得了 socket,但 `connect`、`bind`、送封包都被拒);其他平台**擋不到**。工具請一律用 `tc.HTTP`,HTTP 以外的網路(資料庫等)改用主機呼叫。framework 自己的程式碼由 `TestNetworkSites` 鎖住:只有 `internal/repository/http.go`、`internal/repository/sse.go` 與 `internal/repository/providers/**` 可以連線。
 - **唯讀檔案(`tc.FS`)**:`Policy.ReadDirs` 管 `tc.FS`(在父 process 讀)。Linux、macOS 上,只有 `fs`/`exec` 工具能在沙箱裡直接用 `os` 讀 `ReadDirs`;其他工具直接讀會被擋。沒有沙箱的平台上,工具自己用 `os.Open` 等**擋不到**。`tc.FS` 的行為:
   - 請求路徑不解 symlink,照字面比對:路徑大小寫不同(Windows 除外,那裡比對不分大小寫)、macOS `/var` 與 `/private/var` 對不上、相對路徑,一律擋(`blocked path`,寫 `fs_block` 稽核)。請用跟 `ReadDirs` 一致的路徑。
   - 資料夾裡指向絕對路徑的 symlink(例如 `current -> /var/log/app/x.log`)會被擋,就算目標在資料夾裡也一樣。只讀一般檔案,FIFO、裝置檔、資料夾都擋。類型在開檔之後才檢查,開裝置檔本身可能有副作用,也可能卡住,`ReadDirs` 裡不要放裝置檔。js、plan9 上有 `ReadDirs` 時 `New` 回錯(那裡的 `os.Root` 釘不住資料夾)。
