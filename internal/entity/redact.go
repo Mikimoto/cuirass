@@ -70,7 +70,8 @@ const emailEscape = `\\u00(?:2[5bBdDeE]|3[0-9]|[46][1-9a-fA-F]|[57][0-9aA]|5[fF]
 
 // email 規則:需有 @ 與帶 TLD 的 domain,故 email_verified 這種欄名不會命中。
 // 後面緊接底線(a@b.com_bak)也算結尾。底線放在 la 組,不吃掉:緊接著的下一個 email(a@b.com_c@d.com)要從底線開始找。
-var emailRE = regexp.MustCompile(`(?:[A-Za-z0-9._%+-]|` + emailEscape + `)+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?P<la>\b|_)`)
+// 網域後面直接黏著 GitHub 的 token 時一起遮:只當成網域結尾的話,會吃掉 ghp 而露出剩下的部分。
+var emailRE = regexp.MustCompile(`(?:[A-Za-z0-9._%+-]|` + emailEscape + `)+@[A-Za-z0-9.-]+\.(?:[A-Za-z]*gh[pousr]_[A-Za-z0-9]{36,}|[A-Za-z]{2,})(?P<la>\b|_)`)
 
 // emailRule:\b、\n 只有在合法 JSON 裡才是跳脫;純文字的 CORP\bob@corp.com,b 是帳號的一部分。inJSON(i) 回答 s[i] 在不在合法 JSON 裡。
 func emailRule(inJSON func(i int) bool) lookRule {
