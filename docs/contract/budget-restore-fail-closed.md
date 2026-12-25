@@ -13,10 +13,12 @@ behaviors: [budget-restore-fail-closed]
   - `Turn` 是 `nil`（零值 `BudgetState{}` 屬於這種）。
   - 任一個 agent 的 `TurnState.PerTool` 是 `nil`。
   - 任一個 `TurnState.Calls`、`PerTool` 的值是負數或大於 2^53-1。
+  - `Tokens` 不是 `nil`，而且是負數或大於 2^53-1。
   - `Exhausted` 已是 `true`。
 - 用 `json.Unmarshal` 解 `BudgetState` 時，`UnmarshalJSON` 不回錯，下列情況一律解成用完的狀態（`Exhausted: true`）：
   - `session` 是負數、小數、`null`、字串、物件、陣列、布林，或大於 2^53-1。
-  - `session` 或 `turn` 缺少；頂層不是物件。
+  - `session` 或 `turn` 缺少；頂層不是物件。`tokens` 缺少不算壞值，解成 `nil`（見 `session-token-limit`）。
+  - `tokens` 有給，但不是合法計數（`null` 也算）。
   - 頂層或 `turn.<agent>` 內有未知欄位。
   - `calls` 缺少、`null`、負數、非整數；`perTool` 缺少或不是物件；`perTool` 的值不是合法計數。
   - 任何一個 agent 的 turn 壞掉，影響整個 session，不只那個 agent。

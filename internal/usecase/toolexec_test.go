@@ -210,7 +210,9 @@ func TestExecuteToolCall(t *testing.T) {
 		for _, eff := range []entity.Effects{entity.EffectsFSRead, entity.EffectsFS, entity.EffectsExec} {
 			def := newTool(func(d *entity.ToolDef) { d.Effects = eff })
 			h := setup(def, nil, &recAudit{failOn: "tool"})
-			h.deps.Consent = func(context.Context, entity.ConsentRequest) (bool, error) { return true, nil }
+			h.deps.Consent = func(context.Context, entity.ConsentRequest) (entity.ConsentAnswer, error) {
+				return entity.ConsentAnswer{OK: true, By: "u1"}, nil
+			}
 			r := ExecuteToolCall(ctx, call(nil), h.deps)
 			if len(def.calls) != 0 || !r.Message.IsError {
 				t.Fatalf("%s:%+v", eff, r)
@@ -735,6 +737,31 @@ func TestWriteDeniedWithoutEffect(t *testing.T) {
 	}
 }
 
+// 只有 EffectsNetwork 的工具能用 tc.HTTP;其他工具(含讀得到檔案的)一律回錯,請求到不了 client。
+func TestHTTPDeniedWithoutEffect(t *testing.T) {
+	for _, eff := range []entity.Effects{entity.EffectsNone, entity.EffectsNetwork, entity.EffectsFSRead, entity.EffectsFSWrite, entity.EffectsFS, entity.EffectsExec, ""} {
+		calls, want := 0, "工具未宣告 EffectsNetwork"
+		if eff == entity.EffectsNetwork {
+			want = ""
+		}
+		d := runDeps(deniedFS, deniedWrite)
+		d.HTTP = func(context.Context, string, entity.HTTPOptions) (entity.HTTPResponse, error) {
+			calls++
+			return entity.HTTPResponse{}, nil
+		}
+		got := ""
+		runTool(context.Background(), d, fsTool(eff, func(ctx context.Context, tc entity.ToolCtx) error {
+			if _, err := tc.HTTP(ctx, "https://api.test/", entity.HTTPOptions{}); err != nil {
+				got = err.Error()
+			}
+			return nil
+		}), map[string]any{})
+		if got != want || (calls == 1) != (want == "") {
+			t.Errorf("%q:%q,client 被呼叫 %d 次", eff, got, calls)
+		}
+	}
+}
+
 func TestFSWriteToolGetsFS(t *testing.T) {
 	read := func(context.Context, string) (string, error) { return "內容", nil }
 	var got string
@@ -881,6 +908,90 @@ func TestToolTimeout(t *testing.T) {
 		t.Fatalf("%+v %v", r, h.audit.kinds())
 	}
 }
+
+// Message.NotRun:有沒有開始執行工具。開始之後失敗、逾時、中止、panic 都算執行過。
+func TestToolExecNotRun(t *testing.T) {
+	blockAll := func(p *entity.Policy) {
+		p.Rules = []entity.ToolRule{func(string, map[string]any, entity.RuleCtx) (string, bool) { return "", true }}
+	}
+	type exec = func(context.Context, map[string]any, entity.ToolCtx) (entity.ToolOutput, error)
+	ok := func(context.Context, map[string]any, entity.ToolCtx) (entity.ToolOutput, error) {
+		return entity.ToolOutput{Content: "ok"}, nil
+	}
+	wait := func(ctx context.Context, _ map[string]any, _ entity.ToolCtx) (entity.ToolOutput, error) {
+		<-ctx.Done()
+		return entity.ToolOutput{}, ctx.Err()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	gone, stop := context.WithCancel(context.Background())
+	stop()
+	for name, c := range map[string]struct {
+		ctx    context.Context
+		exec   exec
+		policy func(*entity.Policy)
+		mod    func(*ToolExecDeps, *entity.Part)
+		want   bool
+	}{
+		"成功": {exec: ok},
+		"回錯": {exec: func(context.Context, map[string]any, entity.ToolCtx) (entity.ToolOutput, error) {
+			return entity.ToolOutput{}, errors.New("壞")
+		}},
+		"panic": {exec: func(context.Context, map[string]any, entity.ToolCtx) (entity.ToolOutput, error) { panic("壞") }},
+		"逾時":    {exec: wait, policy: func(p *entity.Policy) { p.Limits.ToolTimeoutMs = 20 }},
+		"執行中中止": {ctx: ctx, exec: func(c context.Context, a map[string]any, tc entity.ToolCtx) (entity.ToolOutput, error) {
+			cancel()
+			return wait(c, a, tc)
+		}},
+		"runner 自稱沒執行": {exec: ok, mod: func(d *ToolExecDeps, _ *entity.Part) { d.Runner = notRunRunner{} }},
+		"runner panic": {exec: ok, mod: func(d *ToolExecDeps, _ *entity.Part) { d.Runner = panicRunner{} }},
+		"沒註冊":          {exec: ok, mod: func(_ *ToolExecDeps, p *entity.Part) { p.Name = "x" }, want: true},
+		"schema 不符":    {exec: ok, mod: func(_ *ToolExecDeps, p *entity.Part) { p.Args = map[string]any{} }, want: true},
+		"規則擋下":         {exec: ok, policy: blockAll, want: true},
+		"額度用完":         {exec: ok, mod: func(d *ToolExecDeps, _ *entity.Part) { d.Budget = entity.NewBudget(entity.Limits{}, nil) }, want: true},
+		"沒有同意":         {exec: ok, policy: func(p *entity.Policy) { p.Confirm = func(string, map[string]any) bool { return true } }, want: true},
+		"稽核 halt":      {exec: ok, policy: func(p *entity.Policy) { p.AuditFailure = "halt" }, mod: func(d *ToolExecDeps, _ *entity.Part) { d.Audit = failSink{} }, want: true},
+		"逾時設 0":        {exec: ok, policy: func(p *entity.Policy) { p.Limits.ToolTimeoutMs = 0 }, want: true},
+		"執行前已中止":       {ctx: gone, exec: ok, want: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ran := atomic.Bool{}
+			def := newTool(func(d *entity.ToolDef) {
+				d.Execute = func(c2 context.Context, a map[string]any, tc entity.ToolCtx) (entity.ToolOutput, error) {
+					ran.Store(true)
+					return c.exec(c2, a, tc)
+				}
+			})
+			h := setup(def, c.policy, nil)
+			p := call(nil)
+			if c.mod != nil {
+				c.mod(&h.deps, &p)
+			}
+			if c.ctx == nil {
+				c.ctx = context.Background()
+			}
+			if r := ExecuteToolCall(c.ctx, p, h.deps); r.Message.NotRun != c.want || (c.want && ran.Load()) {
+				t.Fatalf("NotRun=%v,want %v;Execute 被呼叫 %v", r.Message.NotRun, c.want, ran.Load())
+			}
+		})
+	}
+}
+
+type failSink struct{}
+
+func (failSink) Write(entity.AuditEvent) bool { return false }
+
+type notRunRunner struct{}
+
+func (notRunRunner) Run(context.Context, ToolRun) RunResult {
+	return RunResult{Content: []byte("1"), NotRun: true}
+}
+func (notRunRunner) Sandboxed() bool { return false }
+
+type panicRunner struct{}
+
+func (panicRunner) Run(context.Context, ToolRun) RunResult { panic("x") }
+func (panicRunner) Sandboxed() bool                        { return false }
 
 // ToolTimeoutMs 0 = 不准執行:工具不被呼叫。
 func TestToolTimeoutZero(t *testing.T) {

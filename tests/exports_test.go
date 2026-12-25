@@ -14,8 +14,8 @@ import (
 var _ = []any{
 	(*cuirass.Agent)(nil), cuirass.AgentOptions{}, cuirass.PolicyOptions{}, cuirass.LimitsOptions{}, cuirass.ProviderInfo{},
 	cuirass.Event{}, cuirass.Listener(nil), cuirass.Masking{}, cuirass.ContentRewrite(nil), cuirass.Verifier(nil), cuirass.VerifyCtx{},
-	cuirass.ToolDef{}, cuirass.ToolCtx{}, cuirass.ToolOutput{}, cuirass.ToolRule(nil), cuirass.RuleCtx{}, cuirass.Effects(""),
-	cuirass.Schema{}, cuirass.Policy{}, cuirass.Limits{}, cuirass.HTTPClient(nil), cuirass.HTTPOptions{}, cuirass.HTTPResponse{}, cuirass.FSReader(nil), cuirass.FSWriter(nil), cuirass.HostCall{}, cuirass.HostCallInfo{}, cuirass.HostFunc(nil), cuirass.ConsentRequest{}, cuirass.ConsentFunc(nil),
+	cuirass.ToolDef{}, cuirass.ToolCtx{}, cuirass.ToolOutput{}, cuirass.ToolRule(nil), cuirass.RuleCtx{}, cuirass.PastCall{}, cuirass.Effects(""),
+	cuirass.Schema{}, cuirass.Policy{}, cuirass.Limits{}, cuirass.HTTPClient(nil), cuirass.HTTPOptions{}, cuirass.HTTPResponse{}, cuirass.FSReader(nil), cuirass.FSWriter(nil), cuirass.HostCall{}, cuirass.HostCallInfo{}, cuirass.HostFunc(nil), cuirass.ConsentRequest{}, cuirass.ConsentAnswer{}, cuirass.ConsentFunc(nil),
 	cuirass.Message{}, cuirass.Part{}, cuirass.Usage{}, cuirass.Privacy(""), cuirass.AuditSink(nil), cuirass.AuditEvent{},
 	cuirass.BudgetState{}, cuirass.TurnState{}, cuirass.RedactPattern{}, cuirass.NumToken{}, cuirass.NumberUnit{}, (*cuirass.NumberBook)(nil),
 	(*cuirass.Provider)(nil), cuirass.ProviderConfig{}, cuirass.Compat{}, cuirass.CreateDeps{},

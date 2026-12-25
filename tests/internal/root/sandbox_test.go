@@ -158,11 +158,11 @@ func TestSandboxMainMismatch(t *testing.T) {
 			Run:        func(context.Context, cuirass.HostCallInfo, map[string]any) (any, error) { return nil, nil },
 		}}}), msg)
 	})
-	auth := echoDef()
+	auth := rootProbe("root_net", cuirass.EffectsNetwork) // 只有 network 工具能有 HTTPAuth
 	auth.HTTPAuth = []string{"api.example.com"}
 	t.Run("HTTPAuth", func(t *testing.T) {
 		wantErr(t, newWith(cuirass.AgentOptions{Tools: []cuirass.ToolDef{auth}, Policy: cuirass.PolicyOptions{Hosts: []string{"api.example.com"}},
-			HTTPHeaders: map[string]map[string]string{"api.example.com": {"X-Key": "k"}}}), msg)
+			HTTPHeaders: map[string]map[string]string{"api.example.com": {"X-Key": "k"}}}), "工具 root_net 與 SandboxMain 登記的宣告不一致")
 	})
 	// 同宣告(執行內容不同)可以建
 	if err := newWith(cuirass.AgentOptions{Tools: []cuirass.ToolDef{echoDef()}}); err != nil {
@@ -263,7 +263,9 @@ func TestSandboxEndToEnd(t *testing.T) {
 			events = append(events, e)
 			return true
 		}),
-		Consent: func(context.Context, cuirass.ConsentRequest) (bool, error) { return true, nil },
+		Consent: func(context.Context, cuirass.ConsentRequest) (cuirass.ConsentAnswer, error) {
+			return cuirass.ConsentAnswer{OK: true, By: "u1"}, nil
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -279,19 +281,29 @@ func TestSandboxEndToEnd(t *testing.T) {
 	if err := a.Prompt(context.Background(), "hi"); err != nil {
 		t.Fatal(err)
 	}
-	ok, denied := "ok", "denied"
+	// 沙箱裡經父 process 代辦的動作也一樣:每筆都有執行編號、不重複的序號、輪次與 agent
+	mu.Lock()
+	seen := map[uint64]bool{}
+	for _, e := range events {
+		if e.Run != a.RunID() || e.Seq == 0 || seen[e.Seq] || e.Turn != 1 || e.Agent != "main" {
+			t.Errorf("%+v", e)
+		}
+		seen[e.Seq] = true
+	}
+	mu.Unlock()
+	ok, denied, noNet := "ok", "denied", "工具未宣告 EffectsNetwork"
 	// 每個工具每一項的預期:ok = 成功;denied = 回錯(錯誤字串各平台不同,只看有沒有錯);
 	// reached = 經父 process 連到白名單主機(TLS 交握失敗所以有錯,但不是 blocked host)。
-	// tc.HTTP 對所有工具都經父 process 代辦、照白名單(契約 tool-sandbox、tool-egress-allowlist),不分 Effects
+	// tc.HTTP 只給 EffectsNetwork,經父 process 代辦、照白名單(契約 tool-sandbox、tool-egress-allowlist)
 	want := map[string]map[string]string{
 		"root_none": {"read_in": denied, "write_out": denied, "write_in": denied, "read_outside": denied, "dial": denied,
-			"http_allowed": "reached", "http_evil": "blocked host", "exec_listed": denied, "exec_unlisted": denied},
+			"http_allowed": noNet, "http_evil": noNet, "exec_listed": denied, "exec_unlisted": denied},
 		"root_net": {"read_in": denied, "write_out": denied, "write_in": denied, "read_outside": denied, "dial": denied,
 			"http_allowed": "reached", "http_evil": "blocked host", "exec_listed": denied, "exec_unlisted": denied},
 		"root_fs": {"read_in": ok, "write_out": ok, "write_in": denied, "read_outside": denied, "dial": denied,
-			"http_allowed": "reached", "http_evil": "blocked host", "exec_listed": denied, "exec_unlisted": denied},
+			"http_allowed": noNet, "http_evil": noNet, "exec_listed": denied, "exec_unlisted": denied},
 		"root_exec": {"read_in": ok, "write_out": ok, "write_in": denied, "read_outside": denied, "dial": denied,
-			"http_allowed": "reached", "http_evil": "blocked host", "exec_listed": "hi\n", "exec_unlisted": denied},
+			"http_allowed": noNet, "http_evil": noNet, "exec_listed": "hi\n", "exec_unlisted": denied},
 	}
 	for _, n := range tools {
 		d := got[n]
@@ -313,9 +325,9 @@ func TestSandboxEndToEnd(t *testing.T) {
 			}
 		}
 	}
-	// 四個工具的 tc.HTTP 各連進來一次;直接撥號全部被擋,不會多算
-	if n := accepted.Load(); n != int32(len(tools)) {
-		t.Errorf("連進來 %d 次,應是每個工具的 tc.HTTP 各一次(%d)", n, len(tools))
+	// 只有 root_net 的 tc.HTTP 連進來一次;直接撥號全部被擋,不會多算
+	if n := accepted.Load(); n != 1 {
+		t.Errorf("連進來 %d 次,應只有 root_net 的 tc.HTTP 一次", n)
 	}
 	for _, n := range []string{"root_fs", "root_exec"} {
 		if b, err := os.ReadFile(filepath.Join(writeDir, n+".txt")); err != nil || string(b) != n {
@@ -338,13 +350,8 @@ func TestSandboxEndToEnd(t *testing.T) {
 			blocks[e.Tool]++
 		}
 	}
-	for _, n := range tools {
-		if blocks[n] != 1 {
-			t.Errorf("%s 的 egress_block 稽核應剛好一筆:%v", n, blocks)
-		}
-	}
-	if len(blocks) != len(tools) {
-		t.Errorf("egress_block 稽核的工具不對:%v", blocks)
+	if len(blocks) != 1 || blocks["root_net"] != 1 {
+		t.Errorf("egress_block 稽核應只有 root_net 一筆:%v", blocks)
 	}
 }
 
@@ -378,7 +385,9 @@ func TestSandboxToolCannotChmod(t *testing.T) {
 			defer mu.Unlock()
 			warns = append(warns, m)
 		}),
-		Consent: func(context.Context, cuirass.ConsentRequest) (bool, error) { return true, nil },
+		Consent: func(context.Context, cuirass.ConsentRequest) (cuirass.ConsentAnswer, error) {
+			return cuirass.ConsentAnswer{OK: true, By: "u1"}, nil
+		},
 	})
 	if err != nil {
 		t.Fatal(err)

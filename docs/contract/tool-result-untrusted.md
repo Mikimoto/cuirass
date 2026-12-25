@@ -1,6 +1,6 @@
 ---
 id: tool-result-untrusted
-tests: [TestRedactWithKeyFirstCount, TestRedactDetailsFallbackKeepsKeyRules, TestRedactDetailsFallbackLiteralKey, TestExecuteToolCall, TestToolExecPanicIsBlock, TestToolExecIsErrorSkipsCollect, TestToolExecContentMarshalPanic, TestToolExecRedactBeforeTruncate, TestTruncateBytes, TestRedact, TestRedactCount, TestJSONSecret, TestUntrusted]
+tests: [TestRedactWithKeyFirstCount, TestRedactDetailsFallbackKeepsKeyRules, TestRedactDetailsFallbackLiteralKey, TestExecuteToolCall, TestToolExecPanicIsBlock, TestToolExecIsErrorSkipsCollect, TestToolExecContentMarshalPanic, TestToolExecRedactBeforeTruncate, TestTruncateBytes, TestRedact, TestRedactTokenBoundary, TestRedactEmailJSONByOriginal, TestRedactAuthLine, TestRedactAuthLineLong, TestRedactAuthLineRandom, TestRedactAuthLineLinear, TestRedactAuthHeader, TestRedactAuthHeaderAmbiguousQuotes, TestRedactAuthHeaderJSONL, TestRedactAuthHeaderRandom, TestRedactAuthHeaderLinear, TestFindAuthOrder, TestRedactCount, TestJSONSecret, TestUntrusted, FuzzRedact]
 behaviors: [tool-result-redact, tool-result-untrusted, tool-result-size-limit]
 ---
 # 工具結果先遮機密、再截斷、最後包成不可信資料區塊才進模型
@@ -13,8 +13,25 @@ behaviors: [tool-result-redact, tool-result-untrusted, tool-result-size-limit]
   - 無法序列化（含序列化時 panic），結果改成 `{"ok":false,"error":"工具結果無法序列化"}`，`IsError` 為 true，原內容不外流。
 - 遮蔽：
   - 預設規則遮私鑰、`NAME=值` 的環境變數秘密、JSON 鍵名以 key / token / secret / password / passwd / pwd 結尾的字串值、`Authorization` 類標頭、連線字串帳密、JWT、Slack、Anthropic、OpenAI、GitHub、AWS、Gemini 的 token 與 email。
+  - 前後緊接底線的機密照樣遮（`x_ghp_…`、`AKIA…_old`、`my_sk-…`、`a@b.com_bak`、`HTTP_AUTHORIZATION: …`）。GitHub、AWS 的 token 前後緊接英數字也遮。`sk-` 前面緊接英數字時不遮（`\n` 這類 JSON 跳脫的字母不算），否則 `task-…`、`disk-…` 這類一般文字會被誤遮。
+  - 出現 `authorization`（不分大小寫，不管前後是什麼字）的那一行整行遮，接下來兩個有內容的行也整行遮，換成 `[REDACTED:auth-line]`。憑證的寫法太多，逐一認語法會漏，所以寧可多遮；一般文字提到這個字也會遮。
+    - 在哪一行看原文，不受前面的規則或設定金鑰影響。這一層疊在其他規則的結果上，只會多遮，不會讓別的規則遮掉的內容露出來。
+    - 行以換行（`\n`、`\r`）分開；行首行尾的空白保留。超過 2000 bytes 的行不整行遮：遮每個 `authorization` 前後各 1000 bytes（接下來的行遮開頭 1000 bytes），再往外延伸到空格、tab 或 `,;(){}` 為止，不切斷一段值。
+    - 原文整段是合法 JSON，或以 `\n` 分開的一行（JSONL）是 JSON 物件、陣列或字串時，只遮字串的內容，鍵名、數字、`true`、`false`、`null` 不動，遮完仍是合法 JSON。單獨一行的數字、`true`、`false`、`null` 當成一般文字；前一行是還沒有值的標頭（`Authorization:`）時，這一行就是它的值，由下面的標頭規則整行遮，不保證是合法 JSON：
+      - 字串裡的行以 `\n`、`\r` 跳脫分開，接下來兩行不會超出這個字串；陣列直接放的字串接著算，像一行一行的文字（`["Authorization","…"]`）。字串裡再包一層 JSON 時，`\\n` 不算換行。
+      - 鍵名含 `authorization`：遮它的字串值，或陣列裡的每個字串（巢狀陣列、物件裡的字串值也算）。值直接是物件時不因鍵名而遮。
+      - 物件有一個字串值剛好是標頭名稱（以 `authorization` 結尾，後面可以有冒號）：同一個物件的字串值全遮，值是陣列時，陣列（含巢狀陣列）直接放的字串也算，裡面的物件不算（`{"name":"Authorization","value":"…"}`）。
+      - 前一行（不是 JSON）提到 `authorization` 時，這一行如果是物件或陣列，遮每個字串值；是單獨一個字串時，接著前一行算剩下幾行。
+  - 以 `authorization` 結尾的標頭鍵（`Proxy-Authorization`、`HTTP_AUTHORIZATION`）另有一條規則遮它的值，從值遮到行尾；合法 JSON 裡不超出字串。值以 `[` 開頭、那一行沒有 `]` 時，遮到有 `]` 的那一行，找不到就遮到文字結尾。上面的範圍之外（很長的行、很長的陣列）靠它遮。
+  - `authorization` 已知不遮的寫法：
+    - 憑證離關鍵字超過兩個有內容的行，例如很長的 Go `[]string{`、前面某個元素含 `]` 的長陣列；憑證寫在關鍵字的前一行。
+    - 超過 2000 bytes 的行裡，離關鍵字超過 1000 bytes、中間隔著空白或標點的憑證。
+    - 關鍵字在 JSONL 的物件或陣列裡，憑證在下一行。
+    - 關鍵字寫成 `\u` 跳脫、百分號編碼，或中間插了別的字（終端機顏色碼）。
+    - JSON 裡名稱和值不在同一個物件或陣列（`[{"name":"Authorization"},{"value":"…"}]`）、`{"authorization":{"value":"…"}}`、數字的憑證。
+  - 原文整段或單獨一行（JSONL）是合法 JSON 時，email 前面緊接 JSON 跳脫（`\n`、`\u003c`）只遮 email，跳脫保留，JSON 維持合法；跳脫後面直接接 `@`（`\n@functools.lru_cache`）不算 email。其他文字裡，反斜線後面的字母是帳號的一部分，一起遮（`CORP\bob@corp.com`）。帳號的字寫成 `\u` 跳脫（`\u0061@example.com`）時連跳脫一起遮；`@` 或網域寫成跳脫時不遮。email 後面直接黏著 GitHub token（`bob@corp.comghp_…`）時，兩個都遮。
   - 錯誤也走同一條管線：工具回 error、丟例外或 panic，訊息文字照樣遮蔽，格式是 `{"ok":false,"error":<訊息>}`。
-  - 有遮蔽時寫一筆稽核 `redacted`，`Count` 是命中筆數；沒命中不寫。金鑰先換成 `[REDACTED]` 之後規則才遮到的內容也算遮蔽（例如帳號含 `@`、又剛好是金鑰的連線字串，密碼要等帳號換掉後才對得上規則）：原文上的規則沒命中、只有這種遮蔽時，`Count` 是多遮掉的段數，照樣寫稽核。
+  - 有遮蔽時寫一筆稽核 `redacted`，`Count` 是命中筆數，整行遮每多遮掉一段連續內容也算一筆（同一行裡別的規則命中的另外算；那一段已經被別的規則遮光時不再算）；沒命中不寫。金鑰先換成 `[REDACTED]` 之後規則才遮到的內容也算遮蔽（例如帳號含 `@`、又剛好是金鑰的連線字串，密碼要等帳號換掉後才對得上規則）：原文上的規則沒命中、只有這種遮蔽時，`Count` 是多遮掉的段數，照樣寫稽核。
   - 成功結果的 `ToolExecResult.Details` 也經過同一組遮蔽；`IsError` 時是 nil。遮蔽後仍是合法 JSON：金鑰值切到數字或 `true`/`false`/`null` 時，命中的值換成字串 `[REDACTED]`，其他欄位保留。依鍵名的規則（例如 `"password":"…"`）照樣生效；遮蔽後仍解析不了就整份丟掉（nil）。
 - 截斷：
   - 上限單位是 UTF-8 位元組，作用在遮蔽之後的字串，不含外層的包裝標記。

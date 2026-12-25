@@ -14,6 +14,7 @@ behaviors: [new-rejects-bad-tool, new-rejects-open-schema, new-rejects-bad-polic
   - `Effects` 是 `EffectsFS` 或 `EffectsExec`，而這個平台沒有沙箱（Linux、macOS 以外），訊息為「這個平台沒有沙箱，不支援 fs/exec 工具」。Linux、macOS 上可以註冊（見 `tool-sandbox`；順序見下方「錯誤的先後」）。`EffectsFSRead`（唯讀，見 `tool-fs-read`）與 `EffectsFSWrite`（見 `tool-fs-write`）所有平台都可以註冊。
   - `Effects` 不是 `EffectsNone`、`EffectsNetwork`、`EffectsFSRead`、`EffectsFSWrite`、`EffectsFS`、`EffectsExec`（例如空字串）。
   - `ToolDef.HostCalls` 有名稱不在 `AgentOptions.HostCalls`，或 `AgentOptions.HostCalls` 有不合法的項目（名稱、schema、`Run` 是 nil），見 `host-call`。
+  - `ToolDef.HTTPAuth` 非空而 `Effects` 不是 `EffectsNetwork`，見 `tool-http-auth`。
   - `ToolDef.HTTPAuth` 的主機不在 `AgentOptions.HTTPHeaders`，或 `HTTPHeaders` 的主機不在 `Policy.Hosts`，見 `tool-http-auth`。
 - 工具 schema（`ToolDef.Parameters`）：
   - 根層沒有 `additionalProperties: false`，回傳的錯誤可用 `errors.Is` 對到 `entity.ErrSchemaNotClosed`。
@@ -24,7 +25,7 @@ behaviors: [new-rejects-bad-tool, new-rejects-open-schema, new-rejects-bad-polic
   - 這些檢查在建立時做完，不會留到執行時才發現。
 - 政策（`AgentOptions.Policy`）：
   - `Policy.Tools` 含未註冊的工具名，訊息為「policy.tools 含未註冊的工具:<名稱>」。`Policy.Tools` 為 `nil` 表示全部已註冊工具，空切片表示一個都不開，兩者都不回錯。
-  - `Policy.Limits` 任一欄位（`PerTurn`、`PerSession`、`TurnTimeoutMs`、`MaxOutputTokens`、`ToolResultBytes`、`MaxModelCallsPerTurn`、`ConsentTimeoutMs`、`ToolTimeoutMs`、`HostCallsPerTool`、`PerTool` 的每個值）是負數或大於 2^53-1，訊息為「policy.limits.<欄位> 必須是非負整數:<值>」。欄位為 `nil` 用預設值（`ConsentTimeoutMs` 預設 120000、`ToolTimeoutMs` 預設 60000、`HostCallsPerTool` 預設 32），`0` 是有效值。
+  - `Policy.Limits` 任一欄位（`PerTurn`、`PerSession`、`TokensPerSession`、`TurnTimeoutMs`、`MaxOutputTokens`、`ToolResultBytes`、`MaxModelCallsPerTurn`、`ConsentTimeoutMs`、`ToolTimeoutMs`、`HostCallsPerTool`、`PerTool` 的每個值）是負數或大於 2^53-1，訊息為「policy.limits.<欄位> 必須是非負整數:<值>」。欄位為 `nil` 用預設值（`ConsentTimeoutMs` 預設 120000、`ToolTimeoutMs` 預設 60000、`HostCallsPerTool` 預設 32），`0` 是有效值。
   - `Policy.AuditFailure` 不是 `""`、`"halt"`、`"warn"`（例如 `"Halt"`），不會悄悄當成 `"warn"`。
   - `Policy.ReadDirs` 任一項是相對路徑、沒有 Clean 過（例如結尾帶 `/`）、是根目錄、不存在或不是資料夾，訊息以「policy.readDirs:」開頭。
   - `Policy.WriteDirs` 的規則同 `ReadDirs`，訊息以「policy.writeDirs:」開頭。

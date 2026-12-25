@@ -41,7 +41,7 @@ func TestValidityFrom(t *testing.T) {
 	if err := ValidityFrom(v); !errors.Is(err, ErrRevoked) {
 		t.Fatalf("應回 ErrRevoked,收到 %v", err)
 	}
-	if err := ValidityFrom(WithCaller(v, "main", "w")); !errors.Is(err, ErrRevoked) {
+	if err := ValidityFrom(WithCaller(v, "main", "w", 1)); !errors.Is(err, ErrRevoked) {
 		t.Fatalf("WithCaller 之後仍應取得 check,收到 %v", err)
 	}
 	if DefaultLimits().ConsentTimeoutMs != 120000 {

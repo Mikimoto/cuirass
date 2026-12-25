@@ -1158,7 +1158,7 @@ func TestAgentReadDirsValidation(t *testing.T) {
 	a.Dispose()
 }
 
-// 同一個 agent:fs-read 工具讀得到,none 工具拿到的 tc.FS 一律回錯(不是 nil)。
+// 同一個 agent:fs-read 工具讀得到,其他工具拿到的 tc.FS 一律回錯(不是 nil);tc.HTTP 只有 network 工具會走到出口檢查。
 func TestToolFSGatedByEffects(t *testing.T) {
 	dir, file := fsDir(t)
 	got := map[string]string{}
@@ -1169,7 +1169,7 @@ func TestToolFSGatedByEffects(t *testing.T) {
 			d.Execute = func(ctx context.Context, _ map[string]any, tc entity.ToolCtx) (entity.ToolOutput, error) {
 				s, err := tc.FS(ctx, file)
 				// 工具自己塞假的 caller:稽核仍要記真正的工具與 agent
-				forged := entity.WithCaller(ctx, "fake-agent", "fake-tool")
+				forged := entity.WithCaller(ctx, "fake-agent", "fake-tool", 99)
 				_, _ = tc.FS(forged, filepath.Join(dir, "..", "x"))
 				_, _ = tc.HTTP(forged, "https://evil.example/x", entity.HTTPOptions{})
 				mu.Lock()
@@ -1183,11 +1183,11 @@ func TestToolFSGatedByEffects(t *testing.T) {
 			}
 		})
 	}
-	script := []stubp.Step{{ToolCall: &stubp.Call{Name: "reader"}}, {ToolCall: &stubp.Call{Name: "plain"}}, {Text: "完"}}
+	script := []stubp.Step{{ToolCall: &stubp.Call{Name: "reader"}}, {ToolCall: &stubp.Call{Name: "plain"}}, {ToolCall: &stubp.Call{Name: "net"}}, {Text: "完"}}
 	rec := &turnRec{}
 	a := mustAgent(t, AgentOptions{
 		Providers: []LLMProvider{stubOf("", "", script, nil)},
-		Tools:     []entity.ToolDef{mk("reader", entity.EffectsFSRead), mk("plain", entity.EffectsNone)},
+		Tools:     []entity.ToolDef{mk("reader", entity.EffectsFSRead), mk("plain", entity.EffectsNone), mk("net", entity.EffectsNetwork)},
 		Policy:    PolicyOptions{ReadDirs: []string{dir}},
 		Audit:     rec,
 	})
@@ -1195,11 +1195,11 @@ func TestToolFSGatedByEffects(t *testing.T) {
 	if err := a.Prompt(context.Background(), "一"); err != nil {
 		t.Fatal(err)
 	}
-	if got["reader"] != "log 內容" || got["plain"] != "err:工具未宣告 EffectsFSRead" {
+	if got["reader"] != "log 內容" || got["plain"] != "err:工具未宣告 EffectsFSRead" || got["net"] != got["plain"] {
 		t.Fatal(got)
 	}
-	// fs_block 只有 reader 會寫(plain 拿到的是 deniedFS);egress_block 兩個工具各一筆
-	want := map[string]int{"fs_block/reader": 1, "egress_block/reader": 1, "egress_block/plain": 1}
+	// fs_block 只有 reader 會寫(其他拿到 deniedFS);egress_block 只有 net 會寫(其他拿到 deniedHTTP)
+	want := map[string]int{"fs_block/reader": 1, "egress_block/net": 1}
 	gotN := map[string]int{}
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
@@ -1274,7 +1274,9 @@ func TestFSAfterDispose(t *testing.T) {
 	}
 }
 
-func allowConsent(context.Context, entity.ConsentRequest) (bool, error) { return true, nil }
+func allowConsent(context.Context, entity.ConsentRequest) (entity.ConsentAnswer, error) {
+	return entity.ConsentAnswer{OK: true, By: "u1"}, nil
+}
 
 // 需要同意(fs-write 工具或 Confirm 有設)而 Consent 是 nil:New 回錯。
 func TestNewFSWriteNeedsConsent(t *testing.T) {
@@ -1508,11 +1510,11 @@ func TestFSExecConsentEveryCall(t *testing.T) {
 	var mu sync.Mutex
 	var asked []string
 	answers := []bool{true, false, true, false}
-	consent := func(_ context.Context, req entity.ConsentRequest) (bool, error) {
+	consent := func(_ context.Context, req entity.ConsentRequest) (entity.ConsentAnswer, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		asked = append(asked, req.Tool+"/"+string(req.Effects))
-		return answers[len(asked)-1], nil
+		return entity.ConsentAnswer{OK: answers[len(asked)-1], By: "u1"}, nil
 	}
 	call := func(n string) stubp.Step { return stubp.Step{ToolCall: &stubp.Call{Name: n}} }
 	r, rec := &sandboxedRunner{}, &turnRec{}

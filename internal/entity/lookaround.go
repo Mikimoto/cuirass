@@ -24,6 +24,8 @@ type lookRule struct {
 	// 給本體可能很長、而 before 能便宜地先排除的規則(env-secret:值可一路吃到字串尾,
 	// 若先跑 RE2 再檢查關鍵字,每段名稱都會掃到字串尾 → 二次方)。
 	anchored bool
+	// find 有設時不用正規式,由它依序回報每個匹配 s[a:b],s[a:v] 是第 1 組。
+	find func(s string, emit func(a, v, b int))
 }
 
 // newAnchoredRule 見 lookRule.anchored。
@@ -40,6 +42,10 @@ func newLookRule(expr string, before func(string, int) bool, skip func(rune) boo
 
 // each 依序回報每個不重疊的匹配(與 JS 的 g flag 相同),m 是相對 s 的組位置,m[1] 已是真正結尾。
 func (r lookRule) each(s string, fn func(m []int)) {
+	if r.find != nil {
+		r.find(s, func(a, v, b int) { fn([]int{a, b, a, v}) })
+		return
+	}
 	if r.before == nil && r.la < 0 {
 		// 沒有 lookaround:整串交給 RE2,\b、^ 看得到完整前文
 		for _, m := range r.re.FindAllStringSubmatchIndex(s, -1) {
@@ -87,8 +93,12 @@ func (r lookRule) each(s string, fn func(m []int)) {
 			continue
 		}
 		if r.la >= 0 {
-			loc[1] = loc[2*r.la]
-			loc[2*r.la], loc[2*r.la+1] = -1, -1
+			g := r.la
+			if loc[2*g] < 0 { // 規則有兩個分支、各有自己的 lookahead 組時,另一組緊接在後
+				g++
+			}
+			loc[1] = loc[2*g]
+			loc[2*g], loc[2*g+1] = -1, -1
 		}
 		fn(loc)
 		switch {

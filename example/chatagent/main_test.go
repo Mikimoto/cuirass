@@ -5,8 +5,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -72,9 +74,9 @@ func TestChatFinalReplacesStream(t *testing.T) {
 	}
 }
 
-// 沒有 ANTHROPIC_API_KEY 時用內建劇本離線跑:查一次股價再回答。
+// 沒有 SPLASH_MODEL 時用內建劇本離線跑:查一次股價再回答。
 func TestChatOfflineDemo(t *testing.T) {
-	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Setenv("SPLASH_MODEL", "")
 	p, err := provider()
 	if err != nil {
 		t.Fatal(err)
@@ -189,5 +191,41 @@ func TestChatIntermediateMessageRewritten(t *testing.T) {
 	}
 	if s := out.String(); !strings.Contains(s, "以這段為準") || !strings.Contains(s, "[連結已移除]") || !strings.Contains(s, "完") {
 		t.Fatalf("%q", s)
+	}
+}
+
+// 設 SPLASH_MODEL 時接本機 splash(OpenAI 相容 API),埠號照 SPLASH_PORT。
+func TestChatSplashProvider(t *testing.T) {
+	var model, path string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		var body struct {
+			Model string `json:"model"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		model = body.Model
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, e := range []string{
+			`{"id":"c","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"嗨"},"finish_reason":null}]}`,
+			`{"id":"c","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+			`[DONE]`,
+		} {
+			_, _ = w.Write([]byte("data: " + e + "\n\n"))
+		}
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	t.Setenv("SPLASH_MODEL", "qwen-test")
+	t.Setenv("SPLASH_PORT", u.Port())
+	p, err := provider()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := run(context.Background(), strings.NewReader("hi\n"), &out, p); err != nil {
+		t.Fatal(err)
+	}
+	if path != "/v1/chat/completions" || model != "qwen-test" || !strings.Contains(out.String(), "嗨") {
+		t.Fatalf("path=%q model=%q out=%q", path, model, out.String())
 	}
 }

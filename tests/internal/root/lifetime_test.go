@@ -143,9 +143,11 @@ func TestSandboxBackgroundCannotWriteAfterCall(t *testing.T) {
 	a, err := cuirass.New(cuirass.AgentOptions{
 		Providers: []*cuirass.Provider{cuirass.NewStubProvider(cuirass.StubOptions{Script: &script})},
 		System:    func() string { return "s" }, Tools: rootToolsNamed("life_bg"),
-		Policy:  cuirass.PolicyOptions{WriteDirs: []string{wd}, Exec: shExec()},
-		Audit:   auditFunc(func(cuirass.AuditEvent) bool { return true }),
-		Consent: func(context.Context, cuirass.ConsentRequest) (bool, error) { return true, nil },
+		Policy: cuirass.PolicyOptions{WriteDirs: []string{wd}, Exec: shExec()},
+		Audit:  auditFunc(func(cuirass.AuditEvent) bool { return true }),
+		Consent: func(context.Context, cuirass.ConsentRequest) (cuirass.ConsentAnswer, error) {
+			return cuirass.ConsentAnswer{OK: true, By: "u1"}, nil
+		},
 	})
 	if err != nil {
 		t.Fatal(err)

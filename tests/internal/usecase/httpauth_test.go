@@ -13,11 +13,16 @@ import (
 	. "github.com/Mikimoto/cuirass/internal/usecase"
 )
 
-// HTTPHeaders 的主機不在 Policy.Hosts、HTTPAuth 的主機沒設定 header、主機或 header 名稱(不分大小寫)重複、
+// 不是 EffectsNetwork 的工具有 HTTPAuth、HTTPHeaders 的主機不在 Policy.Hosts、HTTPAuth 的主機沒設定 header、主機或 header 名稱(不分大小寫)重複、
 // header 名稱不是 token、值含 CR/LF/NUL → New 回錯(訊息不帶值);主機比對不分大小寫。
 func TestHTTPAuthNewErrors(t *testing.T) {
 	auth := func(hosts ...string) entity.ToolDef {
 		return agentTool(func(d *entity.ToolDef) { d.Effects, d.HTTPAuth = entity.EffectsNetwork, hosts })
+	}
+	noNet := func(e entity.Effects) entity.ToolDef {
+		d := auth("a.com")
+		d.Effects = e
+		return d
 	}
 	cases := []struct {
 		hosts   []string
@@ -28,6 +33,8 @@ func TestHTTPAuthNewErrors(t *testing.T) {
 		{[]string{"api.example.com"}, map[string]map[string]string{"api.example.com": {"K": "v"}, "evil.com": {"K": "v"}}, auth(), "httpHeaders 的主機不在 policy.hosts:evil.com"},
 		{[]string{"api.example.com"}, nil, auth("api.example.com"), "工具 t 的 httpAuth 主機沒有設定 header:api.example.com"},
 		{[]string{"api.example.com", "b.example"}, map[string]map[string]string{"api.example.com": {"K": "v"}}, auth("api.example.com", "B.example"), "工具 t 的 httpAuth 主機沒有設定 header:B.example"},
+		{[]string{"a.com"}, map[string]map[string]string{"a.com": {"K": "v"}}, noNet(entity.EffectsNone), "工具 t 有 httpAuth,effects 必須是 network"},
+		{[]string{"a.com"}, nil, noNet(entity.EffectsFSRead), "工具 t 有 httpAuth,effects 必須是 network"},
 		{[]string{"a.com"}, map[string]map[string]string{"A.com": {"K": "v"}, "a.com": {"K": "v"}}, auth(), "httpHeaders 的主機重複:a.com"},
 		{[]string{"a.com"}, map[string]map[string]string{"a.com": {"X-Key": "a", "x-key": "b"}}, auth(), "httpHeaders 的 header 重複:a.com x-key"},
 		{[]string{"a.com"}, map[string]map[string]string{"a.com": {"Bad Name": "v"}}, auth(), `httpHeaders 的 header 名稱不合法:a.com "Bad Name"`},

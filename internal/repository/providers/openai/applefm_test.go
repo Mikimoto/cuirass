@@ -105,7 +105,7 @@ func TestFmPayload(t *testing.T) {
 
 func TestEstimateTokens(t *testing.T) {
 	t.Run("中文一字一 token、ASCII 四字一 token 進位", func(t *testing.T) {
-		eq(t, []int{estimateTokens("台積電"), estimateTokens("abcdefgh"), estimateTokens("abcde"), estimateTokens("")}, []int{3, 2, 2, 0})
+		eq(t, []int{entity.EstimateTokens("台積電"), entity.EstimateTokens("abcdefgh"), entity.EstimateTokens("abcde"), entity.EstimateTokens("")}, []int{3, 2, 2, 0})
 	})
 	t.Run("數字 JSON 不再以 4 字元/token 低估", func(t *testing.T) {
 		type row struct {
@@ -118,7 +118,7 @@ func TestEstimateTokens(t *testing.T) {
 			rows = append(rows, row{fmt.Sprintf("2026-10-%02d", d+1), 2400.5 + float64(d), 12345678 + d})
 		}
 		b, _ := entity.Stringify(rows)
-		if n := estimateTokens(string(b)); n < 1560 {
+		if n := entity.EstimateTokens(string(b)); n < 1560 {
 			t.Fatal(n)
 		}
 	})
@@ -131,12 +131,12 @@ func TestEstimateTokens(t *testing.T) {
 			seed = math.Mod(seed*1103515245+12345, 1<<31)
 			b.WriteByte(abc[int(math.Mod(seed, 64))])
 		}
-		if n := estimateTokens(b.String()); n < 260 {
+		if n := entity.EstimateTokens(b.String()); n < 260 {
 			t.Fatal(n)
 		}
 	})
 	t.Run("英文句子維持約 4 字元/token", func(t *testing.T) {
-		if n := estimateTokens(strings.Repeat("The quick brown fox jumps over the lazy dog. ", 40)); n < 400 || n > 700 {
+		if n := entity.EstimateTokens(strings.Repeat("The quick brown fox jumps over the lazy dog. ", 40)); n < 400 || n > 700 {
 			t.Fatal(n)
 		}
 	})

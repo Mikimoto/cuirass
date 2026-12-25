@@ -3,4 +3,4 @@ approvals = 0
 
 [[tests]]
 glob = "**/*_test.go"
-regex = '^func (?:\([^)]*\) )?(Test\w+)'
+regex = '^func (?:\([^)]*\) )?((?:Test|Fuzz)\w+)'

@@ -35,6 +35,7 @@ type (
 	ToolOutput     = entity.ToolOutput
 	ToolRule       = entity.ToolRule
 	RuleCtx        = entity.RuleCtx
+	PastCall       = entity.PastCall
 	Effects        = entity.Effects
 	Schema         = entity.Schema
 	Policy         = entity.Policy
@@ -48,6 +49,7 @@ type (
 	HostCallInfo   = entity.HostCallInfo
 	HostFunc       = entity.HostFunc
 	ConsentRequest = entity.ConsentRequest
+	ConsentAnswer  = entity.ConsentAnswer
 	ConsentFunc    = entity.ConsentFunc
 	Message        = entity.Message
 	Part           = entity.Part
@@ -106,6 +108,8 @@ func (p *Provider) MaxTokens() int     { return p.p.MaxTokens() }
 
 // AgentOptions 欄位意義與併發、時序約定同 internal 的 usecase.AgentOptions。
 type AgentOptions struct {
+	// Name 是 agent 名稱,寫進稽核、事件、ConsentRequest 與 HostCallInfo;"" = "main"。只能用英數、底線、連字號,最長 64 字。
+	Name            string
 	Providers       []*Provider
 	InitialProvider string // "" = Providers[0]
 	System          func() string
@@ -125,7 +129,7 @@ type AgentOptions struct {
 	Restore *BudgetState
 	// NumberUnits 是自訂單位,例如 NumberUnit{Name: "SOL", Mult: 1e9};NumberVerifier 與遮蔽共用。不合法 New 回 error。
 	NumberUnits []NumberUnit
-	// Consent 是使用者同意的 hook:EffectsFSWrite、EffectsFS、EffectsExec 的工具每次呼叫、Policy.Confirm 回 true 的呼叫都要它回 (true, nil) 才執行。
+	// Consent 是使用者同意的 hook:EffectsFSWrite、EffectsFS、EffectsExec 的工具每次呼叫、Policy.Confirm 回 true 的呼叫都要它回 ConsentAnswer{OK: true, By: 核准者} 與 nil 才執行。
 	// ctx 在框架不再等(逾時或中止)時取消;可能被併發呼叫。需要同意時 Consent 與 Audit 都必填,否則 New 回錯。
 	Consent ConsentFunc
 	// Session 是 Agent.Save 的存檔;nil = 不還原。壞掉(含長度 0、簽章不符)時 New 不回錯:紀錄清空、額度用完、
@@ -153,6 +157,7 @@ func (o AgentOptions) toInternal() usecase.AgentOptions {
 		}
 	}
 	return usecase.AgentOptions{
+		Name:      o.Name,
 		Providers: ps, InitialProvider: o.InitialProvider, System: o.System, Tools: o.Tools, Policy: o.Policy,
 		Audit: o.Audit, Masking: o.Masking, Rewrite: o.Rewrite, Verifiers: o.Verifiers, LeakSources: o.LeakSources,
 		LeakAllow: o.LeakAllow, TurnTimeout: o.TurnTimeout, Restore: o.Restore, NumberUnits: o.NumberUnits, Consent: o.Consent,
@@ -224,8 +229,9 @@ func NullAudit() AuditSink { return entity.NullAudit() }
 func Redact(text string) string { return entity.Redact(text) }
 
 // ResolvePrivacy 判斷 provider 的隱私等級:明填優先(無法辨識的值當 remote);沒明填時有自訂 header、有 API key 或非 loopback 一律 remote。
-// 結果與 CreateProvider 相同(傳入同一份設定的 BaseURL、Privacy、Headers、APIKey)。
-// 第二個回傳值 override = 明填 local 但 baseURL 不是 loopback。
+// 規則與 CreateProvider 相同(傳入同一份設定的 BaseURL、Privacy、Headers、APIKey),但有兩處要自己處理:
+//   - 設定的 PrivacyNull 為 true(JSON 寫 "privacy": null)時,CreateProvider 當 remote;這個函式沒有對應的參數,Privacy 是 nil 就照沒填判斷。
+//   - 明填 local 但 baseURL 不是 loopback 時,CreateProvider 回錯;這個函式回 Local,第二個回傳值 override 為 true。
 func ResolvePrivacy(baseURL string, privacy *Privacy, headers map[string]string, apiKey string) (Privacy, bool) {
 	return entity.ResolvePrivacy(baseURL, privacy, headers, apiKey)
 }

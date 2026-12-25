@@ -20,6 +20,7 @@ func (testSink) Write(AuditEvent) bool { return true }
 // 根 struct 自己也不得有零值欄位:新增欄位沒在這裡填就失敗,逼著同時補轉換。
 func TestOptionsConvertAllFields(t *testing.T) {
 	o := AgentOptions{
+		Name:            "n",
 		Providers:       []*Provider{NewStubProvider(StubOptions{})},
 		InitialProvider: "stub",
 		System:          func() string { return "s" },
@@ -34,11 +35,13 @@ func TestOptionsConvertAllFields(t *testing.T) {
 		TurnTimeout:     func(ProviderInfo) time.Duration { return time.Second },
 		Restore:         &BudgetState{},
 		NumberUnits:     []NumberUnit{{Name: "K", Mult: 1e3}},
-		Consent:         func(context.Context, ConsentRequest) (bool, error) { return true, nil },
-		Session:         []byte{1},
-		SessionKey:      bytes.Repeat([]byte{1}, 32),
-		HostCalls:       map[string]HostCall{"h": {}},
-		HTTPHeaders:     map[string]map[string]string{"h": {"k": "v"}},
+		Consent: func(context.Context, ConsentRequest) (ConsentAnswer, error) {
+			return ConsentAnswer{OK: true, By: "u1"}, nil
+		},
+		Session:     []byte{1},
+		SessionKey:  bytes.Repeat([]byte{1}, 32),
+		HostCalls:   map[string]HostCall{"h": {}},
+		HTTPHeaders: map[string]map[string]string{"h": {"k": "v"}},
 	}
 	zero := func(name string, v reflect.Value) {
 		for i := range v.NumField() {

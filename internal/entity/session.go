@@ -239,7 +239,7 @@ func objectOf(raw json.RawMessage) (map[string]json.RawMessage, bool) {
 
 var (
 	messageKeys = keySet("role", "content", "privacy", "ts", "provider", "stopReason", "errorMessage", "usage",
-		"unverified", "toolCallId", "toolName", "isError")
+		"unverified", "toolCallId", "toolName", "isError", "notRun")
 	partKeys  = keySet("type", "text", "id", "name", "args", "signature")
 	usageKeys = keySet("input", "output")
 )
@@ -283,7 +283,7 @@ func decodeSessionBudget(raw []byte) (BudgetState, bool) {
 		return BudgetState{}, false
 	}
 	if locked {
-		return BudgetState{Turn: st.Turn, Exhausted: true}, true
+		return BudgetState{Turn: st.Turn, Tokens: st.Tokens, Exhausted: true}, true
 	}
 	return st, true
 }

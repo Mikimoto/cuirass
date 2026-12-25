@@ -16,10 +16,16 @@ import (
 // clean:寫入端一律先遮蔽再壓單行(呼叫端給的欄位可能帶參數原文或控制字元)。
 func clean(s string) string { return entity.OneLine(entity.Redact(s), 0) }
 
+// cleanName:識別名稱不套用 authorization 整行遮(見 entity.RedactName)。
+func cleanName(s string) string { return entity.OneLine(entity.RedactName(s), 0) }
+
 // auditRecord 的欄位順序固定;字串空值與 nil 不寫。
 type auditRecord struct {
 	Ts     string `json:"ts"`
 	Kind   string `json:"kind"`
+	Run    string `json:"run,omitempty"`
+	Seq    uint64 `json:"seq,omitempty"`
+	Turn   int    `json:"turn,omitempty"`
 	Tool   string `json:"tool,omitempty"`
 	Args   any    `json:"args,omitempty"` // any:空 map 仍寫 {}
 	Host   string `json:"host,omitempty"`
@@ -29,6 +35,7 @@ type auditRecord struct {
 	To     string `json:"to,omitempty"`
 	Agent  string `json:"agent,omitempty"`
 	Name   string `json:"name,omitempty"`
+	By     string `json:"by,omitempty"`
 }
 
 // fileAudit 是 append-only 稽核日誌(JSON Lines)。建立時不碰檔案系統;寫入失敗回 false、永不 panic;
@@ -111,15 +118,19 @@ func (a *fileAudit) fail(err error) string {
 func encodeRecord(e entity.AuditEvent) ([]byte, error) {
 	rec := auditRecord{
 		Ts:     time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
-		Kind:   clean(e.Kind),
-		Tool:   clean(e.Tool),
+		Kind:   cleanName(e.Kind),
+		Run:    cleanName(e.Run),
+		Seq:    e.Seq,
+		Turn:   e.Turn,
+		Tool:   cleanName(e.Tool),
 		Host:   clean(e.Host),
 		Reason: clean(e.Reason),
 		Count:  e.Count,
 		From:   clean(e.From),
 		To:     clean(e.To),
-		Agent:  clean(e.Agent),
-		Name:   clean(e.Name),
+		Agent:  cleanName(e.Agent),
+		Name:   cleanName(e.Name),
+		By:     clean(e.By),
 	}
 	if e.Args != nil {
 		// 呼叫端不一定先過濾過;寫入端再套同一套規則(只留原始型別、字串遮蔽截斷)

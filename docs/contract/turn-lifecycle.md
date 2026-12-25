@@ -1,6 +1,6 @@
 ---
 id: turn-lifecycle
-tests: [TestAgent, TestAgentConcurrentSendQueues, TestAgentSetProviderMidTurnQueued, TestAgentQueuedPromptExits, TestRunTurn, TestTurnAbortNoGoroutineLeak, TestTurnLateWritesRaceClean, TestTurnAskAfterReturnNoSpend, TestTurnVerifierHangTimesOut, TestTurnSystemCalledEachTurn]
+tests: [TestTurnGoexitDisposes, TestAgent, TestAgentConcurrentSendQueues, TestAgentSetProviderMidTurnQueued, TestAgentQueuedPromptExits, TestRunTurn, TestTurnAbortNoGoroutineLeak, TestTurnLateWritesRaceClean, TestTurnAskAfterReturnNoSpend, TestTurnVerifierHangTimesOut, TestTurnSystemCalledEachTurn]
 behaviors: [prompt-queues, abort-current-turn, set-provider-between-turns, system-reset-each-turn, turn-timeout]
 ---
 # 一個 agent 同時只跑一輪，中止、換 provider、逾時都只影響輪與輪之間的邊界
@@ -19,6 +19,7 @@ behaviors: [prompt-queues, abort-current-turn, set-provider-between-turns, syste
   - 之後可以再 `Prompt`。
   - 沒有輪在跑時什麼都不做。
 - `Agent.Dispose()` 中止目前這輪，排隊中與之後的 `Prompt` 都回「agent 已停用」。可重複呼叫。
+- 一輪開始後（`turn_start` 起）沒有正常結束時（hook 在這輪的 goroutine 上呼叫 `runtime.Goexit`，例如誤用 `t.FailNow`；或框架沒接住的 panic），agent 停用，等同 `Dispose()`：之後的 `Prompt` 與 `Save` 都回「agent 已停用」。那輪執行過的工具呼叫沒進對話紀錄，繼續用會讓規則的 `RuleCtx.Calls` 漏看。
 - `Agent.SetProvider(name)` 在輪與輪之間生效：
   - 閒置時立刻換。
   - 有輪在跑或排隊時，排進佇列。排在它前面的輪仍用舊的 provider，它後面才排隊的輪用新的。
@@ -35,7 +36,7 @@ behaviors: [prompt-queues, abort-current-turn, set-provider-between-turns, syste
   - 驗證器、它呼叫的 `Ask`、主機呼叫的 `Run`（見 `host-call`），以及沒有沙箱的平台上的工具 `Execute`，繼續跑到自己返回為止，框架不強制結束。
   - Linux、macOS 上工具 `Execute` 跑在沙箱的子 process 裡，中止或逾時時框架馬上 `SIGKILL` 整個 process 群組與子 process 本身（見 `tool-sandbox` 的 `sandbox-lifetime`），工具可能做到一半就被殺。
   - 它們的結果一律丟掉，寫不進對話紀錄、遮蔽集合（`MaskSet`）與數字帳本，也不觸發後面的步驟（例如 `Masking.Collect`）。
-  - `Prompt` 返回之後，被放棄的 `Ask` 不再扣額度，並回傳錯誤。還沒返回時已扣的那一次算在那一輪。
+  - `Prompt` 返回之後，被放棄的 `Ask` 不再扣額度，並回傳錯誤。還沒返回時已扣的那一次算在那一輪。token 同樣不再變動：已預扣的不退（見 `session-token-limit`）。
 - `AuditSink.Write`、`Masking.Snapshot`、`ContentRewrite` 與 provider 的 `Stream` 可能在 `Prompt` 返回之後（甚至下一輪進行中）被放棄的 goroutine 呼叫，所以要能併發使用。
 - `System`、`LeakSources`、`Masking.Collect`、`Policy.Rules`、`Policy.PublicReason`、listener、`TurnTimeout` 只在這輪自己的 goroutine 上同步呼叫。它們卡住，這輪就卡住，中止也救不回來。
 - 在 listener 或這些 hook 裡同步呼叫 `Prompt` 會卡住：新的那輪排在自己這輪後面。只有那個 `Prompt` 的 `ctx` 取消或逾時、或另一個 goroutine 呼叫 `Dispose()` 才放得開。接著問要用 `go agent.Prompt(...)`。

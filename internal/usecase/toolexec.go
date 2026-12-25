@@ -39,6 +39,11 @@ func deniedWrite(context.Context, string, string) error {
 	return errors.New("工具未宣告 EffectsFSWrite")
 }
 
+// deniedHTTP 是沒宣告 EffectsNetwork 的工具拿到的 ToolCtx.HTTP:一律回錯。
+func deniedHTTP(context.Context, string, entity.HTTPOptions) (entity.HTTPResponse, error) {
+	return entity.HTTPResponse{}, errors.New("工具未宣告 EffectsNetwork")
+}
+
 type ToolExecResult struct {
 	Message entity.Message
 	Cap     bool
@@ -48,6 +53,7 @@ type ToolExecResult struct {
 // ToolExecDeps 是 ExecuteToolCall 的相依;取消由 ctx 帶。
 type ToolExecDeps struct {
 	AgentID string
+	Turn    int // 輪次;給不經 Audit 包裝的寫入點(tc.HTTP、FS、Write 與 runner)
 	Tools   map[string]entity.ToolDef
 	Policy  entity.Policy
 	Budget  *entity.Budget
@@ -65,6 +71,8 @@ type ToolExecDeps struct {
 	HostCalls map[string]entity.HostCall
 	// Secrets 是 AgentOptions.HTTPHeaders 的值:工具結果與 details 裡出現的都換成 [REDACTED](與機密遮蔽一起依原文判斷)。nil = 沒有要遮的金鑰。
 	Secrets []string
+	// Past 回先前執行過的工具呼叫,給規則的 RuleCtx.Calls;nil 或回錯時,用到它的規則一律擋。
+	Past func() ([]entity.PastCall, error)
 }
 
 // errContent 是錯誤結果的內容;用 struct 保持 { ok: false, error } 的鍵順序(map 會排序)。
@@ -157,6 +165,7 @@ const toolTimeout = "工具執行逾時"
 // 交給 runner 的 ctx 包一層 Limits.ToolTimeoutMs 的逾時(0 = 不准執行)。runner 返回後只看 ctx 判斷:
 // 外層 ctx(這輪)已結束 → abortedText;只有逾時那層到期 → toolTimeout,timedOut 為 true。
 // 工具剛好在到期時成功返回也一樣當逾時,判斷才不會看誰先到。
+// http 只給宣告 EffectsNetwork 的工具,其他工具拿 deniedHTTP:讀寫檔案的工具不能自己把內容送出去。
 // fs 只給宣告 EffectsFSRead、EffectsFSWrite、EffectsFS 的工具;其他工具(含 EffectsExec)拿 deniedFS(不是 nil:nil 會 panic)。
 // write 只給 EffectsFSWrite、EffectsFS 的工具,而且 Execute 一返回(含 panic)、或 runTool 因中止、逾時先放棄 runner,就撤銷:
 // 同意只涵蓋這一次呼叫,工具把 tc.Write 留到之後再用也寫不進去。撤銷就是 ToolRun.Done。
@@ -177,11 +186,11 @@ func runTool(ctx context.Context, deps ToolExecDeps, def entity.ToolDef, args ma
 	}()
 	execArgs, err := entity.CloneJSON(args)
 	if err != nil {
-		return RunResult{Failed: true, Msg: err.Error()}, false
+		return RunResult{Failed: true, Msg: err.Error(), NotRun: true}, false
 	}
 	// 規則、稽核寫入這些同步步驟期間可能已中止:這時不開始執行,有副作用的工具才不會在中止後動手
 	if ctx.Err() != nil {
-		return RunResult{Failed: true, Msg: abortedText}, false
+		return RunResult{Failed: true, Msg: abortedText, NotRun: true}, false
 	}
 	tctx, cancel := context.WithTimeout(ctx, msDuration(deps.Policy.Limits.ToolTimeoutMs))
 	defer cancel()
@@ -189,9 +198,12 @@ func runTool(ctx context.Context, deps ToolExecDeps, def entity.ToolDef, args ma
 	if deps.Policy.Limits.ToolTimeoutMs == 0 || tctx.Err() != nil {
 		// 外層在上面的檢查之後、WithTimeout 前後剛好結束:tctx 也結束了,但這是中止,不是逾時
 		if ctx.Err() != nil {
-			return RunResult{Failed: true, Msg: abortedText}, false
+			return RunResult{Failed: true, Msg: abortedText, NotRun: true}, false
 		}
-		return RunResult{Failed: true, Msg: toolTimeout}, true
+		return RunResult{Failed: true, Msg: toolTimeout, NotRun: true}, true
+	}
+	if def.Effects != entity.EffectsNetwork {
+		http = deniedHTTP
 	}
 	if def.Effects != entity.EffectsFSRead && def.Effects != entity.EffectsFSWrite && def.Effects != entity.EffectsFS {
 		fs = deniedFS
@@ -203,10 +215,10 @@ func runTool(ctx context.Context, deps ToolExecDeps, def entity.ToolDef, args ma
 	// 要注入金鑰的主機也一樣,只看註冊時的 def.HTTPAuth(nil 也蓋掉工具自己塞的)
 	toolHTTP, toolFS, toolWrite := http, fs, write
 	http = func(c context.Context, url string, o entity.HTTPOptions) (entity.HTTPResponse, error) {
-		return toolHTTP(entity.WithHTTPAuth(entity.WithCaller(c, agent, def.Name), def.HTTPAuth), url, o)
+		return toolHTTP(entity.WithHTTPAuth(entity.WithCaller(c, agent, def.Name, deps.Turn), def.HTTPAuth), url, o)
 	}
 	fs = func(c context.Context, path string) (string, error) {
-		return toolFS(entity.WithCaller(c, agent, def.Name), path)
+		return toolFS(entity.WithCaller(c, agent, def.Name, deps.Turn), path)
 	}
 	// 有效期看撤銷旗標、這次呼叫的 turn ctx 與工具逾時,不只看工具傳進來的 ctx(工具可以傳 context.Background())。
 	// 正常返回後才撤銷 → ErrRevoked(turn 結束後 ctx 也會被取消,不能讓取消錯誤蓋掉這個可疑訊號);
@@ -221,16 +233,17 @@ func runTool(ctx context.Context, deps ToolExecDeps, def entity.ToolDef, args ma
 		return tctx.Err()
 	}
 	write = func(c context.Context, path, content string) error {
-		return toolWrite(entity.WithValidity(entity.WithCaller(c, agent, def.Name), valid), path, content)
+		return toolWrite(entity.WithValidity(entity.WithCaller(c, agent, def.Name, deps.Turn), valid), path, content)
 	}
 	runner := deps.Runner
 	if runner == nil {
 		runner = InProcessRunner()
 	}
-	res = runner.Run(tctx, ToolRun{Agent: agent, Def: def, Args: execArgs, Ctx: entity.ToolCtx{
+	res = runner.Run(tctx, ToolRun{Agent: agent, Turn: deps.Turn, Def: def, Args: execArgs, Ctx: entity.ToolCtx{
 		HTTP: http, FS: fs, Write: write, Host: hostFunc(tctx, deps, def, args),
 		ReadDirs: slices.Clone(deps.Policy.ReadDirs), WriteDirs: slices.Clone(deps.Policy.WriteDirs),
 	}, Done: revoke})
+	res.NotRun = false // 交給 runner 就算執行過,runner 自己說沒有也不算
 	switch {
 	case ctx.Err() != nil:
 		return RunResult{Failed: true, Msg: abortedText}, false
@@ -243,11 +256,12 @@ func runTool(ctx context.Context, deps ToolExecDeps, def entity.ToolDef, args ma
 // ExecuteToolCall 執行一個工具呼叫,永遠回一則 toolResult(不 panic)。
 func ExecuteToolCall(ctx context.Context, call entity.Part, deps ToolExecDeps) (res ToolExecResult) {
 	name, id, args, agent := call.Name, call.ID, call.Args, deps.AgentID
+	notRun := true // 交給 runTool 之前都是沒執行
 	result := func(text string, isError bool) entity.Message {
 		return entity.Message{
 			Role: entity.RoleToolResult, ToolCallID: id, ToolName: name,
 			Content: []entity.Part{{Type: entity.PartText, Text: text}},
-			IsError: isError, Privacy: deps.Privacy, Ts: time.Now().UnixMilli(),
+			IsError: isError, Privacy: deps.Privacy, Ts: time.Now().UnixMilli(), NotRun: notRun,
 		}
 	}
 	defer func() {
@@ -297,7 +311,7 @@ func ExecuteToolCall(ctx context.Context, call entity.Part, deps ToolExecDeps) (
 		if err != nil {
 			return err
 		}
-		gate = entity.CheckToolCall(agent, name, ruleArgs, deps.Policy, deps.Budget, deps.Privacy)
+		gate = entity.CheckToolCall(agent, name, ruleArgs, deps.Policy, deps.Budget, deps.Privacy, deps.Past)
 		return nil
 	}) != nil {
 		gate = entity.GateResult{Reason: ruleFailed}
@@ -312,15 +326,15 @@ func ExecuteToolCall(ctx context.Context, call entity.Part, deps ToolExecDeps) (
 
 	// ②' 使用者同意(只有要問的呼叫);拒絕不退還額度。同意寫不進稽核一律 halt:沒有紀錄的同意等於沒問
 	if needsConsent(deps, def, args) {
-		ok, reason := askConsent(ctx, deps, def, args)
+		ok, by, reason := askConsent(ctx, deps, def, args)
 		if reason == "" && !ok {
 			return ToolExecResult{Message: result(abortedText, true)}
 		}
 		if !ok {
-			write(entity.AuditEvent{Kind: "consent_denied", Tool: name, Args: auditArgs, Reason: reason, Agent: agent})
+			write(entity.AuditEvent{Kind: "consent_denied", Tool: name, Args: auditArgs, Reason: reason, Agent: agent, By: by})
 			return blocked(reason, false)
 		}
-		if !write(entity.AuditEvent{Kind: "consent_granted", Tool: name, Args: auditArgs, Agent: agent}) {
+		if !write(entity.AuditEvent{Kind: "consent_granted", Tool: name, Args: auditArgs, Agent: agent, By: by}) {
 			write(entity.AuditEvent{Kind: "audit_halt", Tool: name, Reason: auditFailed, Agent: agent})
 			return blocked(auditFailed, false)
 		}
@@ -342,7 +356,9 @@ func ExecuteToolCall(ctx context.Context, call entity.Part, deps ToolExecDeps) (
 
 	// ④ 執行;工具拿另一份深複本,改了也不影響歷史訊息、稽核與事件
 	deps.Emit.Emit(Event{Type: "tool_start", Agent: agent, ID: id, Name: name, Args: args})
+	notRun = false // runTool 出乎意料地 panic 時當成執行過
 	out, timedOut := runTool(ctx, deps, def, args)
+	notRun = out.NotRun
 	if timedOut {
 		write(entity.AuditEvent{Kind: "tool_timeout", Tool: name, Agent: agent})
 	}

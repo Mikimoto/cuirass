@@ -9,6 +9,7 @@ import (
 // Effects 是工具的副作用等級。
 // fs-read / fs-write 走 ToolCtx:fs-read 只能透過 ToolCtx.FS 讀 Policy.ReadDirs 裡的一般檔案;
 // fs-write 另可透過 ToolCtx.Write 寫 Policy.WriteDirs,每次呼叫都要先經 Consent 同意。兩者都不是沙箱:工具自己用 os 擋不到。
+// ToolCtx.HTTP 只有 network 能用:同一個工具不能又讀寫檔案又用 ToolCtx.HTTP。
 // fs / exec 只在有沙箱的平台能註冊。
 type Effects string
 
@@ -58,6 +59,7 @@ type HostCall struct {
 type HostFunc func(ctx context.Context, name string, args map[string]any) (any, error)
 
 // ToolCtx 是工具執行時拿到的能力;取消走 Execute 的 ctx。
+// HTTP 只有宣告 EffectsNetwork 的工具能用。
 // FS 只有宣告 EffectsFSRead、EffectsFSWrite、EffectsFS 的工具能用;Write 只有 EffectsFSWrite、EffectsFS 的工具能用,
 // 而且只在這次呼叫期間有效,呼叫結束就撤銷。其他工具呼叫一律回錯。
 type ToolCtx struct {
@@ -78,9 +80,17 @@ type ConsentRequest struct {
 	Args    map[string]any
 }
 
-// ConsentFunc 由 app 實作:回 (true, nil) 才放行。ctx 在框架不再等(逾時或中止)時取消。
+// ConsentAnswer 是 Consent hook 的回答。OK 為 true 而且 By 能用才放行。
+type ConsentAnswer struct {
+	OK bool
+	// By 是誰決定的:使用者代號,或自動規則的名稱(例如 "auto:allow-tests")。只寫進稽核。同意時必填。
+	// 最長 200 個 UTF-16 code unit、單行、前後沒有空白、沒有看不見的字元、至少有一個字母或數字,而且不能是會被機密遮蔽改掉的值,例如 email。框架不驗證身分。
+	By string
+}
+
+// ConsentFunc 由 app 實作:回 ConsentAnswer{OK: true, By: …} 與 nil 才放行。ctx 在框架不再等(逾時或中止)時取消。
 // 可能被併發呼叫(被放棄的那次可能還在跑)。
-type ConsentFunc func(ctx context.Context, req ConsentRequest) (bool, error)
+type ConsentFunc func(ctx context.Context, req ConsentRequest) (ConsentAnswer, error)
 
 // ToolOutput 是工具的回傳:{ content, isError, details }。Content 會先 JSON 字串化再 redact、截斷,字串也照 JSON 規則處理。
 type ToolOutput struct {
@@ -99,13 +109,25 @@ type ToolDef struct {
 	AuditArgs []string
 	// HostCalls 是工具能透過 ToolCtx.Host 呼叫的主機呼叫名稱。
 	HostCalls []string
-	// HTTPAuth 是這個工具要用哪些主機的金鑰;經 ToolCtx.HTTP 連到該主機時由框架注入,工具看不到值。
+	// HTTPAuth 是這個工具要用哪些主機的金鑰;經 ToolCtx.HTTP 連到該主機時由框架注入,工具看不到值。只有 EffectsNetwork 的工具能設。
 	HTTPAuth []string
 }
 
+// RuleCtx 是規則看得到的狀態。
 type RuleCtx struct {
 	Privacy   Privacy
 	TurnCount func(tool string) int
+	// Calls 回這個對話裡先前執行過的工具呼叫,依時間順序,跨輪、跨存檔還原都有效;不含這一次。
+	// 開始執行就算,失敗、逾時、中止也算。內容固定在這次檢查當下:留著 ctx 之後再呼叫,看不到後來的。每次回一份新的複本。整理失敗回 nil,這次工具呼叫一律擋下。
+	Calls func() []PastCall
+}
+
+// PastCall 是一次執行過的工具呼叫。
+type PastCall struct {
+	Tool string
+	Args map[string]any // 深複本;舊存檔的可能沒通過 schema,取值要用 v, ok :=
+	// Effects 是目前註冊的同名工具的宣告;已經沒有這個工具時是空字串,代表不知道,請當成碰過資料。
+	Effects Effects
 }
 
 // ToolRule 回 block=true 就擋(reason 空字串給預設原因);只有 block=false 才放行。
@@ -113,8 +135,10 @@ type ToolRule func(name string, args map[string]any, ctx RuleCtx) (reason string
 
 // Limits 是各項額度;PerTool 是 perToolPerTurn。
 type Limits struct {
-	PerTurn              int
-	PerSession           int
+	PerTurn    int
+	PerSession int
+	// TokensPerSession 是一個 session 的 token 上限(輸入加輸出);nil = 不限制,0 = 不准呼叫模型。
+	TokensPerSession     *int
 	PerTool              map[string]int
 	TurnTimeoutMs        int
 	MaxOutputTokens      int
@@ -164,18 +188,21 @@ type Policy struct {
 
 type callerKey struct{}
 
-type caller struct{ agent, tool string }
-
-// WithCaller 把執行中的 agent 與工具名稱放進 ctx;ToolCtx.HTTP、ToolCtx.FS 擋下時用 CallerFrom 寫進稽核的 Agent、Tool。
-// 由框架在發 ToolCtx 時包進去,工具傳什麼 ctx 都會被蓋掉,改不掉名稱。
-func WithCaller(ctx context.Context, agent, tool string) context.Context {
-	return context.WithValue(ctx, callerKey{}, caller{agent, tool})
+type caller struct {
+	agent, tool string
+	turn        int
 }
 
-// CallerFrom 取出 WithCaller 放的 agent 與工具名稱;沒有時都回 ""。
-func CallerFrom(ctx context.Context) (agent, tool string) {
+// WithCaller 把執行中的 agent、工具名稱與輪次放進 ctx;ToolCtx.HTTP、FS、Write 用 CallerFrom 寫進稽核的 Agent、Tool、Turn。
+// 由框架在發 ToolCtx 時包進去,工具傳什麼 ctx 都會被蓋掉,改不掉。
+func WithCaller(ctx context.Context, agent, tool string, turn int) context.Context {
+	return context.WithValue(ctx, callerKey{}, caller{agent, tool, turn})
+}
+
+// CallerFrom 取出 WithCaller 放的 agent、工具名稱與輪次;沒有時都回零值。
+func CallerFrom(ctx context.Context) (agent, tool string, turn int) {
 	c, _ := ctx.Value(callerKey{}).(caller)
-	return c.agent, c.tool
+	return c.agent, c.tool, c.turn
 }
 
 type httpAuthKey struct{}

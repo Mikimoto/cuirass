@@ -1,7 +1,7 @@
 // 終端機對話 agent:讀一行、問模型、印回答。工具白名單、沙箱、連結清理、提示詞外洩攔截由 cuirass 自動做。
 //
 //	go run ./example/chatagent                      # 離線,stub provider 照劇本回答
-//	ANTHROPIC_API_KEY=... go run ./example/chatagent # 真的 Claude
+//	SPLASH_MODEL=<id> go run ./example/chatagent          # 本機 splash(先跑 splash serve)
 package main
 
 import (
@@ -44,12 +44,18 @@ func main() {
 	}
 }
 
-// provider:有 ANTHROPIC_API_KEY 就接 Claude,沒有就用不連網路的 stub。
+// provider:有 SPLASH_MODEL 就接本機的 splash,沒有就用不連網路的 stub。
+// SPLASH_MODEL 填 curl 127.0.0.1:8000/v1/models 回的 id;埠號跟 splash serve 一樣看 SPLASH_PORT,預設 8000。
 func provider() (*cuirass.Provider, error) {
-	if key := os.Getenv("ANTHROPIC_API_KEY"); key != "" {
+	if model := os.Getenv("SPLASH_MODEL"); model != "" {
+		port := os.Getenv("SPLASH_PORT")
+		if port == "" {
+			port = "8000"
+		}
+		local := cuirass.Local // 明填 local:模型在本機跑,只准連 loopback
 		return cuirass.CreateProvider(cuirass.ProviderConfig{
-			Name: "claude", API: "anthropic-messages", Model: "claude-sonnet-4-5",
-			BaseURL: "https://api.anthropic.com", APIKey: key,
+			Name: "splash", API: "openai-completions", Model: model,
+			BaseURL: "http://127.0.0.1:" + port + "/v1", Privacy: &local,
 		}, cuirass.CreateDeps{})
 	}
 	script := []cuirass.StubStep{
@@ -58,7 +64,7 @@ func provider() (*cuirass.Provider, error) {
 	}
 	return cuirass.NewStubProvider(cuirass.StubOptions{
 		Name: "stub", Script: &script,
-		FinalText: "離線示範已結束;設定 ANTHROPIC_API_KEY 才能繼續對話。", // 劇本用完後的回答
+		FinalText: "離線示範已結束;開 splash serve 並設定 SPLASH_MODEL 才能繼續對話。", // 劇本用完後的回答
 	}), nil
 }
 

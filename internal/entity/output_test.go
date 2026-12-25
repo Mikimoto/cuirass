@@ -231,7 +231,7 @@ func TestStripUnsafeLinksBypass(t *testing.T) {
 			{"x](a b) x](https://ok y)", "x](a b) x](https://ok y)"},
 		})
 	})
-	// 整串再清一次不一定不變:裸連結那一步把 https:// 之後到空白前都當成同一個網址,補洞插的空白會把它切開(沿用 JS 語意,結果仍安全)。
+	// 整串再清一次不一定不變(契約沒保證)。
 	// 所以隨機測試檢查的是補洞的不變量:結果沒有 ![、指向其他協定或 // 的 ](與定義,也沒有原始 HTML 標籤。
 	t.Run("隨機組合:補洞後沒有圖片、HTML 標籤、危險的 ]( 與定義", func(t *testing.T) {
 		toks := []string{"![", "[", "]", "(", ")", "](", "]:", "\n", " ", "\\", "<img ", "<", ">", "> ", "- ", "!", ":", "/", "`", "\"", "'",
@@ -312,12 +312,16 @@ func TestStripUnsafeLinksContainerDef(t *testing.T) {
 }
 
 // Copilot PR #21:補洞插的空白切開 https 裸連結的尾巴時,括號後露出的 http:// 會被 GFM 自動連結;
-// 補洞之後要再清一次裸連結。
+// 所以 https 網址只算到可能補洞的位置,後面另外檢查。
 func TestStripUnsafeLinksBareAfterCut(t *testing.T) {
 	for _, in := range []string{
 		"https://ok.example](http://evil.example)",
 		"https://a.b](https://c.d](http://evil.example)",
 		"http://a(javascript:alert(1)",
+		// 前面的標記變長,超過 512 bytes 後才補洞
+		"https://ok](<x,http://evil) " + strings.Repeat("https://ok](http://e) ", 3) + strings.Repeat("a", 402),
+		// 空白落在成對的括號中間,網址提早結束
+		"https://ok(http://e![)javascript:x " + strings.Repeat("a", 500),
 	} {
 		got := StripUnsafeLinks(in)
 		if strings.Contains(got, "http://") || strings.Contains(got, "javascript:") || leftoverCuts(got, false) != nil {
@@ -896,6 +900,8 @@ func TestOutputAdversarialLinear(t *testing.T) {
 		shape{"strip: \\[ 重複(跳脫的 [ 不開新的定義掃描)", rep(`\[`), strip, 0},
 		shape{"strip: a\\[ 重複", rep(`a\[`), strip, 0},
 		shape{"strip: (a 重複(括號不中)", rep("(a"), strip, 0},
+		shape{"strip: https://a(b]:c) 重複(網址停在括號前)", rep("https://a(b]:c)"), strip, 0},
+		shape{"strip: https://a]( 重複", rep("https://a]("), strip, 0},
 		shape{"strip: http://a 重複(大量命中)", rep("http://a "), strip, 0},
 		shape{"strip: [ 重複", rep("["), strip, 0},
 		// 審查 H2:圖片、定義、括號尾巴的各種掃描都不能每個起點掃到結尾

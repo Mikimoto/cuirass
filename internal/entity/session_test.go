@@ -273,6 +273,27 @@ func TestSessionNullableFields(t *testing.T) {
 	}
 }
 
+// notRun 只在 true 時寫;存檔再還原值不變;沒有這個鍵的舊存檔還原成 false,null 是壞存檔。
+func TestSessionNotRun(t *testing.T) {
+	st := emptySession()
+	call := func(id string) Part { return Part{Type: PartToolCall, ID: id, Name: "t", Args: map[string]any{}} }
+	res := func(id string, notRun bool) Message {
+		return Message{Role: RoleToolResult, ToolCallID: id, ToolName: "t", Content: []Part{}, Ts: 1, NotRun: notRun}
+	}
+	st.Messages = []Message{{Role: RoleAssistant, Content: []Part{call("a"), call("b")}, Ts: 1}, res("a", true), res("b", false)}
+	blob := mustEncode(t, st)
+	if n := bytes.Count(blob, []byte("notRun")); n != 1 {
+		t.Fatalf("notRun 出現 %d 次", n)
+	}
+	got, why := DecodeSession(testKey, blob)
+	if why != "" || !got.Messages[1].NotRun || got.Messages[2].NotRun {
+		t.Fatal(why, got.Messages)
+	}
+	if !badRawMessages([]byte(`[{"role":"toolResult","notRun":null}]`)) || badRawMessages([]byte(`[{"role":"toolResult","notRun":true}]`)) {
+		t.Fatal("notRun 是 null 才算壞")
+	}
+}
+
 // badRawMessages 的合法鍵名要和 struct 的 json 標籤一致:少了會誤殺合法存檔,多了會放過未知鍵
 func TestSessionKeysMatchTags(t *testing.T) {
 	for _, c := range []struct {

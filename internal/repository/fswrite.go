@@ -32,8 +32,8 @@ func NewFSWriter(dirs []string, audit entity.AuditSink) (write entity.FSWriter, 
 	dirs = append([]string(nil), dirs...)
 
 	record := func(ctx context.Context, kind, reason string) {
-		agent, tool := entity.CallerFrom(ctx)
-		safeWrite(audit, entity.AuditEvent{Kind: kind, Tool: tool, Agent: agent, Reason: reason})
+		agent, tool, turn := entity.CallerFrom(ctx)
+		safeWrite(audit, entity.AuditEvent{Kind: kind, Tool: tool, Agent: agent, Turn: turn, Reason: reason})
 	}
 	blocked := func(ctx context.Context) error {
 		record(ctx, "fs_block", "write")

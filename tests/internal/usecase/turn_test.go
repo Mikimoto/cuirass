@@ -501,7 +501,7 @@ func TestRunTurn(t *testing.T) {
 			ids, results := toolCallIDs(out.Messages)
 			eqStrs(t, results, ids)
 			for _, m := range out.Messages[2:] {
-				if !m.IsError || entity.TextOf(m) != "已中止" {
+				if !m.IsError || !m.NotRun || entity.TextOf(m) != "已中止" {
 					t.Fatalf("%+v", m)
 				}
 			}

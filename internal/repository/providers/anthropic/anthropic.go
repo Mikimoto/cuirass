@@ -332,12 +332,15 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 			key, keyOK := mapKey(prop(d, "index"))
 			switch prop(d, "type") {
 			case "message_start":
-				n, ok := count(prop(prop(prop(d, "message"), "usage"), "input_tokens"))
-				if !ok {
-					bad("message.usage.input_tokens")
-					return
+				// input_tokens 不含快取讀寫的 token,另外加
+				for _, f := range []string{"input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"} {
+					n, ok := count(prop(prop(prop(d, "message"), "usage"), f))
+					if !ok {
+						bad("message.usage." + f)
+						return
+					}
+					usage.Input += n
 				}
-				usage.Input = n
 			case "content_block_start":
 				if !keyOK {
 					continue

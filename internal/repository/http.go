@@ -144,8 +144,8 @@ func NewHTTPClient(o HTTPClientOptions) entity.HTTPClient {
 			host, ok = hostOK(req.URL, hosts)
 		}
 		if !ok {
-			agent, tool := entity.CallerFrom(ctx)
-			safeWrite(audit, entity.AuditEvent{Kind: "egress_block", Host: host, Tool: tool, Agent: agent})
+			agent, tool, turn := entity.CallerFrom(ctx)
+			safeWrite(audit, entity.AuditEvent{Kind: "egress_block", Host: host, Tool: tool, Agent: agent, Turn: turn})
 			return entity.HTTPResponse{}, errors.New("blocked host")
 		}
 		for k, v := range opts.Headers {
@@ -229,7 +229,8 @@ func hostOK(u *url.URL, hosts map[string]bool) (string, bool) {
 
 // httpErr:逾時或取消回 ctx 的錯誤(errors.Is 可判斷);其他錯誤丟掉 *url.Error 外層(會帶完整 URL,
 // 查詢字串可能有 key),內層訊息用 entity.RedactWith 一起遮設定的金鑰
-// (對方可能在錯誤裡回顯 header)與一般規則。
+// (對方可能在錯誤裡回顯 header)與一般規則。超過 MaxErrorBody 的訊息不遮,換成固定文字(同 RedactError):
+// 對方用很長的 Location 就能讓訊息變成好幾 MB,遮蔽的配置量是輸入的上百倍。
 func httpErr(ctx context.Context, err error, redact entity.SecretRedactor) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -238,6 +239,10 @@ func httpErr(ctx context.Context, err error, redact entity.SecretRedactor) error
 	if errors.As(err, &ue) {
 		err = ue.Err
 	}
-	msg, _ := entity.RedactWith(err.Error(), redact)
+	s := err.Error()
+	if len(s) > MaxErrorBody {
+		return errors.New("HTTP 錯誤訊息過長,已略過")
+	}
+	msg, _ := entity.RedactWith(s, redact)
 	return errors.New(msg)
 }
