@@ -113,9 +113,21 @@ type ToolDef struct {
 	HTTPAuth []string
 }
 
+// RuleCtx 是規則看得到的狀態。
 type RuleCtx struct {
 	Privacy   Privacy
 	TurnCount func(tool string) int
+	// Calls 回這個對話裡先前執行過的工具呼叫,依時間順序,跨輪、跨存檔還原都有效;不含這一次。
+	// 開始執行就算,失敗、逾時、中止也算。內容固定在這次檢查當下:留著 ctx 之後再呼叫,看不到後來的。每次回一份新的複本。整理失敗回 nil,這次工具呼叫一律擋下。
+	Calls func() []PastCall
+}
+
+// PastCall 是一次執行過的工具呼叫。
+type PastCall struct {
+	Tool string
+	Args map[string]any // 深複本;舊存檔的可能沒通過 schema,取值要用 v, ok :=
+	// Effects 是目前註冊的同名工具的宣告;已經沒有這個工具時是空字串,代表不知道,請當成碰過資料。
+	Effects Effects
 }
 
 // ToolRule 回 block=true 就擋(reason 空字串給預設原因);只有 block=false 才放行。

@@ -385,3 +385,17 @@ func TestPrepareRequestRewriteKeepsToolPairing(t *testing.T) {
 		t.Fatalf("配對壞了:%s", jsonOf(t, r.Messages))
 	}
 }
+
+// NotRun 是給規則看的內部記號:不進送給 provider 的請求,原本的紀錄不變。
+func TestPrepareRequestDropsNotRun(t *testing.T) {
+	msgs := []entity.Message{
+		{Role: entity.RoleAssistant, Content: []entity.Part{{Type: entity.PartToolCall, ID: "a", Name: "t"}}, Privacy: entity.Remote},
+		{Role: entity.RoleToolResult, ToolCallID: "a", ToolName: "t", Privacy: entity.Remote, NotRun: true},
+	}
+	for _, p := range []entity.Privacy{entity.Local, entity.Remote} {
+		req, err := PrepareRequest(PrepareInput{Provider: stubOf("", p, nil, nil), Messages: msgs, MaskSet: entity.NewMaskSet()})
+		if err != nil || len(req.Messages) != 2 || req.Messages[1].NotRun || !msgs[1].NotRun {
+			t.Fatalf("%s:%+v %v", p, req.Messages, err)
+		}
+	}
+}

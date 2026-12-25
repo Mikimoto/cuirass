@@ -646,7 +646,16 @@ func (a *Agent) runOne(ctx context.Context, text string) (err error) {
 		Role: entity.RoleUser, Content: []entity.Part{{Type: entity.PartText, Text: text}},
 		Privacy: provider.Privacy(), Ts: time.Now().UnixMilli(),
 	}
+	// RunTurn 沒有正常回來(hook 呼叫 runtime.Goexit,或漏接的 panic):執行過的工具呼叫沒進對話紀錄。
+	// 規則會看不到它們,所以停用 agent,不能再問也不能存檔
+	returned := false
+	defer func() {
+		if !returned {
+			a.Dispose()
+		}
+	}()
 	res, err := RunTurn(tctx, history, user, deps)
+	returned = true
 	if err != nil {
 		return err
 	}

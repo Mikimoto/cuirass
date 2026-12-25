@@ -517,6 +517,35 @@ framework 在工具前後替你做的事:
 - 連網一律用 `tc.HTTP`。Linux、macOS 上工具自己用 `net/http` 會被沙箱擋下(連不出去);沒有沙箱的平台上擋不到。
 - 要把檔案內容送出去,拆成「讀」和「送」兩個工具。內容不能經過模型時(例如太大或不是文字),用主機呼叫。
 
+### 規則看先前的呼叫
+
+每一步單獨看都合法,合起來卻會外洩:先讀客戶資料,再寄信到外面。規則用 `ctx.Calls()` 看這個對話裡先前執行過的工具呼叫:
+
+```go
+// 只用過這些工具,才准寄信。沒列到的(含已經拿掉的工具)都當成碰過機密
+var safe = map[string]bool{"get_weather": true, "send_email": true}
+
+func noLeak(name string, _ map[string]any, ctx cuirass.RuleCtx) (string, bool) {
+	if name != "send_email" {
+		return "", false
+	}
+	for _, c := range ctx.Calls() {
+		if !safe[c.Tool] {
+			return "這個對話用過 " + c.Tool + ",不能再寄信", true
+		}
+	}
+	return "", false
+}
+```
+
+- 每筆有 `Tool`、`Args`、`Effects`,依時間順序,跨輪有效,`Save` 後用 `Session` 還原也有效。只用 `Restore` 還原額度時沒有對話紀錄,是空的。
+- 開始執行就算,之後失敗、逾時、中止也算。被擋下、沒執行的不算。
+- 條件寫成「只准這些」。寫成「不准這些」時,新加的工具很容易漏。
+- 只看類型也可以:`c.Effects` 是 `EffectsFSRead` 就代表讀過檔案。空字串代表工具已經不在了,請當成碰過。`EffectsNone`、`EffectsNetwork` 的工具也可能經主機呼叫或 HTTP 拿到資料。
+- 看 `Args` 時用 `v, ok := c.Args["path"].(string)` 取值:舊存檔的參數可能沒檢查過。比路徑前先 `filepath.Clean`,不然 `/pub/../customers/a` 會混過去。
+- 從 v0.1.12 或更早的版本升級:舊存檔照常還原,但分不出哪些呼叫被擋過,有結果的都算執行過。新存檔只要有呼叫沒執行(被擋下或中止),拿到舊版還原就會鎖死。
+- 擋不到的:工具自己記住資料、換一個 `Agent` 或不帶存檔重開、使用者自己貼進來的機密。
+
 完整的多工具範例看 `example/codingagent`;用規則、次數上限與稽核管住會動到錢的工具,看 `example/refundagent`。
 
 ### 寫檔與使用者同意

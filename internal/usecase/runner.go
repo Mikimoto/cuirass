@@ -29,6 +29,8 @@ type RunResult struct {
 	IsError bool
 	Failed  bool // error、panic、子 process 失敗;Msg 是原因
 	Msg     string
+	// NotRun:沒有開始執行。只有 runTool 會設;runner 回的一律當成執行過。
+	NotRun bool
 }
 
 // ToolRunner 執行工具。Run 在 ctx 結束時必須馬上返回(可以不等工具),並能併發呼叫。

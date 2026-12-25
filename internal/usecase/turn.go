@@ -289,6 +289,24 @@ func stripMessageLinks(m entity.Message) entity.Message {
 	return m
 }
 
+// ownMessage 複製 provider 交出來的訊息:provider 可能留著原本的資料繼續改(參數 map、用量),不能改到對話紀錄。
+// 只有參數可以是任意值,所以只有它要深複製;不能複製就回錯,不留共用的資料。
+func ownMessage(m entity.Message) (*entity.Message, error) {
+	m.Content = slices.Clone(m.Content)
+	for i, p := range m.Content {
+		args, err := entity.CloneJSON(p.Args)
+		if err != nil {
+			return nil, err
+		}
+		m.Content[i].Args = args
+	}
+	if m.Usage != nil {
+		u := *m.Usage
+		m.Usage = &u
+	}
+	return &m, nil
+}
+
 func (t *turn) emitMessage(m entity.Message, final bool) {
 	t.deps.Emit.Emit(Event{Type: "message", Agent: t.deps.AgentID, Message: &m, Final: final})
 }
@@ -358,11 +376,11 @@ func (t *turn) leaks(m entity.Message) bool {
 	return err != nil || leak
 }
 
-// notRun 補上未執行的工具結果,對話紀錄才不會有沒結果的工具呼叫。
-func (t *turn) notRun(c entity.Part, privacy entity.Privacy) {
+// aborted 補上「已中止」的工具結果,對話紀錄才不會有沒結果的工具呼叫。notRun:這個呼叫沒有開始執行。
+func (t *turn) aborted(c entity.Part, privacy entity.Privacy, notRun bool) {
 	t.added = append(t.added, entity.Message{
 		Role: entity.RoleToolResult, ToolCallID: c.ID, ToolName: c.Name,
-		Content: []entity.Part{{Type: entity.PartText, Text: abortedText}}, IsError: true, Privacy: privacy, Ts: time.Now().UnixMilli(),
+		Content: []entity.Part{{Type: entity.PartText, Text: abortedText}}, IsError: true, Privacy: privacy, Ts: time.Now().UnixMilli(), NotRun: notRun,
 	})
 }
 
@@ -442,6 +460,14 @@ func (t *turn) call(ctx context.Context, p LLMProvider, system string, msgs []en
 			}
 		}()
 		for ev := range p.Stream(ctx, req) {
+			// 要在交出去之前複製:交出去後 provider 就繼續跑
+			if ev.Message != nil {
+				var m *entity.Message
+				if try(func() (err error) { m, err = ownMessage(*ev.Message); return err }) != nil {
+					panic("模型回應的工具參數不能複製") // 由上面的 recover 變成出錯的回應;原本的錯誤可能帶參數內容,不用
+				}
+				ev.Message = m
+			}
 			select {
 			case ch <- streamItem{ev: ev}:
 			case <-quit:
@@ -557,7 +583,7 @@ func (t *turn) loop() (string, error) {
 			// 串流中途斷掉時 content 可能已有工具呼叫:不執行,但補上結果,
 			// 否則對話紀錄留下沒結果的工具呼叫,之後每一輪都被 provider 拒絕(400)
 			for _, c := range toolCalls(msg) {
-				t.notRun(c, msg.Privacy)
+				t.aborted(c, msg.Privacy, true)
 			}
 			t.emitMessage(msg, true)
 			return msg.StopReason, nil
@@ -569,17 +595,23 @@ func (t *turn) loop() (string, error) {
 			cap := false
 			for _, c := range calls {
 				if t.stopped() != "" {
-					t.notRun(c, msg.Privacy)
+					t.aborted(c, msg.Privacy, true)
 					continue
+				}
+				// 訊息先固定在這一刻,規則用到才整理:規則可能留著 ctx,之後在別的 goroutine 呼叫
+				// 只記切片邊界:之後只會往後加,已有的訊息不會改;沒有規則用到就不必合併
+				history, added := t.history, t.added
+				past := func() ([]entity.PastCall, error) {
+					return entity.PastCalls(slices.Concat(history, added), func(name string) entity.Effects { return d.Tools[name].Effects })
 				}
 				r := ExecuteToolCall(t.ctx, c, ToolExecDeps{
 					AgentID: agent, Turn: d.Turn, Tools: d.Tools, Policy: d.Policy, Budget: d.Budget, Privacy: msg.Privacy,
 					Audit: d.Audit, Emit: d.Emit, HTTP: d.HTTP, FS: d.FS, Write: d.Write, Consent: d.Consent, MaskSet: d.MaskSet, Masking: d.Masking,
-					Runner: d.Runner, HostCalls: d.HostCalls, Secrets: d.Secrets,
+					Runner: d.Runner, HostCalls: d.HostCalls, Secrets: d.Secrets, Past: past,
 				})
-				// 已中止:結果不用;被放棄的 Execute 回來後也不會寫任何東西
+				// 已中止:結果不用;被放棄的 Execute 回來後也不會寫任何東西。有沒有執行過照實記,規則要看
 				if t.ctx.Err() != nil {
-					t.notRun(c, msg.Privacy)
+					t.aborted(c, msg.Privacy, r.Message.NotRun)
 					continue
 				}
 				t.added = append(t.added, r.Message)

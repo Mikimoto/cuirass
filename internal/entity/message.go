@@ -60,6 +60,9 @@ type Message struct {
 	ToolCallID string `json:"toolCallId"`
 	ToolName   string `json:"toolName"`
 	IsError    bool   `json:"isError"`
+	// NotRun:工具沒有開始執行(被擋下、執行前就中止等)。零值是「執行過」,漏設與舊存檔都往多算的方向錯。
+	// 只有 cuirass 會設;PastCalls 靠它分辨。
+	NotRun bool `json:"notRun,omitempty"`
 }
 
 // PrivacyOf:隱私標記缺值或無法辨識一律當 local(spec §12 M2);只有剛好 "remote" 才回 remote。
@@ -142,7 +145,8 @@ func (m Message) MarshalJSON() ([]byte, error) {
 			IsError    bool    `json:"isError"`
 			Privacy    Privacy `json:"privacy,omitempty"`
 			Ts         int64   `json:"ts"`
-		}{m.Role, m.ToolCallID, m.ToolName, content, m.IsError, m.Privacy, m.Ts})
+			NotRun     bool    `json:"notRun,omitempty"`
+		}{m.Role, m.ToolCallID, m.ToolName, content, m.IsError, m.Privacy, m.Ts, m.NotRun})
 	}
 	return Stringify(struct {
 		Role    string  `json:"role"`
