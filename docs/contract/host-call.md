@@ -1,6 +1,6 @@
 ---
 id: host-call
-tests: [TestHostCallDeclared, TestHostCallResultUndecodable, TestHostCallSchema, TestHostCallLimit, TestHostCallSequential, TestHostCallResultTooLarge, TestHostCallAudit, TestHostCallCanceledOnAbort, TestHostCallNewErrors, TestHostCallToolArgsCloneFails, TestToolDeclsCopied, TestRefundViaHostCall, TestRefundHostCallOrderMismatch, TestLookupOrderHostCallOrderMismatch, TestCreateTicketHostCallOrderMismatch]
+tests: [TestHostCallDeclared, TestHostCallResultUndecodable, TestHostCallSchema, TestHostCallLimit, TestHostCallSequential, TestHostCallResultTooLarge, TestHostCallAudit, TestHostCallCanceledOnAbort, TestToolDoneCancelsHostCall, TestHostCallNewErrors, TestHostCallToolArgsCloneFails, TestToolDeclsCopied, TestRefundViaHostCall, TestRefundHostCallOrderMismatch, TestLookupOrderHostCallOrderMismatch, TestCreateTicketHostCallOrderMismatch]
 behaviors: [host-call-declared, host-call-limits, host-call-cancel]
 ---
 # 工具透過 `tc.Host` 只能呼叫自己宣告、開發者登記的主機呼叫，在父 process 執行
@@ -25,12 +25,12 @@ behaviors: [host-call-declared, host-call-limits, host-call-cancel]
 - 准不准由父 process 依註冊時的宣告判斷，不看子 process 送來的任何能力欄位。
 - `Run` 拿到的 `HostCallInfo{Agent, Tool, ToolArgs}`：`Agent`、`Tool` 由框架填入；`ToolArgs` 是這次工具呼叫**已通過 schema 與規則檢查**的參數的深複本。主機呼叫可以對照它，例如退款主機呼叫只退工具參數裡的那張訂單。
 - 回給工具的值是 `Run` 結果經 JSON 來回後的值（沙箱裡跑與同一個 process 跑一致）。`Run` 回 error → 工具收到的錯誤訊息是 `err.Error()` 原文。`Run` panic → 工具收到 `主機呼叫失敗`。工具結果之後照常經機密遮蔽才到模型（見 `tool-result-untrusted`）。
-- 每次主機呼叫寫一筆 `{Kind:"host_call", Tool, Agent, Name, Args, Reason}`：`Name` 是主機呼叫名稱（`AuditEvent.Name`）；`Args` 依這個工具的 `AuditArgs` 過濾（規則同 `audit-log`）；`Reason` 成功是 `""`，`Run` 回錯或 panic 是 `error`，中止或逾時是 `aborted`。沒執行或結果丟棄時：
+- 每次主機呼叫寫一筆 `{Kind:"host_call", Tool, Agent, Name, Args, Reason}`：`Name` 是主機呼叫名稱（`AuditEvent.Name`）；`Args` 依這個工具的 `AuditArgs` 過濾（規則同 `audit-log`）；`Reason` 成功是 `""`，`Run` 回錯或 panic 是 `error`，中止、逾時、超過資源上限或工具呼叫已結束是 `aborted`。沒執行或結果丟棄時：
   - 宣告或 schema 不符 → 不執行，不寫。
   - 超過次數上限 → 不執行，不寫。
   - 結果轉成 JSON 超過 1 MiB、無法序列化或解不回（例如 `json.Number("1e400")`）→ 記 `error`。
   - 工具參數無法深複製 → 不執行 `Run`，工具收到 `主機呼叫失敗`，記 `error`。
-  - 框架的 ctx（這次工具呼叫逾時或這一輪中止）已結束才呼叫 → 不執行 `Run`，記 `aborted`。
+  - 框架的 ctx（這次工具呼叫逾時、超過資源上限、已經結束，或這一輪中止）已結束才呼叫 → 不執行 `Run`，記 `aborted`。
   - 工具傳給 `tc.Host` 的 ctx：同一個 process 跑時不看；沙箱裡跑時，這個 ctx 已結束就回它的錯誤，請求不送出、不執行 `Run`、不寫稽核。
   - `Run` 已返回但框架的 ctx 同時結束 → 結果丟棄，記 `aborted`（副作用可能已發生）。
 - 沒有沙箱的平台：工具在同一個 process 跑，`tc.Host` 直接呼叫同一個函式，宣告、schema、次數、稽核的規則相同。

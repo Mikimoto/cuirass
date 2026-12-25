@@ -252,10 +252,13 @@ func runTool(ctx context.Context, deps ToolExecDeps, def entity.ToolDef, args ma
 	if runner == nil {
 		runner = InProcessRunner()
 	}
+	// 主機呼叫不用 runner 給的 ctx,所以撤銷時一起取消:runner 之後可能還要花一段時間清理
+	hctx, stopHost := context.WithCancel(tctx)
+	defer stopHost()
 	res = runner.Run(tctx, ToolRun{Agent: agent, Turn: deps.Turn, Def: def, Args: execArgs, Ctx: entity.ToolCtx{
-		HTTP: http, FS: fs, Write: write, Host: hostFunc(tctx, deps, def, args),
+		HTTP: http, FS: fs, Write: write, Host: hostFunc(hctx, deps, def, args),
 		ReadDirs: slices.Clone(deps.Policy.ReadDirs), WriteDirs: slices.Clone(deps.Policy.WriteDirs),
-	}, Done: revoke, MemoryMB: deps.Policy.Limits.ToolMemoryMB, Processes: deps.Policy.Limits.ToolProcesses})
+	}, Done: func() { revoke(); stopHost() }, MemoryMB: deps.Policy.Limits.ToolMemoryMB, Processes: deps.Policy.Limits.ToolProcesses})
 	res.NotRun = false // 交給 runner 就算執行過,runner 自己說沒有也不算
 	switch {
 	case ctx.Err() != nil:

@@ -170,11 +170,13 @@ func (r *runner) Run(ctx context.Context, tr usecase.ToolRun) usecase.RunResult 
 		}
 	}()
 
+	sctx, cancel := context.WithCancel(ctx) // 代辦用的:超過上限時 ctx 還沒結束,要另外取消
+	defer cancel()
 	sess := make(chan outcome, 1)
 	exited := make(chan struct{}) // fd 4 讀到 EOF:只有子 process 拿著 fd 4(被執行的程式拿不到),所以它已結束
 	go func() {
 		defer close(exited)
-		res, err := r.serve(ctx, p2cW, c2pR, pre, run, tr.Ctx)
+		res, err := r.serve(sctx, p2cW, c2pR, pre, run, tr.Ctx)
 		sess <- outcome{res, err}
 		if err == nil {
 			_, _ = io.Copy(io.Discard, c2pR) // 結果之後的東西不處理,只等 EOF
@@ -182,6 +184,7 @@ func (r *runner) Run(ctx context.Context, tr usecase.ToolRun) usecase.RunResult 
 	}()
 	o, limit, wait := firstOf(sess, over, ctx.Done())
 	done()
+	cancel()
 	if wait {
 		// 先等它自己結束再殺,不用 Wait 等:回收後才殺群組,群組號碼可能已不屬於這次呼叫
 		select {
@@ -271,6 +274,10 @@ func (r *runner) serve(ctx context.Context, w io.Writer, rd io.Reader, pre *lock
 		}
 		if m.Type == "result" {
 			return decodeResult(m.Body)
+		}
+		// 已經停止代辦(中止、逾時、超過上限):排在 pipe 裡的請求不執行
+		if err := ctx.Err(); err != nil {
+			return res, err
 		}
 		v, terr, err := handle(ctx, tc, m)
 		if err != nil {

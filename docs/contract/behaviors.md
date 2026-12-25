@@ -79,7 +79,7 @@
 
 - `host-call-declared`：`tc.Host` 只能呼叫工具在 `ToolDef.HostCalls` 宣告、`AgentOptions.HostCalls` 有登記、參數過 schema 的主機呼叫，在父 process 執行並拿到已驗過的工具參數；每次寫 `host_call` 稽核
 - `host-call-limits`：每次工具呼叫的主機呼叫次數上限 `Limits.HostCallsPerTool`（預設 32），結果 JSON 上限 1 MiB；同一次工具呼叫內依序執行，`Run` 必須能併發
-- `host-call-cancel`：工具逾時或中止時 `Run` 的 ctx 取消，框架不等 `Run`，結果丟棄，副作用可能已發生，稽核記 `aborted`
+- `host-call-cancel`：工具逾時、超過資源上限、工具呼叫結束或中止時 `Run` 的 ctx 取消，框架不等 `Run`，結果丟棄，副作用可能已發生，稽核記 `aborted`
 
 ## HTTP 金鑰注入（tool-http-auth）
 

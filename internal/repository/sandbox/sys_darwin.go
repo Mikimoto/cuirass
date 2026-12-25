@@ -134,7 +134,8 @@ func readRegions(stop <-chan struct{}, pid int) (rs regions, ok bool) {
 // 自己把同一份對應到好幾個位址,數字除不小。fork 之後切法變了的段對不起來,會照全部算:只會多算。
 // 不看核心給的共用數:上一代在幾次 fork 之間改過資料時,每一代看到的共用數不同,除出來會偏大。
 // 不超過 footprint(檔案對應等不算在內的頁會讓它偏大);沒走完的直接用 footprint,只會多算。
-func splitShared(all []regions, footprint []uint64) []uint64 {
+// stop 關閉時提早返回,數字不用管。
+func splitShared(stop <-chan struct{}, all []regions, footprint []uint64) []uint64 {
 	type holder struct {
 		pid int
 		place
@@ -150,21 +151,26 @@ func splitShared(all []regions, footprint []uint64) []uint64 {
 			objs[holder{rs.pid, p.place}] = p.obj
 		}
 	}
-	// 一代一代往上找,用最上面那一代的編號代表整家
-	groupOf := func(pid int, p sharedPart) group {
-		obj := p.obj
-		for range all { // 最多走 process 數那麼多步,pid 被重用也不會繞圈
-			pid = ppid[pid]
-			o, ok := objs[holder{pid, p.place}]
-			if !ok {
-				break
-			}
-			obj = o
+	// 一代一代往上找,用最上面那一代的編號代表整家。找過的記下來:很深的 fork 鏈不用每次重走
+	tops := make(map[holder]uint32)
+	var topOf func(holder) uint32
+	topOf = func(h holder) uint32 {
+		if t, ok := tops[h]; ok {
+			return t
 		}
-		return group{obj, p.place}
+		tops[h] = objs[h] // 先記自己的:pid 被重用時不會繞圈
+		up := holder{ppid[h.pid], h.place}
+		if _, ok := objs[up]; ok {
+			tops[h] = topOf(up)
+		}
+		return tops[h]
 	}
+	groupOf := func(pid int, p sharedPart) group { return group{topOf(holder{pid, p.place}), p.place} }
 	count := make(map[group]uint64)
 	for _, rs := range all {
+		if stopped(stop) {
+			return footprint
+		}
 		for _, p := range rs.shared {
 			count[groupOf(rs.pid, p)]++ // 位址在一個 process 裡不會重複
 		}

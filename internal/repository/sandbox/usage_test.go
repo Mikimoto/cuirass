@@ -199,6 +199,35 @@ func TestFirstOf(t *testing.T) {
 	}
 }
 
+// 超過上限時,正在代辦的請求要取消。
+func TestSandboxLimitCancelsRequests(t *testing.T) {
+	ru, _ := newTR(t, nil)
+	r := ru.(*runner)
+	var started atomic.Bool
+	r.meter = func(int) meter {
+		return meterFunc(func() (int, uint64, error) {
+			if started.Load() {
+				return 2, 0, nil
+			}
+			return 1, 0, nil
+		})
+	}
+	tc, got := deniedCtx(), make(chan error, 1)
+	tc.FS = func(ctx context.Context, _ string) (string, error) {
+		started.Store(true)
+		select {
+		case <-ctx.Done():
+		case <-time.After(5 * time.Second):
+		}
+		got <- ctx.Err()
+		return "", ctx.Err()
+	}
+	res := r.Run(context.Background(), usecase.ToolRun{Agent: "ag", Def: entity.ToolDef{Name: "cap_panic", Effects: entity.EffectsNone}, Ctx: tc, MemoryMB: 1, Processes: 1})
+	if err := <-got; !errors.Is(err, context.Canceled) || res.Limit != usecase.LimitProcesses {
+		t.Fatalf("代辦的 ctx = %v,結果 = %+v", err, res)
+	}
+}
+
 // 一直量不到:停掉,不當成 crash。
 func TestSandboxLimitsUnmeasurable(t *testing.T) {
 	ru, a := newTR(t, []string{perl})

@@ -1218,3 +1218,42 @@ func TestToolResultRedactsEscapedBareToken(t *testing.T) {
 		t.Fatalf("%s | %s", textOf(r), b)
 	}
 }
+
+type runnerFunc func(context.Context, ToolRun) RunResult
+
+func (runnerFunc) Sandboxed() bool                                 { return true }
+func (f runnerFunc) Run(ctx context.Context, tr ToolRun) RunResult { return f(ctx, tr) }
+
+// runner 說結束(Done)之後,還在跑的主機呼叫要取消:不能等 runner 清理完才取消。
+func TestToolDoneCancelsHostCall(t *testing.T) {
+	deps := runDeps(nil, nil)
+	deps.Audit = &recAudit{}
+	running, canceled := make(chan struct{}), make(chan struct{})
+	deps.HostCalls = map[string]entity.HostCall{"h": {Parameters: entity.Schema{"type": "object", "additionalProperties": false, "properties": map[string]any{}}, Run: func(ctx context.Context, _ entity.HostCallInfo, _ map[string]any) (any, error) {
+		close(running)
+		<-ctx.Done()
+		close(canceled)
+		return nil, ctx.Err()
+	}}}
+	deps.Runner = runnerFunc(func(ctx context.Context, tr ToolRun) RunResult {
+		back := make(chan error, 1)
+		go func() { _, err := tr.Ctx.Host(ctx, "h", map[string]any{}); back <- err }()
+		select {
+		case <-running:
+		case err := <-back:
+			t.Errorf("主機呼叫沒開始:%v", err)
+			return RunResult{Failed: true, Limit: LimitMemory}
+		}
+		tr.Done()
+		select {
+		case <-canceled:
+			<-back
+		case <-time.After(2 * time.Second):
+			t.Error("Done 之後主機呼叫沒取消")
+		}
+		return RunResult{Failed: true, Limit: LimitMemory}
+	})
+	if res, _ := runTool(context.Background(), deps, entity.ToolDef{Name: "t", HostCalls: []string{"h"}}, nil); res.Limit != LimitMemory {
+		t.Fatalf("結果 = %+v", res)
+	}
+}

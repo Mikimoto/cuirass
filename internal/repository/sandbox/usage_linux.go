@@ -28,6 +28,7 @@ type procMeter struct {
 func newMeter(pid int) meter { return &procMeter{pid: pid} }
 
 // canMeasure:別人的 process 也要讀得到。/proc 掛了 hidepid 時,不可 dump 的子 process 會看不見。
+// 自己就是 pid 1 時看不出來(看自己一定看得到),之後工具會以 unmeasurable 停掉。
 func canMeasure() error {
 	if _, err := procStat(1); err != nil {
 		return err

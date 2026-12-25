@@ -44,7 +44,7 @@ func (m pidMeter) sample(stop <-chan struct{}, limit uint64) (u used, err error)
 		}
 		all, foot = append(all, rs), append(foot, use[i])
 	}
-	for _, n := range splitShared(all, foot) {
+	for _, n := range splitShared(stop, all, foot) {
 		u.mem += n
 	}
 	// 單一 process 自己的數字沒有重複算,一定用了這麼多:量到一半就結束的也算

@@ -750,7 +750,7 @@ v0.1.12 或更早的版本,`tc.HTTP` 不分 `Effects` 都能用。現在只有 `
 ## 從 v0.2.0 升級
 
 - 一次工具呼叫用超過 2048 MiB 記憶體,或同時開超過 256 個 process,會被停掉。原本就會用這麼多的工具(例如編譯大專案),要調高 `Limits.ToolMemoryMB`、`Limits.ToolProcesses`。
-- Linux 的 `/proc` 掛了 `hidepid` 時,有工具的 `New` 會回錯:框架量不到工具用的資源。
+- Linux 的 `/proc` 掛了 `hidepid` 時,有工具的 `New` 會回錯:框架量不到工具用的資源。agent 是容器的 PID 1 時 `New` 看不出來,改成工具跑一下就被停,`tool_limit` 的原因是 `unmeasurable`。
 
 ## 從 v0.1.12 升級到 v0.2.0
 

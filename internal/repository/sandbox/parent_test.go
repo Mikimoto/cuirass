@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"os"
@@ -952,6 +953,19 @@ func TestSandboxOpenTempRejectsFIFO(t *testing.T) {
 }
 
 // ctx 在子 process 開始後才取消:還沒送出的 run 不送,子 process 就不會執行工具。
+// 代辦到一半 ctx 結束:已經排在 pipe 裡的下一個請求不執行。
+func TestSandboxServeCanceledSkipsQueued(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	n := 0
+	tc := deniedCtx()
+	tc.FS = func(context.Context, string) (string, error) { n++; cancel(); return "", nil }
+	q := frame(`{"type":"fs","id":1,"body":{"path":"/x"}}`)
+	r := &runner{audit: &recAudit{}}
+	if _, err := r.serve(ctx, io.Discard, bytes.NewReader(slices.Concat(q, q)), nil, nil, tc); !errors.Is(err, context.Canceled) || n != 1 {
+		t.Fatalf("err = %v,執行了 %d 次", err, n)
+	}
+}
+
 func TestSandboxServeCanceledSkipsRun(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

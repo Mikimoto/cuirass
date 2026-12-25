@@ -47,11 +47,33 @@ func TestSplitShared(t *testing.T) {
 			}
 		}
 		foot := slices.Repeat([]uint64{c.foot * page}, len(c.all))
-		for _, got := range splitShared(c.all, foot) {
+		for _, got := range splitShared(nil, c.all, foot) {
 			if got != c.want*page {
 				t.Errorf("%s:得到 %d 頁,要 %d", name, got/page, c.want)
 			}
 		}
+	}
+}
+
+// 很深的 fork 鏈、每個都有很多區:一代一代往上找的結果要記住,不然要好幾秒。
+func TestSplitSharedDeepChain(t *testing.T) {
+	const procs, places = 800, 500
+	all, foot := make([]regions, procs), make([]uint64, procs)
+	for i := range all {
+		all[i] = regions{pid: i + 1, ppid: i}
+		foot[i] = 1 << 40
+		for a := range uint64(places) {
+			all[i].shared = append(all[i].shared, sharedPart{place{a, 0, 1}, uint32(i), procs})
+		}
+	}
+	start := time.Now()
+	for _, got := range splitShared(nil, all, foot) {
+		if got != places*uint64(syscall.Getpagesize()) {
+			t.Fatalf("得到 %d", got)
+		}
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("花了 %v", d)
 	}
 }
 
