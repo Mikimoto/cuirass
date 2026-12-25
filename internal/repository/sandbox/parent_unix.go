@@ -202,14 +202,13 @@ func (r *runner) Run(ctx context.Context, tr usecase.ToolRun) usecase.RunResult 
 		case <-ctx.Done(): // 中止不等
 		}
 	}
-	// 回收之前停止量測:回收後 pid 與群組號碼可能已經給了別人
 	close(stop)
-	<-watched
 	// 子 process 自己 setpgid 換了群組(macOS 擋不到)時殺群組殺不到它,Wait 會永遠等;直接殺 pid。
 	// 先殺它再殺群組:它換到別的群組還活著的話,能一直往原本的群組塞新的程式。
 	// 還沒回收,pid 與群組號碼一定還是這次的。stdout 被逃出的程式拿著時 Wait 最多再等 waitDelay。
 	_ = cmd.Process.Kill()
 	dirty = !r.killGroup(cmd.Process.Pid)
+	<-watched // 回收之前要停止量測:回收後 pid 與群組號碼可能已經給了別人。先殺再等,量得慢也不拖住中止
 	_ = cmd.Wait()
 	switch {
 	case ctx.Err() != nil: // 中止或逾時:殺掉造成的 EOF 不算 crash

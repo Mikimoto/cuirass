@@ -8,10 +8,13 @@ import (
 	"strings"
 )
 
-// procMeter 讀 /proc。prev 是上一次量到的成員。
+// maxMerge:同一個 process 最多連續合併計算幾次(約 1 秒)。正常的程式早就 execve 了。
+const maxMerge = 50
+
+// procMeter 讀 /proc。prev 是上一次量到的成員各已連續看到幾次。
 type procMeter struct {
 	pid  int
-	prev map[int]bool
+	prev map[int]int
 }
 
 func newMeter(pid int) meter { return &procMeter{pid: pid} }
@@ -25,31 +28,33 @@ func canMeasure() error {
 }
 
 // sample 先用便宜的數字(共用的部分會重複算);超過 max 才用平分共用部分的數字再算一次。
-func (m *procMeter) sample(stop <-chan struct{}, max uint64) (procs int, mem uint64, err error) {
+func (m *procMeter) sample(stop <-chan struct{}, max uint64) (total used, err error) {
 	all, err := m.members()
 	if err != nil {
-		return 0, 0, err
+		return total, err
 	}
-	now := make(map[int]bool, len(all))
+	total.procs = len(all)
+	now := make(map[int]int, len(all))
 	use := make(map[int]usage, len(all))
 	for p := range all {
 		u, err := status(p)
 		// 其他成員量不到,當作剛結束
 		if err != nil && p == m.pid && !m.dead() {
-			return 0, 0, err
+			return total, err
 		}
-		now[p], use[p] = true, u
-		mem += u.shared + u.own
+		now[p], use[p] = m.prev[p]+1, u
+		total.mem += u.shared + u.own
 	}
 	prev := m.prev
 	m.prev = now
-	if mem <= max {
-		return len(all), mem, nil
+	if total.mem <= max {
+		return total, nil
 	}
+	total.mem = 0
 	// 先看誰在等子程式 execve,再重讀數字:讀到的數字是共用那份的話,前面一定看得到上一代在等
 	waits := make(map[int]int)
 	for p, st := range all {
-		if _, ok := all[st.ppid]; ok && prev[p] {
+		if _, ok := all[st.ppid]; ok && prev[p] > 0 {
 			if _, done := waits[st.ppid]; !done {
 				waits[st.ppid] = blocked(st.ppid)
 			}
@@ -57,11 +62,15 @@ func (m *procMeter) sample(stop <-chan struct{}, max uint64) (procs int, mem uin
 	}
 	for p := range use {
 		if stopped(stop) {
-			return len(all), 0, nil
+			return total, nil
 		}
 		u, err := status(p)
-		if err != nil { // 剛結束
-			use[p] = usage{}
+		if err != nil && p == m.pid && !m.dead() {
+			return total, err
+		}
+		if old := use[p]; err != nil || u.shared+u.own == 0 { // 量到一半結束了:記下原本的數字
+			old.gone = true
+			use[p] = old
 			continue
 		}
 		use[p] = u
@@ -71,24 +80,27 @@ func (m *procMeter) sample(stop <-chan struct{}, max uint64) (procs int, mem uin
 		}
 	}
 	mergeShared(use, all, prev, waits, m.pid)
-	mem = 0
 	for _, u := range use {
-		mem += u.shared + u.own
+		if u.gone {
+			total.gone += u.shared + u.own
+		} else {
+			total.mem += u.shared + u.own
+		}
 	}
-	return len(all), mem, nil
+	return total, nil
 }
 
 // mergeShared:剛開的程式在 execve 之前可能跟上一代用同一份記憶體(vfork、Go 的 os/exec),這時兩邊的平分數字都是整份。
 // 上一代在群組裡、虛擬大小差不多,而且剛開(上次還不在)的,兩個只算大的那個;其他新開的照算,一直換新程式也躲不掉。
-// 機器忙的時候會卡在 execve 之前好一陣子,上次就在了:這時上一代要有執行緒在等(waits),等幾條就最多合併幾個。
-func mergeShared(use map[int]usage, all map[int]stat, prev map[int]bool, waits map[int]int, leader int) {
+// 機器忙的時候會卡在 execve 之前好一陣子,上次就在了:這時上一代要有執行緒在等(waits),等幾條就最多合併幾個,而且不超過 maxMerge 次。
+func mergeShared(use map[int]usage, all map[int]stat, prev map[int]int, waits map[int]int, leader int) {
 	for p, st := range all {
 		par, ok := all[st.ppid]
 		if !ok || p == leader || !near(st.vsize, par.vsize) {
 			continue
 		}
-		if prev[p] {
-			if waits[st.ppid] == 0 {
+		if prev[p] > 0 {
+			if waits[st.ppid] == 0 || prev[p] > maxMerge {
 				continue
 			}
 			waits[st.ppid]--
@@ -178,6 +190,7 @@ func readStat(path string) (st stat, err error) {
 type usage struct {
 	shared, own uint64
 	dir         string
+	gone        bool // 量到一半結束了
 }
 
 // status 是第一步的數字。主執行緒先結束、別的執行緒還在跑時,/proc/<pid> 本身沒有記憶體欄位,要改看還活著的執行緒。

@@ -147,7 +147,37 @@ func TestSandboxLimitsLeaderLeftGroup(t *testing.T) {
 
 type meterFunc func() (int, uint64, error)
 
-func (f meterFunc) sample(<-chan struct{}, uint64) (int, uint64, error) { return f() }
+func (f meterFunc) sample(<-chan struct{}, uint64) (used, error) {
+	n, mem, err := f()
+	return used{procs: n, mem: mem}, err
+}
+
+type goneMeter func() uint64
+
+func (f goneMeter) sample(<-chan struct{}, uint64) (used, error) {
+	return used{procs: 1, gone: f()}, nil
+}
+
+// 只有加上「量到一半結束的」才超過:連續 5 次才停,中間沒超過就重算。
+func TestWatchGone(t *testing.T) {
+	const over = 11 << 20
+	for want, seq := range map[string][]uint64{
+		usecase.LimitMemory: {over, over, over, over, over},
+		"":                  {over, over, over, over, 0, over, over, over, over},
+	} {
+		stop, i := make(chan struct{}), 0
+		got := watch(stop, goneMeter(func() uint64 {
+			x := seq[i]
+			if i++; i == len(seq) {
+				close(stop)
+			}
+			return x
+		}), 10, 4)
+		if got != want || i != len(seq) {
+			t.Errorf("得到 %q,要 %q,量了 %d 次", got, want, i)
+		}
+	}
+}
 
 // 結果先到,寬限期內才超過:結果不變,但不再等。
 func TestSandboxLimitResultFirst(t *testing.T) {
@@ -254,7 +284,8 @@ func TestMeter(t *testing.T) {
 		var log strings.Builder
 		ok := false
 		for i := 0; i < 200 && !ok; i++ {
-			n, mem, err := m.sample(nil, max)
+			u, err := m.sample(nil, max)
+			n, mem := u.procs, u.mem
 			fmt.Fprintln(&log, n, mem>>20, err)
 			ok = err == nil && n == 2 && mem >= 200<<20 && mem < 260<<20
 			time.Sleep(20 * time.Millisecond)
@@ -266,8 +297,8 @@ func TestMeter(t *testing.T) {
 	_ = c.Process.Kill()
 	m := newMeter(pid)
 	for range 20 {
-		if n, _, err := m.sample(nil, 1); err != nil || n < 1 {
-			t.Fatalf("殭屍:%d %v", n, err)
+		if u, err := m.sample(nil, 1); err != nil || u.procs < 1 {
+			t.Fatalf("殭屍:%+v %v", u, err)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

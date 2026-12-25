@@ -86,8 +86,14 @@ func TestSandboxLinuxExecLoop(t *testing.T) {
 // 一直換新的程式、每個都拿著同一大塊記憶體:每次量都是新 pid,也要停得掉。
 func TestSandboxLinuxForkChainMemory(t *testing.T) {
 	r := lockedRunner(t)
-	// 每一代活 10ms 就換下一代;先開好再吃記憶體,10 秒後自己結束
-	script := `my $x = "x"; $x x= 600 << 20; my $end = time + 10; while (time < $end) { exit if fork(); select(undef, undef, undef, 0.01) }`
+	for _, life := range []string{"0.01", "0.0005"} { // 每一代活多久(秒)
+		t.Run(life, func(t *testing.T) { chainMemory(t, r, life) })
+	}
+}
+
+func chainMemory(t *testing.T, r *runner, life string) {
+	// 先吃記憶體再一代換一代,10 秒後自己結束
+	script := `my $x = "x"; $x x= 600 << 20; my $end = time + 10; while (time < $end) { exit if fork(); select(undef, undef, undef, ` + life + `) }`
 	// 第一代結束後 perl 就算跑完,所以外面再包一層等著
 	script = `if (!fork()) { ` + script + ` exit } sleep 12`
 	start := time.Now()
@@ -114,8 +120,8 @@ func TestMeterLinuxMainThreadExited(t *testing.T) {
 			continue
 		}
 		for _, max := range []uint64{1 << 40, 1} {
-			if n, mem, err := m.sample(nil, max); err != nil || n != 1 || mem < 200<<20 {
-				t.Fatalf("max %d:%d 個,%d MiB,%v", max, n, mem>>20, err)
+			if u, err := m.sample(nil, max); err != nil || u.procs != 1 || u.mem < 200<<20 {
+				t.Fatalf("max %d:%+v,%v", max, u, err)
 			}
 		}
 		return
@@ -128,18 +134,19 @@ func TestMergeShared(t *testing.T) {
 	const mb = 1 << 20
 	for name, c := range map[string]struct {
 		child stat
-		seen  bool
+		seen  int
 		waits int
 		want  uint64
 	}{
-		"共用同一份":      {stat{ppid: 1, vsize: 1040 * mb}, false, 0, 500 * mb},
-		"上次就在":       {stat{ppid: 1, vsize: 1040 * mb}, true, 0, 900 * mb},
-		"上次就在、上一代在等": {stat{ppid: 1, vsize: 1040 * mb}, true, 1, 500 * mb},
-		"虛擬大小差很多":    {stat{ppid: 1, vsize: 1100 * mb}, false, 1, 900 * mb},
-		"上一代不在群組":    {stat{ppid: 9, vsize: 1040 * mb}, false, 1, 900 * mb},
+		"共用同一份":      {stat{ppid: 1, vsize: 1040 * mb}, 0, 0, 500 * mb},
+		"上次就在":       {stat{ppid: 1, vsize: 1040 * mb}, 1, 0, 900 * mb},
+		"上次就在、上一代在等": {stat{ppid: 1, vsize: 1040 * mb}, 1, 1, 500 * mb},
+		"等太久":        {stat{ppid: 1, vsize: 1040 * mb}, maxMerge + 1, 1, 900 * mb},
+		"虛擬大小差很多":    {stat{ppid: 1, vsize: 1100 * mb}, 0, 1, 900 * mb},
+		"上一代不在群組":    {stat{ppid: 9, vsize: 1040 * mb}, 0, 1, 900 * mb},
 	} {
 		use := map[int]usage{1: {shared: 400 * mb}, 2: {shared: 500 * mb}}
-		mergeShared(use, map[int]stat{1: {vsize: 1000 * mb}, 2: c.child}, map[int]bool{1: true, 2: c.seen}, map[int]int{1: c.waits}, 1)
+		mergeShared(use, map[int]stat{1: {vsize: 1000 * mb}, 2: c.child}, map[int]int{1: 9, 2: c.seen}, map[int]int{1: c.waits}, 1)
 		if got := use[1].shared + use[2].shared; got != c.want {
 			t.Errorf("%s:%d MiB", name, got/mb)
 		}

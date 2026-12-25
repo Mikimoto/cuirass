@@ -58,6 +58,9 @@ func pidDead(pid int) bool {
 	return e == syscall.ESRCH || e == 0 && info[1] == procStatusZomb
 }
 
+// maxRegions:一般程式幾十到幾千個區,走一個約 20µs。
+const maxRegions = 20_000
+
 // regionInfo 是 struct proc_regioninfo。
 type regionInfo struct {
 	_               [4]uint32 // protection、max_protection、inheritance、flags
@@ -74,17 +77,18 @@ type regionInfo struct {
 }
 
 // splitFootprint 走過 pid 的每個記憶體區,共用的頁除以共用數。fork 出來的程式讀過上一代的資料時,
-// phys_footprint 會把同一份各算一次。算出來不超過 footprint(檔案對應等不算在內的頁會讓它偏大);讀不到就回 footprint。
-func splitFootprint(pid int, footprint uint64) uint64 {
+// phys_footprint 會把同一份各算一次。算出來不超過 footprint(檔案對應等不算在內的頁會讓它偏大);讀不到回 false。
+// 區太多(maxRegions)或 stop 關閉時不走完,直接回 footprint:只會多算。
+func splitFootprint(stop <-chan struct{}, pid int, footprint uint64) (uint64, bool) {
 	page, sum := uint64(syscall.Getpagesize()), uint64(0)
 	for at, n := uint64(0), 0; ; n++ {
+		if n >= maxRegions || stopped(stop) {
+			return footprint, true
+		}
 		var r regionInfo
 		got, _, e := syscall.Syscall6(sysProcInfo, procPidInfo, uintptr(pid), procPidRegion, uintptr(at), uintptr(unsafe.Pointer(&r)), unsafe.Sizeof(r))
 		if e != 0 || got < unsafe.Sizeof(r) || r.addr+r.size <= at {
-			if n == 0 {
-				return footprint
-			}
-			return min(sum, footprint)
+			return min(sum, footprint), n > 0
 		}
 		sum += (uint64(r.private) + (uint64(r.shared)+uint64(r.swapped))/uint64(max(r.refs, 1))) * page
 		at = r.addr + r.size
