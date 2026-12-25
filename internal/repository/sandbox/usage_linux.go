@@ -52,22 +52,27 @@ func (m *procMeter) sample(max uint64) (procs int, mem uint64, err error) {
 			use[p] = u
 		}
 	}
-	// 剛開的程式在 execve 之前可能跟上一代用同一份記憶體(vfork、Go 的 os/exec),這時兩邊的平分數字都是整份。
-	// 看起來是這樣的(上次還不在、上一代在群組裡、虛擬大小差不多)兩個只算大的那個;其他新開的照算
-	for p, st := range all {
-		if par, ok := all[st.ppid]; ok && p != m.pid && !prev[p] && near(st.vsize, par.vsize) {
-			c, u := use[p], use[st.ppid]
-			if c.shared+c.own > u.shared+u.own {
-				use[st.ppid] = c
-			}
-			use[p] = usage{}
-		}
-	}
+	mergeShared(use, all, prev, m.pid)
 	mem = 0
 	for _, u := range use {
 		mem += u.shared + u.own
 	}
 	return len(all), mem, nil
+}
+
+// mergeShared:剛開的程式在 execve 之前可能跟上一代用同一份記憶體(vfork、Go 的 os/exec),這時兩邊的平分數字都是整份。
+// 看起來是這樣的(上次還不在、上一代在群組裡、虛擬大小差不多)兩個只算大的那個;其他新開的照算,一直換新程式也躲不掉。
+func mergeShared(use map[int]usage, all map[int]stat, prev map[int]bool, leader int) {
+	for p, st := range all {
+		par, ok := all[st.ppid]
+		if !ok || p == leader || prev[p] || !near(st.vsize, par.vsize) {
+			continue
+		}
+		if c, u := use[p], use[st.ppid]; c.shared+c.own > u.shared+u.own {
+			use[st.ppid] = c
+		}
+		use[p] = usage{}
+	}
 }
 
 // members 是跑工具的子 process 與它群組裡的 process(含殭屍)。/proc 只列 process,不列執行緒。
