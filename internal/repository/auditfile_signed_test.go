@@ -180,6 +180,25 @@ func TestSignedAuditReopenTorn(t *testing.T) {
 	}
 }
 
+// 讀不到檔尾時當成半行:先換行,最多多一個空行,不會黏上去。
+func TestSignedAuditUnreadableTail(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "audit.log")
+	a := signedSink(t, dir)
+	mustWrite(t, a, 1)
+	a.f.WriteString("half")
+	wo, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND, 0o600) // 唯寫的 handle:讀檔尾會失敗
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.f.Close()
+	a.f, a.sign.torn = wo, true
+	mustWrite(t, a, 1)
+	mustClose(t, a)
+	got, _ := problems(t, dir, "audit.log")
+	wantKinds(t, got, "bad-line")
+}
+
 func reopenTorn(t *testing.T, failFirst bool) {
 	t.Helper()
 	dir := t.TempDir()

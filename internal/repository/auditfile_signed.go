@@ -53,8 +53,8 @@ func (a *fileAudit) appendSigned(rec auditRecord, end bool) error {
 	var buf []byte
 	if s.torn || s.n == 0 {
 		tail, empty, err := readTail(f)
-		if len(tail) > 0 && tail[len(tail)-1] != '\n' {
-			buf = append(buf, '\n') // 檔尾是半行:先換行,這一筆才不會黏在後面
+		if err != nil || len(tail) > 0 && tail[len(tail)-1] != '\n' {
+			buf = append(buf, '\n') // 檔尾是半行,或讀不到:先換行,這一筆才不會黏在後面
 		}
 		if s.n == 0 {
 			switch {
