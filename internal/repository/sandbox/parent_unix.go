@@ -40,6 +40,8 @@ type runner struct {
 	exec     []string // Policy.Exec 原樣:組 PATH
 	execReal []string // Policy.Exec 的真實路徑:給 locker
 	audit    entity.AuditSink
+	// killGroup 殺群組,回有沒有確認清空;測試會換掉
+	killGroup func(pg int) bool
 
 	mu   sync.Mutex
 	dirs map[string]os.FileInfo // ReadDirs、WriteDirs 每個路徑第一次解析到的目錄身分
@@ -59,7 +61,7 @@ func newRunnerWith(lk locker, exec []string, audit entity.AuditSink) (*runner, e
 			return nil, err
 		}
 	}
-	return &runner{lk: lk, self: self, exec: slices.Clone(exec), execReal: real, audit: audit, dirs: map[string]os.FileInfo{}}, nil
+	return &runner{lk: lk, self: self, exec: slices.Clone(exec), execReal: real, audit: audit, killGroup: killGroup, dirs: map[string]os.FileInfo{}}, nil
 }
 
 func (*runner) Sandboxed() bool { return true }
@@ -94,6 +96,12 @@ func (r *runner) Run(ctx context.Context, tr usecase.ToolRun) usecase.RunResult 
 		_ = os.Remove(tmp) // 只解除這個路徑,不跟符號連結
 		return fail("sandbox_spawn_failed")
 	}
+	dirty := false
+	defer func() { // 回收、刪暫存目錄都做完才寫:稽核卡住也不留下東西
+		if dirty {
+			r.record("sandbox_cleanup_failed", tr)
+		}
+	}()
 	defer r.removeTemp(root, tmp, tr) // defer 在子 process 回收(下面的 Wait)之後才跑
 	if tmp, err = filepath.EvalSymlinks(tmp); err != nil {
 		return fail("sandbox_spawn_failed")
@@ -186,11 +194,8 @@ func (r *runner) Run(ctx context.Context, tr usecase.ToolRun) usecase.RunResult 
 	// 先殺它再殺群組:它換到別的群組還活著的話,能一直往原本的群組塞新的程式。
 	// 還沒回收,pid 與群組號碼一定還是這次的。stdout 被逃出的程式拿著時 Wait 最多再等 waitDelay。
 	_ = cmd.Process.Kill()
-	clean := killGroup(cmd.Process.Pid)
+	dirty = !r.killGroup(cmd.Process.Pid)
 	_ = cmd.Wait()
-	if !clean { // 回收之後才寫:稽核卡住也不留下沒回收的子 process
-		r.record("sandbox_cleanup_failed", tr)
-	}
 	switch {
 	case ctx.Err() != nil: // 中止或逾時:殺掉造成的 EOF 不算 crash
 		return usecase.RunResult{Failed: true, Msg: ctx.Err().Error()}

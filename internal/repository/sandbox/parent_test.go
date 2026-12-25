@@ -691,6 +691,36 @@ func TestSandboxGraceHonorsAbort(t *testing.T) {
 	}
 }
 
+type auditFunc func(entity.AuditEvent) bool
+
+func (f auditFunc) Write(e entity.AuditEvent) bool { return f(e) }
+
+// 不能確認群組清空:結果不變,寫一筆稽核;寫的時候子 process 已回收、暫存目錄已刪(稽核卡住也不留下東西)。
+func TestSandboxCleanupAuditLast(t *testing.T) {
+	tmp := realTemp(t)
+	t.Setenv("TMPDIR", tmp)
+	pid := 0
+	var kinds []string
+	ru, err := NewTestRunner(nil, auditFunc(func(e entity.AuditEvent) bool {
+		kinds = append(kinds, e.Kind)
+		if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+			t.Errorf("子 process 還沒回收:%v", err)
+		}
+		if ents, err := os.ReadDir(tmp); err != nil || len(ents) != 0 {
+			t.Errorf("暫存目錄還在:%v %v", ents, err)
+		}
+		return true
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ru.(*runner).killGroup = func(pg int) bool { pid = pg; killGroup(pg); return false }
+	res, _, _ := runTool(context.Background(), ru, "ok", entity.EffectsNone, deniedCtx())
+	if res.Failed || pid == 0 || !slices.Equal(kinds, []string{"sandbox_cleanup_failed"}) {
+		t.Fatalf("結果 = %+v,稽核 = %v", res, kinds)
+	}
+}
+
 // run 請求本身超過 8 MiB:還沒開子 process 就失敗,記 sandbox_spawn_failed,不是 crash。
 func TestSandboxRunTooLarge(t *testing.T) {
 	r, a := newTR(t, nil)
