@@ -17,39 +17,53 @@ func tokensOf(t *testing.T, b *Budget) int {
 	return *n
 }
 
+func reserves(b *Budget, n int) bool {
+	_, ok := b.ReserveTokens(n)
+	return ok
+}
+
 func TestBudgetTokens(t *testing.T) {
 	limit := func(n int) Limits { return limitsWith(func(l *Limits) { l.TokensPerSession = &n }) }
 	if DefaultLimits().TokensPerSession != nil {
 		t.Fatal("預設不限制")
 	}
 	b := NewBudget(limit(100), nil)
-	if !b.ReserveTokens(90) || tokensOf(t, b) != 90 {
+	if !reserves(b, 90) || tokensOf(t, b) != 90 {
 		t.Fatal("沒到上限要放行並預扣")
 	}
 	b.SettleTokens(90, 99)
-	if !b.ReserveTokens(50) {
+	if !reserves(b, 50) {
 		t.Fatal("99 < 100 還可以再一次")
 	}
 	b.SettleTokens(50, 1)
-	if tokensOf(t, b) != 100 || b.ReserveTokens(1) || tokensOf(t, b) != 100 {
+	if tokensOf(t, b) != 100 || reserves(b, 1) || tokensOf(t, b) != 100 {
 		t.Fatal("剛好到上限就擋,被擋的不計數")
 	}
 	b.ResetTurn("main")
-	if b.ReserveTokens(0) {
+	if reserves(b, 0) {
 		t.Fatal("換一輪不重算")
 	}
-	if NewBudget(limit(0), nil).ReserveTokens(0) {
+	if reserves(NewBudget(limit(0), nil), 0) {
 		t.Fatal("0 = 不准呼叫模型")
 	}
 	// 沒設上限也計數;加到頂就停住,不溢位
 	b = NewBudget(DefaultLimits(), nil)
 	for range 3 {
-		if !b.ReserveTokens(maxSafeInteger) {
+		if !reserves(b, maxSafeInteger) {
 			t.Fatal("沒設上限不擋")
 		}
 	}
 	if tokensOf(t, b) != maxSafeInteger {
 		t.Fatal(tokensOf(t, b))
+	}
+	// 預扣太大被截住、或是負數時,先前的用量不能跟著不見
+	for _, n := range []int{maxSafeInteger, 1 << 62, -1} {
+		b = NewBudget(limit(1000), nil)
+		b.SettleTokens(0, 600)
+		r, reserved := b.ReserveTokens(n)
+		if b.SettleTokens(r, 600); !reserved || tokensOf(t, b) != 1200 || reserves(b, 1) {
+			t.Fatalf("預扣 %d:剩 %d", n, tokensOf(t, b))
+		}
 	}
 	if raw, _ := json.Marshal(NewBudget(DefaultLimits(), nil).Snapshot()); !strings.Contains(string(raw), `"tokens":0`) {
 		t.Fatalf("%s", raw)
@@ -66,7 +80,7 @@ func TestBudgetTokensRestore(t *testing.T) {
 		}
 		return &s
 	}
-	if b := NewBudget(capped, from(`{"session":1,"turn":{},"tokens":4}`)); !b.ReserveTokens(1) || tokensOf(t, b) != 5 || b.ReserveTokens(1) {
+	if b := NewBudget(capped, from(`{"session":1,"turn":{},"tokens":4}`)); !reserves(b, 1) || tokensOf(t, b) != 5 || reserves(b, 1) {
 		t.Fatal("合法值照用")
 	}
 	// 舊存檔:沒設上限照常用、維持不知道;設了上限就擋
@@ -75,14 +89,14 @@ func TestBudgetTokensRestore(t *testing.T) {
 		t.Fatalf("%+v", old)
 	}
 	b := NewBudget(DefaultLimits(), old)
-	if !b.ReserveTokens(3) || !b.Spend() {
+	if !reserves(b, 3) || !b.Spend() {
 		t.Fatal("沒設上限時舊存檔照常用")
 	}
 	b.SettleTokens(3, 1)
 	if raw, _ := json.Marshal(b.Snapshot()); strings.Contains(string(raw), "tokens") {
 		t.Fatalf("不知道的用量不能變成數字:%s", raw)
 	}
-	if NewBudget(capped, old).ReserveTokens(1) {
+	if reserves(NewBudget(capped, old), 1) {
 		t.Fatal("不知道用量又設了上限要擋")
 	}
 	for _, bad := range []string{"null", "-1", "1.5", `"3"`, "9007199254740992", "[]", "true"} {
@@ -92,13 +106,13 @@ func TestBudgetTokensRestore(t *testing.T) {
 	}
 	for _, n := range []int{-1, maxSafeInteger + 1} {
 		b := NewBudget(capped, &BudgetState{Turn: map[string]TurnState{}, Tokens: &n})
-		if s := b.Snapshot(); !s.Exhausted || s.Tokens != nil || b.ReserveTokens(1) {
+		if s := b.Snapshot(); !s.Exhausted || s.Tokens != nil || reserves(b, 1) {
 			t.Errorf("Tokens=%d:%+v", n, s)
 		}
 	}
 	// 額度用完:設了 token 上限也不呼叫模型;沒設時跟以前一樣不擋
 	locked := &BudgetState{Turn: map[string]TurnState{}, Exhausted: true, Tokens: new(int)}
-	if NewBudget(capped, locked).ReserveTokens(1) || !NewBudget(DefaultLimits(), locked).ReserveTokens(1) {
+	if reserves(NewBudget(capped, locked), 1) || !reserves(NewBudget(DefaultLimits(), locked), 1) {
 		t.Fatal("鎖死狀態")
 	}
 	// 深複製

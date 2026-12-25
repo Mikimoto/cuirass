@@ -7,6 +7,8 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -157,4 +159,60 @@ func TestAgentTokenLimit(t *testing.T) {
 	r = recOf(a)
 	_ = a.Prompt(context.Background(), "二")
 	eqStrs(t, r.ends(), []string{"cap"})
+}
+
+// provider 的 MaxTokens 是負數(有些服務當成不限)或很大時,預扣不能把先前的用量清掉;出錯時輸出照樣算上限。
+type maxTokensLLM struct {
+	*fakeLLM
+	max int
+}
+
+func (p maxTokensLLM) MaxTokens() int { return p.max }
+
+func TestTurnTokenOddMaxTokens(t *testing.T) {
+	for _, max := range []int{-1, 1<<53 - 1, 1 << 62} {
+		calls, stop := 0, "stop"
+		p := maxTokensLLM{&fakeLLM{privacy: entity.Local, stream: func(_ context.Context, _ LLMRequest, yield func(LLMEvent) bool) {
+			calls++
+			yield(usageEv([]entity.Part{textPart("好")}, stop, &entity.Usage{Input: 500, Output: 100}))
+		}}, max}
+		h := newTurnH(turnOpts{provider: p, limits: func(l *entity.Limits) { tokenCap(1000)(l); l.MaxOutputTokens = 1<<53 - 1 }})
+		for range 4 {
+			h.run(t, nil, userMsg("hi", entity.Local))
+		}
+		if n := usedTokens(t, h.deps.Budget.Snapshot()); calls != 2 || n != 1200 {
+			t.Errorf("MaxTokens=%d:送了 %d 次,用量 %d", max, calls, n)
+		}
+	}
+	p := maxTokensLLM{&fakeLLM{privacy: entity.Local, stream: func(_ context.Context, _ LLMRequest, yield func(LLMEvent) bool) {
+		yield(usageEv(nil, "error", &entity.Usage{Input: 7}))
+	}}, -1}
+	h := newTurnH(turnOpts{provider: p})
+	h.run(t, nil, userMsg("hi", entity.Local))
+	if n := usedTokens(t, h.deps.Budget.Snapshot()); n != 7+4096 {
+		t.Error("負數時用 MaxOutputTokens", n)
+	}
+}
+
+// 設了上限時一次只送一個:同時 20 個 Ask,也只有一次會超出。
+func TestTurnTokenParallelAsk(t *testing.T) {
+	var calls atomic.Int32
+	p := &fakeLLM{privacy: entity.Local, stream: func(_ context.Context, _ LLMRequest, yield func(LLMEvent) bool) {
+		calls.Add(1)
+		time.Sleep(time.Millisecond)
+		yield(usageEv([]entity.Part{textPart("答")}, "stop", &entity.Usage{Input: 1000, Output: 1}))
+	}}
+	v := func(ctx context.Context, s string, vc VerifyCtx) (string, error) {
+		var wg sync.WaitGroup
+		for range 20 {
+			wg.Go(func() { _, _ = vc.Ask(ctx, "s", "u") })
+		}
+		wg.Wait()
+		return s, nil
+	}
+	h := newTurnH(turnOpts{provider: p, verifiers: []Verifier{v}, limits: func(l *entity.Limits) { tokenCap(1500)(l); l.MaxOutputTokens = 1 }})
+	h.run(t, nil, userMsg("hi", entity.Local))
+	if n := usedTokens(t, h.deps.Budget.Snapshot()); calls.Load() != 2 || n != 2002 {
+		t.Fatal(calls.Load(), n)
+	}
 }

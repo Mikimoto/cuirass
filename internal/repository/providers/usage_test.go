@@ -24,6 +24,9 @@ func TestProviderFullUsage(t *testing.T) {
 	for api, body := range map[string]string{
 		"anthropic-messages": `data: {"type":"message_start","message":{"usage":{"input_tokens":10,"cache_creation_input_tokens":200,"cache_read_input_tokens":3000}}}` + "\n\n" +
 			`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}` + "\n\n" + `data: {"type":"message_stop"}` + "\n\n",
+		// 出錯(工具參數被截斷)也要帶用量
+		"openai-completions": `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"t","arguments":""}}]},"finish_reason":"length"}]}` + "\n\n" +
+			`data: {"choices":[],"usage":{"prompt_tokens":3210,"completion_tokens":7}}` + "\n\n" + "data: [DONE]\n\n",
 		"google-generative-ai": `data: {"candidates":[{"content":{"parts":[{"text":"hi"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3010,"toolUsePromptTokenCount":200,"candidatesTokenCount":2,"thoughtsTokenCount":5}}` + "\n\n",
 	} {
 		p := mustCreate(t, cfg(api, "https://api.example.com"), CreateDeps{HTTP: &http.Client{Transport: usageBody(body)}})

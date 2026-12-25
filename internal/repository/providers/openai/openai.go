@@ -157,12 +157,13 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 			}
 			return &m
 		}
+		var usage *entity.Usage // 出錯時也帶:收到用量之後才出錯的呼叫照樣計費
 		fail := func(msg string) {
 			stop := "error"
 			if ctx.Err() != nil {
 				stop = "aborted"
 			}
-			yield(usecase.LLMEvent{Type: usecase.LLMEventDone, Message: mk(entity.Message{StopReason: stop, ErrorMessage: p.cfg.RedactFinal(msg)})})
+			yield(usecase.LLMEvent{Type: usecase.LLMEventDone, Message: mk(entity.Message{StopReason: stop, ErrorMessage: p.cfg.RedactFinal(msg), Usage: usage})})
 		}
 
 		messages := req.Messages
@@ -248,7 +249,6 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 		finish := ""
 		// complete:收到非空 finish_reason 或 [DONE] 才算完整;有些相容服務只送其中一個(審查 M-f)
 		complete := false
-		var usage *entity.Usage
 		type call struct{ id, name, args string }
 		calls := map[int]*call{}
 		for ev, err := range repository.ParseSSE(res.Body) {

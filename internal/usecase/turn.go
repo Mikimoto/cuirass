@@ -97,6 +97,8 @@ type turn struct {
 	// 所以 RunTurn 返回之後,被放棄的 Ask 不會再扣額度(沒有檢查與 Spend 之間的空窗)。
 	mu     sync.Mutex
 	closed bool
+	// slot:設了 token 上限時一次只送一個呼叫。實際用量可能比預扣多,同時送好幾個就會一起超出。
+	slot chan struct{}
 }
 
 // spend:這輪還沒結束(含 Ask 自己的 ctx)才扣額度。stopped = 已結束,沒扣。
@@ -115,16 +117,17 @@ func (t *turn) spend(ctxs ...context.Context) (ok, stopped bool) {
 }
 
 // reserveTokens:這輪還沒結束才預扣。規則同 spend。
-func (t *turn) reserveTokens(n int) error {
+func (t *turn) reserveTokens(n int) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.closed {
-		return errStopped
+		return 0, errStopped
 	}
-	if !t.deps.Budget.ReserveTokens(n) {
-		return errTokenCap
+	reserved, ok := t.deps.Budget.ReserveTokens(n)
+	if !ok {
+		return 0, errTokenCap
 	}
-	return nil
+	return reserved, nil
 }
 
 // settleTokens 把預扣的換成實際用量;輪已結束就不動(預扣的留著,寧可多算)。
@@ -175,7 +178,7 @@ func RunTurn(ctx context.Context, history []entity.Message, user entity.Message,
 		deps.Audit = entity.NullAudit()
 	}
 	deps.Audit = turnAudit{deps.Audit, deps.Turn}
-	t := &turn{deps: deps, history: history, user: user, added: []entity.Message{user}}
+	t := &turn{deps: deps, history: history, user: user, added: []entity.Message{user}, slot: make(chan struct{}, 1)}
 	deps.Emit.Emit(Event{Type: "turn_start", Agent: deps.AgentID})
 	tctx, cancel := context.WithTimeoutCause(ctx, deps.TurnTimeout, errTurnTimeout)
 	t.ctx = tctx
@@ -404,8 +407,20 @@ func (t *turn) call(ctx context.Context, p LLMProvider, system string, msgs []en
 		return entity.Message{}, err
 	}
 	estIn := entity.EstimateTokens(string(raw))
-	reserved := addTokens(estIn, req.MaxTokens)
-	if err := t.reserveTokens(reserved); err != nil {
+	maxOut := req.MaxTokens
+	if maxOut <= 0 { // provider 的 MaxTokens 沒設好(有些服務把 -1 當不限)
+		maxOut = max(0, t.deps.Policy.Limits.MaxOutputTokens)
+	}
+	if t.deps.Policy.Limits.TokensPerSession != nil {
+		select {
+		case t.slot <- struct{}{}:
+			defer func() { <-t.slot }()
+		case <-ctx.Done():
+			return entity.Message{}, errStopped
+		}
+	}
+	reserved, err := t.reserveTokens(addTokens(estIn, maxOut))
+	if err != nil {
 		return entity.Message{}, err
 	}
 	ch, quit := make(chan streamItem), make(chan struct{})
@@ -467,7 +482,7 @@ read:
 			StopReason: "error", ErrorMessage: entity.Redact(errText),
 		}
 	}
-	t.settleTokens(reserved, tokensUsed(m, estIn, req.MaxTokens))
+	t.settleTokens(reserved, tokensUsed(m, estIn, maxOut))
 	m.Privacy = p.Privacy()
 	return m, nil
 }

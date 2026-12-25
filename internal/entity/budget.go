@@ -215,14 +215,14 @@ func (b *Budget) Spend() bool {
 }
 
 // ReserveTokens 在呼叫模型之前預扣 n 個 token。已到上限、或設了上限卻不知道用了多少(舊存檔、額度用完)時回 false,不扣。
-func (b *Budget) ReserveTokens(n int) bool {
+// reserved 是實際扣到的數字(碰到 2^53-1 會比 n 小),SettleTokens 要還這個數字,不然會連先前的用量一起還掉。
+func (b *Budget) ReserveTokens(n int) (reserved int, ok bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if l := b.limits.TokensPerSession; l != nil && (b.exhausted || b.tokens == nil || *b.tokens >= *l) {
-		return false
+		return 0, false
 	}
-	b.addTokens(n)
-	return true
+	return b.addTokens(n), true
 }
 
 // SettleTokens 把預扣的 reserved 換成實際用量。
@@ -235,11 +235,14 @@ func (b *Budget) SettleTokens(reserved, actual int) {
 	b.addTokens(actual)
 }
 
-// addTokens 要在鎖裡呼叫;加到 2^53-1 就停住(存檔的合法上限),不溢位。
-func (b *Budget) addTokens(n int) {
-	if b.tokens != nil {
-		*b.tokens += min(max(n, 0), maxSafeInteger-*b.tokens)
+// addTokens 要在鎖裡呼叫,回實際加了多少;加到 2^53-1 就停住(存檔的合法上限),不溢位。
+func (b *Budget) addTokens(n int) int {
+	if b.tokens == nil {
+		return 0
 	}
+	n = min(max(n, 0), maxSafeInteger-*b.tokens)
+	*b.tokens += n
+	return n
 }
 
 func (b *Budget) TurnCount(agentID, tool string) int {
