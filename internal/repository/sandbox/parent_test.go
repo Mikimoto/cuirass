@@ -305,7 +305,7 @@ func newTR(t *testing.T, exec []string) (usecase.ToolRunner, *recAudit) {
 func runTool(ctx context.Context, r usecase.ToolRunner, name string, eff entity.Effects, tc entity.ToolCtx) (usecase.RunResult, int, time.Duration) {
 	var done atomic.Int32
 	start := time.Now()
-	res := r.Run(ctx, usecase.ToolRun{
+	res := r.Run(ctx, usecase.ToolRun{MemoryMB: 4096, Processes: 256,
 		Agent: "ag", Turn: 7, Def: entity.ToolDef{Name: name, Effects: eff}, Args: map[string]any{"q": 1.0}, Ctx: tc,
 		Done: func() { done.Add(1) },
 	})
@@ -314,7 +314,7 @@ func runTool(ctx context.Context, r usecase.ToolRunner, name string, eff entity.
 
 // runWith 帶參數跑一次。
 func runWith(r usecase.ToolRunner, name string, eff entity.Effects, args map[string]any, tc entity.ToolCtx) usecase.RunResult {
-	return r.Run(context.Background(), usecase.ToolRun{Agent: "ag", Def: entity.ToolDef{Name: name, Effects: eff}, Args: args, Ctx: tc, Done: func() {}})
+	return r.Run(context.Background(), usecase.ToolRun{MemoryMB: 4096, Processes: 256, Agent: "ag", Def: entity.ToolDef{Name: name, Effects: eff}, Args: args, Ctx: tc, Done: func() {}})
 }
 
 // content 要求工具有回結果(不是 Failed),回解開的 map:擋住的操作要在結果裡看到錯誤,不能只看子 process 失敗。
@@ -679,7 +679,7 @@ func TestSandboxGraceHonorsAbort(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var canceled time.Time
-	res := r.Run(ctx, usecase.ToolRun{
+	res := r.Run(ctx, usecase.ToolRun{MemoryMB: 4096, Processes: 256,
 		Agent: "ag", Def: entity.ToolDef{Name: "result_hang", Effects: entity.EffectsNone}, Ctx: deniedCtx(),
 		Done: func() { canceled = time.Now(); cancel() }, // Done 在收到結果後、寬限期之前呼叫
 	})
@@ -695,7 +695,7 @@ func TestSandboxGraceHonorsAbort(t *testing.T) {
 func TestSandboxRunTooLarge(t *testing.T) {
 	r, a := newTR(t, nil)
 	var done atomic.Int32
-	res := r.Run(context.Background(), usecase.ToolRun{
+	res := r.Run(context.Background(), usecase.ToolRun{MemoryMB: 4096, Processes: 256,
 		Agent: "ag", Def: entity.ToolDef{Name: "ok", Effects: entity.EffectsNone}, Ctx: deniedCtx(),
 		Args: map[string]any{"s": strings.Repeat("x", maxMsg)}, Done: func() { done.Add(1) },
 	})
@@ -715,7 +715,7 @@ func TestSandboxNilDone(t *testing.T) {
 			t.Fatalf("panic:%v", p)
 		}
 	}()
-	res := r.Run(context.Background(), usecase.ToolRun{Agent: "ag", Def: entity.ToolDef{Name: "ok", Effects: entity.EffectsNone}, Ctx: deniedCtx()})
+	res := r.Run(context.Background(), usecase.ToolRun{MemoryMB: 4096, Processes: 256, Agent: "ag", Def: entity.ToolDef{Name: "ok", Effects: entity.EffectsNone}, Ctx: deniedCtx()})
 	if res.Failed {
 		t.Fatalf("結果 = %+v", res)
 	}

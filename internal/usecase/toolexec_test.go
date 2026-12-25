@@ -1011,6 +1011,79 @@ func TestToolTimeoutZero(t *testing.T) {
 	}
 }
 
+// limitRunner 回報超過上限;hold 時等 ctx 結束才回。
+type limitRunner struct {
+	reason string
+	hold   bool
+	got    ToolRun
+}
+
+func (r *limitRunner) Run(ctx context.Context, tr ToolRun) RunResult {
+	r.got = tr
+	if r.hold {
+		<-ctx.Done()
+	}
+	return RunResult{Limit: r.reason}
+}
+func (*limitRunner) Sandboxed() bool { return true }
+
+// 超過資源上限:結果是固定錯誤,恰好一筆 tool_limit;中止、逾時優先。
+func TestToolLimits(t *testing.T) {
+	for name, c := range map[string]struct {
+		run    limitRunner
+		abort  bool
+		ms     int
+		msg    string
+		audits []string
+	}{
+		"記憶體":     {run: limitRunner{reason: LimitMemory}, msg: "工具用的記憶體超過上限", audits: []string{"tool", "tool_limit"}},
+		"process": {run: limitRunner{reason: LimitProcesses}, msg: "工具開的 process 超過上限", audits: []string{"tool", "tool_limit"}},
+		"量不到":     {run: limitRunner{reason: LimitUnmeasurable}, msg: "工具執行失敗", audits: []string{"tool", "tool_limit"}},
+		"逾時優先":    {run: limitRunner{reason: LimitMemory, hold: true}, ms: 20, msg: toolTimeout, audits: []string{"tool", "tool_timeout"}},
+		"中止優先":    {run: limitRunner{reason: LimitMemory, hold: true}, abort: true, msg: abortedText, audits: []string{"tool"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := setup(newTool(nil), func(p *entity.Policy) {
+				p.Limits.ToolMemoryMB, p.Limits.ToolProcesses = 7, 9
+				if c.ms > 0 {
+					p.Limits.ToolTimeoutMs = c.ms
+				}
+			}, nil)
+			h.deps.Runner = &c.run
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if c.abort {
+				time.AfterFunc(20*time.Millisecond, cancel)
+			}
+			r := ExecuteToolCall(ctx, call(nil), h.deps)
+			if !r.Message.IsError || r.Message.NotRun || !strings.Contains(textOf(r), `"error":"`+c.msg+`"`) || !reflect.DeepEqual(h.audit.kinds(), c.audits) {
+				t.Fatalf("%+v %v", r, h.audit.kinds())
+			}
+			if e := h.audit.find("tool_limit"); e != nil && (e.Reason != c.run.reason || e.Tool != "t" || e.Agent != "main") {
+				t.Fatalf("%+v", e)
+			}
+			if c.run.got.MemoryMB != 7 || c.run.got.Processes != 9 {
+				t.Fatalf("上限沒交給 runner:%+v", c.run.got)
+			}
+		})
+	}
+}
+
+// ToolMemoryMB、ToolProcesses 0 = 不准執行:沒有沙箱時也一樣。
+func TestToolLimitsZero(t *testing.T) {
+	for reason, set := range map[string]func(*entity.Policy){
+		LimitMemory:    func(p *entity.Policy) { p.Limits.ToolMemoryMB = 0 },
+		LimitProcesses: func(p *entity.Policy) { p.Limits.ToolProcesses = 0 },
+	} {
+		def := newTool(nil)
+		h := setup(def, set, nil)
+		r := ExecuteToolCall(context.Background(), call(nil), h.deps)
+		if e := h.audit.find("tool_limit"); len(def.calls) != 0 || !r.Message.IsError || !r.Message.NotRun || e == nil || e.Reason != reason {
+			t.Fatalf("%s:呼叫 %d 次,%+v %v", reason, len(def.calls), r, h.audit.kinds())
+		}
+	}
+}
+
 // pastDeadline:Deadline 已過但 Err 還是 nil(計時器還沒觸發的瞬間)。
 type pastDeadline struct{ context.Context }
 

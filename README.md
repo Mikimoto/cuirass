@@ -24,7 +24,7 @@
 - 數字可以核對:加上 `NumberVerifier`,回答裡對不到工具資料的數字會標出來。
 - 出事查得到:設了稽核,工具呼叫、被規則或上限擋下、連線被擋、輸出被攔,都會寫一筆。agent 寫的每筆都有執行編號 `run`(每次 `New` 一個,`Agent.RunID()` 取得)、序號 `seq`、輪次 `turn`(建立時寫的沒有)與 agent 名稱(`AgentOptions.Name`),多個 agent 可以共用一個稽核檔;`seq` 跳號代表有一筆沒寫進去,或還沒寫完。用 `NewSignedFileAudit` 寫的稽核檔,被改、被刪中間、被插入都看得出來(做法與看不出來的情況見「看得出被改過的稽核檔」)。
 
-還沒做的:Linux、macOS 以外的平台沒有沙箱(那裡 `EffectsFS`、`EffectsExec` 一律拒絕註冊,其他工具跟框架在同一個 process 跑);沙箱沒有記憶體與 process 數上限。從 v0.1.x 升級要改程式,看下方「從 v0.1.12 升級到 v0.2.0」;更早的版本再看「遷移到沙箱」。細節看「七層對照」。想直接跑看看,跳到下方「最小範例」。
+還沒做的:Linux、macOS 以外的平台沒有沙箱(那裡 `EffectsFS`、`EffectsExec` 一律拒絕註冊,其他工具跟框架在同一個 process 跑);沙箱沒有 CPU 上限,記憶體與 process 數上限是定期量的,會超過一段才停。從 v0.1.x 升級要改程式,看下方「從 v0.1.12 升級到 v0.2.0」;更早的版本再看「遷移到沙箱」。細節看「七層對照」。想直接跑看看,跳到下方「最小範例」。
 
 ## English
 
@@ -55,7 +55,7 @@ Security usually depends on each developer adding it by hand, and one missed or 
 - Traceable: with an audit sink, tool calls, rule or limit blocks, blocked connections, and blocked output are each logged.
 - Sessions can be saved: `Agent.Save` returns an HMAC-SHA512-signed blob (history, budget, masking state); pass it back as `AgentOptions.Session` with the same `SessionKey`. A tampered, truncated, or wrongly keyed blob does not error: history is cleared, the budget is exhausted, and a `session_restore_failed` audit event is attempted (a failing audit sink does not change the outcome). A locked agent (exhausted budget, empty history) can also come from a valid locked blob, so while locked, save to a new location instead of overwriting the original blob.
 
-Not done yet: there is no sandbox outside Linux and macOS (there, `EffectsFS` and `EffectsExec` tools are refused at registration and other tools run in the framework's process); the sandbox has no memory or process-count limit. Upgrading from v0.1.x needs code changes: `Consent` now returns who approved the call, and only `EffectsNetwork` tools can use `tc.HTTP`. See 從 v0.1.12 升級到 v0.2.0 below. When you upgrade from a version without the sandbox, also see 遷移到沙箱: every program with tools must call `cuirass.SandboxMain` at the top of `main`.
+Not done yet: there is no sandbox outside Linux and macOS (there, `EffectsFS` and `EffectsExec` tools are refused at registration and other tools run in the framework's process); the sandbox has no CPU limit, and its memory and process-count limits are sampled, so a tool can overshoot them before it is stopped. Upgrading from v0.1.x needs code changes: `Consent` now returns who approved the call, and only `EffectsNetwork` tools can use `tc.HTTP`. See 從 v0.1.12 升級到 v0.2.0 below. When you upgrade from a version without the sandbox, also see 遷移到沙箱: every program with tools must call `cuirass.SandboxMain` at the top of `main`.
 
 **Install**
 
@@ -508,6 +508,7 @@ framework 在工具前後替你做的事:
 - **呼叫後**:結果先遮掉機密、再依 `ToolResultBytes` 截斷,最後包成不可信資料才交給模型。所以工具回傳的內容就算夾帶「忽略前面的指示」這類文字,模型也知道那只是資料。
 - **出錯時**:`Execute` 回 Go `error` 或 panic,這次呼叫算失敗,模型看到遮蔽過的錯誤訊息(沙箱裡 panic 一律是 `工具執行失敗`)。模型能自己修正的錯誤,建議回 `IsError: true` 並寫清楚原因。
 - **逾時**:單次工具呼叫超過 `Limits.ToolTimeoutMs`(預設 60000,所有平台)就以 `工具執行逾時` 結束,寫 `tool_timeout` 稽核,這輪繼續。
+- **吃太多資源**(Linux、macOS):一次工具呼叫連同它開的程式,記憶體超過 `Limits.ToolMemoryMB`(預設 2048 MiB)或 process 數超過 `Limits.ToolProcesses`(預設 256)就停掉,寫 `tool_limit` 稽核,這輪繼續。
 
 寫工具時的原則:
 
@@ -700,6 +701,7 @@ HTTPHeaders: map[string]map[string]string{
 - 工具印到 stdout、stderr 的內容丟掉。工具 panic → `工具執行失敗`。
 - 每次呼叫結束(含逾時、中止)都殺掉整個 process 群組,背景程式活不過這次呼叫。
 - `Limits.ToolTimeoutMs` 是新的單次工具呼叫上限,預設 60000(所有平台都生效,含主機呼叫的時間)。原本跑很久的工具要調大。
+- `Limits.ToolMemoryMB`、`Limits.ToolProcesses` 不是硬上限:框架約每 20ms 量一次,配置得快的工具會先超過幾百 MiB 才被停。機器記憶體接近 2 GiB 時要自己調低;要硬上限,把整個 agent 放進容器或 cgroup。設 0 是不准執行,沒有「不限制」的值。哪些記憶體不算,看 `docs/contract/tool-sandbox.md` 的「資源上限」。
 - 每次呼叫多開一個 process,比同一個 process 跑慢。
 
 ### 5. 執行程式(`Policy.Exec`)
@@ -744,6 +746,11 @@ v0.1.12 或更早的版本,`tc.HTTP` 不分 `Effects` 都能用。現在只有 `
 
 - 只連網的工具:改標 `EffectsNetwork`。
 - 又讀寫檔案又連網的工具:拆成兩個,或把要一起做的事放進主機呼叫。
+
+## 從 v0.2.0 升級
+
+- 一次工具呼叫用超過 2048 MiB 記憶體,或同時開超過 256 個 process,會被停掉。原本就會用這麼多的工具(例如編譯大專案),要調高 `Limits.ToolMemoryMB`、`Limits.ToolProcesses`。
+- Linux 的 `/proc` 掛了 `hidepid` 時,有工具的 `New` 會回錯:框架量不到工具用的資源。
 
 ## 從 v0.1.12 升級到 v0.2.0
 

@@ -20,6 +20,7 @@ behaviors: [audit-events, audit-correlation, audit-declared-args-only, audit-fil
   - `egress_block`、`fs_block`、`fs_write` 的 `Tool` 是發出請求的工具名稱，`Agent` 是執行這個工具的 agent，都由框架在發 `ToolCtx` 時填入，工具改不掉。
   - 一輪逾時：`timeout`（`Reason` 是毫秒數，如 `20ms`），寫在 `turn_end` 之前。
   - 單次工具呼叫超過 `Limits.ToolTimeoutMs`：`tool_timeout`（`Tool`、`Agent`）。與 `timeout`、中止分開，見 `tool-sandbox`。
+  - 單次工具呼叫超過 `Limits.ToolMemoryMB` 或 `Limits.ToolProcesses`：`tool_limit`（`Tool`、`Agent`、`Reason` 是 `memory`、`processes`，或量不到時的 `unmeasurable`），見 `tool-sandbox`。
   - 每次主機呼叫：`host_call`（`Tool`、`Agent`、`Name` 是主機呼叫名稱、`Args` 依工具的 `AuditArgs` 過濾、`Reason` 是 `""`/`error`/`aborted`），見 `host-call`。
   - 沙箱的子 process 起不來：`sandbox_spawn_failed`（`Tool`、`Agent`）。
   - 沙箱呼叫結束後暫存目錄刪不掉（把裡面的目錄改回 0700 再刪仍失敗），或 macOS 上 process 群組殺不乾淨：`sandbox_cleanup_failed`（`Tool`、`Agent`），工具結果不變。

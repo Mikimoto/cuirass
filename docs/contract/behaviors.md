@@ -73,6 +73,7 @@
 - `sandbox-lifetime`：每次工具呼叫結束（含逾時、中止）都殺掉整個子 process 群組與子 process 本身，收到結果後最多等 200ms；Linux 擋 `setsid`、`setpgid`，macOS 擋不到（子 process 本身換了群組也一定被殺）；macOS 重複殺到群組清空（正在 fork 的程式殺一次會漏），殺不乾淨時寫 `sandbox_cleanup_failed`
 - `sandbox-ipc-untrusted`：父子經專用 pipe 傳長度前綴 JSON，單則上限 8 MiB；stdout、stderr 不進結果；准不准由父 process 依宣告判斷；子 process 起不來寫 `sandbox_spawn_failed`，沒送結果就結束或訊息壞掉寫 `sandbox_crash`，工具結果為 `工具執行失敗`
 - `tool-timeout`：單次工具呼叫超過 `Limits.ToolTimeoutMs`（預設 60000，0 代表不執行）時結果為 `工具執行逾時` 並寫 `tool_timeout`，與一輪逾時、中止分開
+- `tool-resource-limits`：Linux、macOS 上一次工具呼叫（整個 process 群組）的記憶體超過 `Limits.ToolMemoryMB`（預設 2048）或 process 數超過 `Limits.ToolProcesses`（預設 256）時停掉，寫一筆 `tool_limit`，這輪繼續；由父 process 定期量，會超過一段才停，不是硬上限；`0` 代表不執行；量不到時 `New` 回 error
 
 ## 主機呼叫（host-call）
 
@@ -125,7 +126,7 @@
 
 ## 稽核（audit-log）
 
-- `audit-events`：工具呼叫（`tool`）、擋下（`block`、`cap`）、出口擋下（`egress_block`）、讀檔擋下（`fs_block`）、逾時（`timeout`）、工具逾時（`tool_timeout`）、主機呼叫（`host_call`，名稱在 `name`）、沙箱子 process 起不來（`sandbox_spawn_failed`）或異常結束（`sandbox_crash`）、暫存目錄刪不掉（`sandbox_cleanup_failed`）、沒有沙箱的平台（`sandbox_unavailable`）、輸出攔截（`output_block`）、遮蔽（`redacted`）、稽核中止（`audit_halt`）各寫一筆
+- `audit-events`：工具呼叫（`tool`）、擋下（`block`、`cap`）、出口擋下（`egress_block`）、讀檔擋下（`fs_block`）、逾時（`timeout`）、工具逾時（`tool_timeout`）、工具超過資源上限（`tool_limit`）、主機呼叫（`host_call`，名稱在 `name`）、沙箱子 process 起不來（`sandbox_spawn_failed`）或異常結束（`sandbox_crash`）、暫存目錄刪不掉（`sandbox_cleanup_failed`）、沒有沙箱的平台（`sandbox_unavailable`）、輸出攔截（`output_block`）、遮蔽（`redacted`）、稽核中止（`audit_halt`）各寫一筆
 - `audit-correlation`：agent 寫的每筆稽核帶執行編號（`run`）、序號（`seq`）、輪次（`turn`，建立時寫的沒有）與 agent 名稱（`AgentOptions.Name`），由框架填，工具改不掉
 - `audit-declared-args-only`：稽核只記工具 `AuditArgs` 列出的原始型別參數，字串先遮再截
 - `audit-file-safe`：`NewFileAudit` 寫 JSON Lines，檔案 0600，symlink、非一般檔案與 hardlink 數不是 1 的檔案拒寫，檔案或目錄被改成不可寫照樣寫得進去，寫入失敗會警告（恢復後再失敗會再警告），可經 `io.Closer` 關閉

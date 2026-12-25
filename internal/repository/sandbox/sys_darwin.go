@@ -12,28 +12,41 @@ const (
 	sysProcInfo    = 336
 	procListPids   = 1 // callnum
 	procPidInfo    = 2 // callnum
+	procPidRusage  = 9 // callnum;flavor 0:struct rusage_info_v0,96 bytes,第 10 個 uint64 是 phys_footprint
 	procPgrpOnly   = 2 // procListPids 的 type
 	procPidTBSD    = 3 // procPidInfo 的 flavor:struct proc_bsdinfo,136 bytes,第二個 uint32 是狀態
 	procStatusZomb = 5 // SZOMB
 )
 
-// groupPids 回 process 群組的成員,含殭屍。成員多到填滿緩衝時回錯:名單不完整,不能拿來判斷清空。
+// groupPids 回 process 群組的成員,含殭屍。填滿緩衝代表名單可能不完整,加倍再列。
 func groupPids(pg int) ([]int, error) {
-	var buf [4096]int32
-	n, _, e := syscall.Syscall6(sysProcInfo, procListPids, procPgrpOnly, uintptr(pg), 0, uintptr(unsafe.Pointer(&buf[0])), unsafe.Sizeof(buf))
-	if e != 0 {
-		return nil, e
-	}
-	if n >= unsafe.Sizeof(buf) {
-		return nil, syscall.ENOMEM
-	}
-	var ids []int
-	for _, pid := range buf[:n/unsafe.Sizeof(buf[0])] {
-		if pid > 0 {
-			ids = append(ids, int(pid))
+	for size := 1024; ; size *= 2 {
+		buf := make([]int32, size)
+		n, _, e := syscall.Syscall6(sysProcInfo, procListPids, procPgrpOnly, uintptr(pg), 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(4*size))
+		if e != 0 {
+			return nil, e
 		}
+		if int(n) >= 4*size {
+			continue
+		}
+		var ids []int
+		for _, pid := range buf[:n/4] {
+			if pid > 0 {
+				ids = append(ids, int(pid))
+			}
+		}
+		return ids, nil
 	}
-	return ids, nil
+}
+
+// footprint 是 pid 的 phys_footprint(活動監視器顯示的記憶體),單位 byte。
+func footprint(pid int) (uint64, error) {
+	var ru [12]uint64
+	_, _, e := syscall.Syscall6(sysProcInfo, procPidRusage, uintptr(pid), 0, 0, uintptr(unsafe.Pointer(&ru[0])), 0)
+	if e != 0 {
+		return 0, e
+	}
+	return ru[9], nil
 }
 
 // pidDead:是殭屍,或已經被回收。其他查不到的情況當成還活著。

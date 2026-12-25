@@ -40,6 +40,7 @@ type runner struct {
 	exec     []string // Policy.Exec 原樣:組 PATH
 	execReal []string // Policy.Exec 的真實路徑:給 locker
 	audit    entity.AuditSink
+	meter    func(pid int) meter // 每次呼叫一個;測試會換掉
 
 	mu   sync.Mutex
 	dirs map[string]os.FileInfo // ReadDirs、WriteDirs 每個路徑第一次解析到的目錄身分
@@ -59,7 +60,7 @@ func newRunnerWith(lk locker, exec []string, audit entity.AuditSink) (*runner, e
 			return nil, err
 		}
 	}
-	return &runner{lk: lk, self: self, exec: slices.Clone(exec), execReal: real, audit: audit, dirs: map[string]os.FileInfo{}}, nil
+	return &runner{lk: lk, self: self, exec: slices.Clone(exec), execReal: real, audit: audit, meter: newMeter, dirs: map[string]os.FileInfo{}}, nil
 }
 
 func (*runner) Sandboxed() bool { return true }
@@ -152,6 +153,15 @@ func (r *runner) Run(ctx context.Context, tr usecase.ToolRun) usecase.RunResult 
 		return fail("sandbox_spawn_failed")
 	}
 
+	stop, watched := make(chan struct{}), make(chan struct{})
+	over := make(chan string, 1)
+	go func() {
+		defer close(watched)
+		if why := watch(stop, r.meter(cmd.Process.Pid), tr.MemoryMB, tr.Processes); why != "" {
+			over <- why
+		}
+	}()
+
 	type outcome struct {
 		res usecase.RunResult
 		err error
@@ -167,11 +177,28 @@ func (r *runner) Run(ctx context.Context, tr usecase.ToolRun) usecase.RunResult 
 		}
 	}()
 	var o outcome
-	got := false
+	got, limit := false, ""
 	select {
 	case o = <-sess:
 		got = true
+	case limit = <-over:
 	case <-ctx.Done():
+	}
+	// 同時到:有結果就用結果;沒有結果(異常結束)時,超過上限才是原因
+	if limit != "" {
+		select {
+		case o = <-sess:
+			got = true
+		default:
+		}
+	} else if o.err != nil {
+		select {
+		case limit = <-over:
+		default:
+		}
+	}
+	if got && o.err == nil {
+		limit = ""
 	}
 	done()
 	if got && o.err == nil {
@@ -179,9 +206,13 @@ func (r *runner) Run(ctx context.Context, tr usecase.ToolRun) usecase.RunResult 
 		select {
 		case <-exited:
 		case <-time.After(exitGrace):
+		case <-over: // 結果不變,只是不再等
 		case <-ctx.Done(): // 中止不等
 		}
 	}
+	// 回收之前停止量測:回收後 pid 與群組號碼可能已經給了別人
+	close(stop)
+	<-watched
 	// 子 process 自己 setpgid 換了群組(macOS 擋不到)時殺群組殺不到它,Wait 會永遠等;直接殺 pid。
 	// 先殺它再殺群組:它換到別的群組還活著的話,能一直往原本的群組塞新的程式。
 	// 還沒回收,pid 與群組號碼一定還是這次的。stdout 被逃出的程式拿著時 Wait 最多再等 waitDelay。
@@ -193,6 +224,8 @@ func (r *runner) Run(ctx context.Context, tr usecase.ToolRun) usecase.RunResult 
 	switch {
 	case ctx.Err() != nil: // 中止或逾時:殺掉造成的 EOF 不算 crash
 		return usecase.RunResult{Failed: true, Msg: ctx.Err().Error()}
+	case limit != "":
+		return usecase.RunResult{Failed: true, Msg: failMsg, Limit: limit} // 稽核由 ExecuteToolCall 寫
 	case o.err != nil:
 		return fail("sandbox_crash")
 	}
