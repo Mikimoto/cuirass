@@ -7,7 +7,7 @@ behaviors: [egress-https-allowlist, egress-network-only]
 
 ## 義務
 
-- 只有宣告 `EffectsNetwork` 的工具拿到能用的 `ToolCtx.HTTP`。其他工具拿到的不是 nil，呼叫一律回錯 `工具未宣告 EffectsNetwork`，不送出請求，不寫 `egress_block`（跟 `tc.FS`、`tc.Write` 沒宣告時一樣）。沒有例外的宣告：同一個工具不能又用 `tc.FS`、`tc.Write` 或直接讀寫檔案，又用 `tc.HTTP`。
+- 只有宣告 `EffectsNetwork` 的工具拿到能用的 `ToolCtx.HTTP`。其他工具拿到的不是 nil，呼叫一律回錯 `工具未宣告 EffectsNetwork`，不送出請求，不寫 `egress_block`（跟 `tc.FS`、`tc.Write` 沒宣告時一樣）。沒有例外的宣告：在沙箱裡，同一個工具不能又讀寫 `Policy.ReadDirs`、`Policy.WriteDirs` 的檔案，又用 `tc.HTTP`。
 - 工具透過 `ToolCtx.HTTP` 發出的請求，只在 scheme 是 `https` 且主機（`URL.Hostname()`）完全等於 `Policy.Hosts` 其中一項時才送出。主機與 scheme 不分大小寫，白名單項目也不分大小寫。
 - 下列請求一律不送出，回傳錯誤 `blocked host`，並寫一筆 `egress_block` 稽核（`Host` 欄為小寫 hostname，IPv6 帶中括號；`Tool`、`Agent` 欄為發出請求的工具與 agent，由框架填入）：
   - scheme 是 `http` 或其他非 `https`。
@@ -32,7 +32,8 @@ behaviors: [egress-https-allowlist, egress-network-only]
 - 宣告 `EffectsNetwork` 的工具從一台主機讀，送到另一台。`Policy.Hosts` 是所有工具共用的。
 - 主機呼叫（見 `host-call`）是 app 自己的程式碼，框架看不到它讀了或送了什麼；任何工具都能宣告 `HostCalls`。
 - 讀檔工具把內容回給模型，模型再交給連網工具。
-- 沒有沙箱的平台上，工具自己用 `net/http`，或連網工具把自己的 `ToolCtx.HTTP` 存起來給別的工具用（稽核與金鑰仍算連網工具的）。有沙箱時每次呼叫各在自己的子 process，存不下來。
+- 連網工具直接讀執行所需的系統路徑，再送出去：執行檔本身、動態連結器與系統函式庫等，每個工具都讀得到（完整清單見 `tool-sandbox`）。所以不要把機密編進執行檔。
+- 沒有沙箱的平台上，工具自己用 `os` 讀檔、用 `net/http`，或連網工具把自己的 `ToolCtx.HTTP` 存起來給別的工具用（稽核與金鑰仍算連網工具的）。有沙箱時每次呼叫各在自己的子 process，存不下來。
 
 ## 原因
 

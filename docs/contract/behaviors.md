@@ -81,7 +81,7 @@
 
 ## HTTP 金鑰注入（tool-http-auth）
 
-- `http-auth-inject`：`HTTPHeaders` 的 header 只在宣告了該主機 `HTTPAuth` 的工具經 `tc.HTTP` 連到那個主機時由父 process 注入，同名 header 以設定為準；主機不在 `Policy.Hosts`、宣告的主機沒設定，或工具不是 `EffectsNetwork` 時 `New` 回 error
+- `http-auth-inject`：`HTTPHeaders` 的 header 只在宣告了該主機 `HTTPAuth` 的工具經 `tc.HTTP` 連到那個主機時由父 process 注入，同名 header 以設定為準；主機不在 `Policy.Hosts`、宣告的主機沒設定，或不是 `EffectsNetwork` 的工具設了 `HTTPAuth` 時 `New` 回 error
 - `http-auth-redact`：`HTTPHeaders` 的每個值都當金鑰加進機密遮蔽，`<scheme> <token>` 形式另外比對至少 8 bytes 的 token（依原值切出、量長度）；回應 header、body 與連線錯誤裡另外比對兩者經 Go `%q` 跳脫後的形式，工具結果裡另外比對兩者 JSON 跳脫後的形式；回應 header 與 body 裡的金鑰值在交給工具前換成 `[REDACTED]`，名稱含金鑰的回應 header 整個丟掉；工具結果與連線錯誤裡，金鑰與遮蔽規則都依原文判斷，金鑰是鍵名的一段時依鍵名的規則仍生效
 
 ## 使用者同意（tool-consent）

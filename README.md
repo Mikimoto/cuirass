@@ -422,7 +422,7 @@ agent.SetProvider("claude")
 | `Name` | 模型呼叫時用的名字,符合 `^[a-zA-Z0-9_-]{1,64}$`,不能重複 |
 | `Description` | 告訴模型這個工具做什麼、什麼時候用 |
 | `Parameters` | 參數的 JSON Schema。根層必須是 `"type": "object"` 加 `"additionalProperties": false` |
-| `Effects` | 工具會碰到什麼:`EffectsNone`(只在記憶體裡算)、`EffectsNetwork`(會連網;只有它能用 `tc.HTTP`,其他工具呼叫會回錯)、`EffectsFSRead`(透過 `tc.FS` 只讀 `Policy.ReadDirs` 內的一般檔案;其他工具呼叫 `tc.FS` 會回錯)、`EffectsFSWrite`(透過 `tc.Write` 只寫 `Policy.WriteDirs` 內的檔案,每次呼叫前都要 `Consent` 同意;`tc.FS` 也能用)、`EffectsFS`(在沙箱裡直接用 `os` 讀 `ReadDirs`、`WriteDirs`,寫 `WriteDirs`;`tc.FS`、`tc.Write` 也能用;每次都要同意)、`EffectsExec`(在沙箱裡執行 `Policy.Exec` 列的檔案,也能直接讀寫,規則同 `EffectsFS`;不給 `tc.FS`、`tc.Write`;每次都要同意)。`EffectsFS`、`EffectsExec` 只有 Linux、macOS 能註冊。只能選一種,所以同一個工具不能又讀寫檔案、又用 `tc.HTTP` |
+| `Effects` | 工具會碰到什麼:`EffectsNone`(只在記憶體裡算)、`EffectsNetwork`(會連網;只有它能用 `tc.HTTP`,其他工具呼叫會回錯)、`EffectsFSRead`(透過 `tc.FS` 只讀 `Policy.ReadDirs` 內的一般檔案;其他工具呼叫 `tc.FS` 會回錯)、`EffectsFSWrite`(透過 `tc.Write` 只寫 `Policy.WriteDirs` 內的檔案,每次呼叫前都要 `Consent` 同意;`tc.FS` 也能用)、`EffectsFS`(在沙箱裡直接用 `os` 讀 `ReadDirs`、`WriteDirs`,寫 `WriteDirs`;`tc.FS`、`tc.Write` 也能用;每次都要同意)、`EffectsExec`(在沙箱裡執行 `Policy.Exec` 列的檔案,也能直接讀寫,規則同 `EffectsFS`;不給 `tc.FS`、`tc.Write`;每次都要同意)。`EffectsFS`、`EffectsExec` 只有 Linux、macOS 能註冊。只能選一種,所以沙箱裡同一個工具不能又讀寫 `ReadDirs`、`WriteDirs` 的檔案、又用 `tc.HTTP` |
 | `Execute` | 真正做事的函式。Linux、macOS 上在沙箱的子 process 裡執行,只拿得到參數與 `tc` |
 | `AuditArgs` | 哪些參數可以寫進稽核紀錄;沒列的不記 |
 | `HostCalls` | 這個工具能經 `tc.Host` 呼叫哪些主機呼叫(在父 process 執行,見「遷移到沙箱」) |
