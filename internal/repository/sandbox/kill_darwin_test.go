@@ -71,7 +71,13 @@ func TestSandboxDarwinKillsForkChain(t *testing.T) {
 					t.Errorf("結果 = %+v", res)
 					return
 				}
-				pg := <-pidc
+				var pg int
+				select {
+				case pg = <-pidc:
+				default: // 沒回報 pid 就失敗:不能在這裡等,會卡住
+					t.Errorf("工具沒開始:%+v", res)
+					return
+				}
 				time.Sleep(20 * time.Millisecond) // 漏掉的還在 fork:讓它長出來
 				if ids, err := groupPids(pg); err != nil || slices.ContainsFunc(ids, func(p int) bool { return !pidDead(p) }) {
 					t.Errorf("群組 %d 還有活的:%v %v", pg, ids, err)
