@@ -18,116 +18,158 @@ func newMeter(pid int) meter { return &procMeter{pid: pid} }
 
 // canMeasure:別人的 process 也要讀得到。/proc 掛了 hidepid 時,不可 dump 的子 process 會看不見。
 func canMeasure() error {
-	if _, _, err := procStat(1); err != nil {
+	if _, err := procStat(1); err != nil {
 		return err
 	}
 	return measureSelf()
 }
 
-// sample 先用便宜的數字(共用的部分會重複算,只會多不會少);超過 max 才用平分共用部分的數字再算一次。
+// sample 先用便宜的數字(共用的部分會重複算);超過 max 才用平分共用部分的數字再算一次。
 func (m *procMeter) sample(max uint64) (procs int, mem uint64, err error) {
-	ids, err := m.members()
+	all, err := m.members()
 	if err != nil {
 		return 0, 0, err
 	}
-	now := make(map[int]bool, len(ids))
-	rough := make(map[int]usage, len(ids))
-	for _, p := range ids {
+	now := make(map[int]bool, len(all))
+	use := make(map[int]usage, len(all))
+	for p := range all {
 		u, err := status(p)
 		// 其他成員量不到,當作剛結束
 		if err != nil && p == m.pid && !m.dead() {
 			return 0, 0, err
 		}
-		now[p], rough[p] = true, u
+		now[p], use[p] = true, u
 		mem += u.shared + u.own
 	}
 	prev := m.prev
 	m.prev = now
 	if mem <= max {
-		return len(ids), mem, nil
+		return len(all), mem, nil
+	}
+	for p, u := range use {
+		if pss, ok := smaps(u.dir); ok { // 跑工具的子 process 不可 dump,讀不到就沿用第一步
+			u.shared = pss
+			use[p] = u
+		}
+	}
+	// 剛開的程式在 execve 之前可能跟上一代用同一份記憶體(vfork、Go 的 os/exec),這時兩邊的平分數字都是整份。
+	// 看起來是這樣的(上次還不在、上一代在群組裡、虛擬大小差不多)兩個只算大的那個;其他新開的照算
+	for p, st := range all {
+		if par, ok := all[st.ppid]; ok && p != m.pid && !prev[p] && near(st.vsize, par.vsize) {
+			c, u := use[p], use[st.ppid]
+			if c.shared+c.own > u.shared+u.own {
+				use[st.ppid] = c
+			}
+			use[p] = usage{}
+		}
 	}
 	mem = 0
-	for p, u := range rough {
-		// 只算上次就在的:剛開的程式在 execve 之前可能跟上一代用同一份記憶體(vfork、Go 的 os/exec),
-		// 這時兩邊的平分數字都是整份,會算成兩倍
-		if p != m.pid && !prev[p] {
-			continue
-		}
-		if pss, ok := smaps(p); ok { // 跑工具的子 process 不可 dump,讀不到就沿用第一步
-			u.shared = pss
-		}
+	for _, u := range use {
 		mem += u.shared + u.own
 	}
-	return len(ids), mem, nil
+	return len(all), mem, nil
 }
 
 // members 是跑工具的子 process 與它群組裡的 process(含殭屍)。/proc 只列 process,不列執行緒。
-func (m *procMeter) members() ([]int, error) {
-	d, err := os.Open("/proc")
+func (m *procMeter) members() (map[int]stat, error) {
+	names, err := dirNames("/proc")
 	if err != nil {
 		return nil, err
 	}
-	defer d.Close()
-	names, err := d.Readdirnames(-1)
-	if err != nil {
-		return nil, err
-	}
-	ids := []int{m.pid} // 換了群組也算
+	self, _ := procStat(m.pid)       // 看不見時由 status 回錯
+	all := map[int]stat{m.pid: self} // 換了群組也算
 	for _, n := range names {
 		p, err := strconv.Atoi(n)
 		if err != nil || p == m.pid {
 			continue
 		}
-		if _, pg, err := procStat(p); err == nil && pg == m.pid {
-			ids = append(ids, p)
+		if st, err := procStat(p); err == nil && st.pgrp == m.pid {
+			all[p] = st
 		}
 	}
-	return ids, nil
+	return all, nil
+}
+
+func dirNames(path string) ([]string, error) {
+	d, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	return d.Readdirnames(-1)
 }
 
 // dead:子 process 已經結束、等著被回收。看不見它(hidepid)不算結束:還沒回收,一定在。
 func (m *procMeter) dead() bool {
-	st, _, err := procStat(m.pid)
-	return err == nil && (st == 'Z' || st == 'X')
+	st, err := procStat(m.pid)
+	return err == nil && (st.state == 'Z' || st.state == 'X')
 }
 
-// procStat 讀 /proc/<pid>/stat 的狀態與 process 群組。
-func procStat(pid int) (state byte, pgrp int, err error) {
+// stat 是 /proc/<pid>/stat 裡要用的欄位。
+type stat struct {
+	state      byte
+	ppid, pgrp int
+	vsize      uint64
+}
+
+func procStat(pid int) (st stat, err error) {
 	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
-		return 0, 0, err
+		return st, err
 	}
 	// 「pid (名稱) 狀態 ppid pgrp …」:名稱可以含空白與括號,從最後一個右括號往後切
 	f := strings.Fields(string(b[bytes.LastIndexByte(b, ')')+1:]))
-	if len(f) < 3 || len(f[0]) != 1 {
-		return 0, 0, errors.New("看不懂 /proc/<pid>/stat")
+	if len(f) < 21 || len(f[0]) != 1 {
+		return st, errors.New("看不懂 /proc/<pid>/stat")
 	}
-	pgrp, err = strconv.Atoi(f[2])
-	return f[0][0], pgrp, err
+	st.state = f[0][0]
+	var e1, e2, e3 error
+	st.ppid, e1 = strconv.Atoi(f[1])
+	st.pgrp, e2 = strconv.Atoi(f[2])
+	st.vsize, e3 = strconv.ParseUint(f[20], 10, 64)
+	return st, errors.Join(e1, e2, e3)
 }
 
-// usage 的 shared 是可能跟別人共用的記憶體,own 是自己的。
-type usage struct{ shared, own uint64 }
+// usage 的 shared 是可能跟別人共用的記憶體,own 是自己的;dir 是讀到數字的 /proc 目錄。
+type usage struct {
+	shared, own uint64
+	dir         string
+}
 
-// status 是第一步的數字。正在結束的 process 與殭屍沒有這些欄位:記憶體已經還了,算 0。
+// status 是第一步的數字。主執行緒先結束、別的執行緒還在跑時,/proc/<pid> 本身沒有記憶體欄位,要改看還活著的執行緒。
+// 每個執行緒都沒有:正在結束或已是殭屍,記憶體已經還了,算 0。
 func status(pid int) (usage, error) {
-	kv, err := kbFields(pid, "status")
+	dir := "/proc/" + strconv.Itoa(pid)
+	kv, err := kbFields(dir + "/status")
 	if err != nil {
 		return usage{}, err
 	}
-	return usage{shared: kv["RssAnon"] + kv["RssShmem"] + kv["VmSwap"], own: kv["VmPTE"] + kv["HugetlbPages"]}, nil
+	if _, ok := kv["RssAnon"]; !ok {
+		tids, _ := dirNames(dir + "/task")
+		for _, t := range tids {
+			d := dir + "/task/" + t
+			if v, err := kbFields(d + "/status"); err == nil && v["RssAnon"] > 0 {
+				kv, dir = v, d
+				break
+			}
+		}
+	}
+	return usage{shared: kv["RssAnon"] + kv["RssShmem"] + kv["VmSwap"], own: kv["VmPTE"] + kv["HugetlbPages"], dir: dir}, nil
 }
 
 // smaps 是平分共用部分的匿名、共享與換出去的記憶體。
-func smaps(pid int) (uint64, bool) {
-	kv, err := kbFields(pid, "smaps_rollup")
+func smaps(dir string) (uint64, bool) {
+	kv, err := kbFields(dir + "/smaps_rollup")
 	_, ok := kv["Pss_Anon"]
 	return kv["Pss_Anon"] + kv["Pss_Shmem"] + kv["SwapPss"], err == nil && ok
 }
 
+// near:差 64 MiB 以內。上一代的別的執行緒可能剛好在配置,不要求完全相同。
+func near(a, b uint64) bool { return a <= b+64<<20 && b <= a+64<<20 }
+
 // kbFields 把「名稱: 數字 kB」的行讀成 bytes。
-func kbFields(pid int, file string) (map[string]uint64, error) {
-	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/" + file)
+func kbFields(path string) (map[string]uint64, error) {
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -16,6 +17,12 @@ import (
 )
 
 func init() {
+	if os.Getenv("CUIRASS_THREAD_HELPER") == "1" {
+		// init 一定在主執行緒上跑:吃了記憶體之後只結束這條執行緒,15 秒後整個結束
+		hog(200)
+		go func() { time.Sleep(15 * time.Second); os.Exit(0) }()
+		_, _, _ = syscall.Syscall(syscall.SYS_EXIT, 0, 0, 0)
+	}
 	extraTools = append(extraTools,
 		entity.ToolDef{Name: "oomadj", Effects: entity.EffectsExec, Execute: func(ctx context.Context, _ map[string]any, tc entity.ToolCtx) (entity.ToolOutput, error) {
 			if _, err := tc.Host(ctx, "pid", map[string]any{"pid": os.Getpid()}); err != nil {
@@ -79,4 +86,44 @@ func TestSandboxLinuxForkedWorkers(t *testing.T) {
 	if res.Failed {
 		t.Fatalf("一直開程式:%+v", res)
 	}
+}
+
+// 一直換新的程式、每個都拿著同一大塊記憶體:每次量都是新 pid,也要停得掉。
+func TestSandboxLinuxForkChainMemory(t *testing.T) {
+	r := lockedRunner(t)
+	// 每一代活 10ms 就換下一代;先開好再吃記憶體,10 秒後自己結束
+	script := `my $x = "x"; $x x= 600 << 20; my $end = time + 10; while (time < $end) { exit if fork(); select(undef, undef, undef, 0.01) }`
+	// 第一代結束後 perl 就算跑完,所以外面再包一層等著
+	script = `if (!fork()) { ` + script + ` exit } sleep 12`
+	start := time.Now()
+	res, pg := runLimits(t, r, map[string]any{"perl": script}, 400, 64)
+	if res.Limit != usecase.LimitMemory || time.Since(start) > 5*time.Second || !groupGone(pg) {
+		t.Fatalf("%v 後:%+v", time.Since(start), res)
+	}
+}
+
+// 主執行緒先結束、別的執行緒還拿著記憶體:照樣量得到。
+func TestMeterLinuxMainThreadExited(t *testing.T) {
+	c := exec.Command(os.Args[0], "-test.run=^TestMeterLinuxMainThreadExited$")
+	c.Env = append(os.Environ(), "CUIRASS_THREAD_HELPER=1")
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Process.Kill(); _ = c.Wait() }()
+	m := newMeter(c.Process.Pid)
+	for range 300 {
+		time.Sleep(20 * time.Millisecond)
+		st, err := procStat(c.Process.Pid)
+		if err != nil || st.state != 'Z' {
+			continue
+		}
+		for _, max := range []uint64{1 << 40, 1} {
+			if n, mem, err := m.sample(max); err != nil || n != 1 || mem < 200<<20 {
+				t.Fatalf("max %d:%d 個,%d MiB,%v", max, n, mem>>20, err)
+			}
+		}
+		return
+	}
+	t.Fatal("主執行緒沒結束")
 }

@@ -18,7 +18,7 @@ const (
 
 // meter 量一次工具呼叫用的資源:跑工具的子 process 加上它的 process 群組。
 type meter interface {
-	// sample 回 process 數(含殭屍)與記憶體(bytes)。max 是記憶體上限:沒超過時可以回粗估(只會多不會少)。
+	// sample 回 process 數(含殭屍)與記憶體(bytes)。max 是記憶體上限:沒超過時可以回粗估(共用的部分重複算)。
 	// 只有子 process 還活著卻量不到時才回錯;它已經結束不算錯。
 	sample(max uint64) (procs int, mem uint64, err error)
 }
