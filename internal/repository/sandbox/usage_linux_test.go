@@ -3,11 +3,14 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -41,6 +44,26 @@ func init() {
 				}
 			}
 			return out("ok")
+		}},
+		// 邊載入 600 MiB、邊用幾條 goroutine 一直開短命程式
+		entity.ToolDef{Name: "loadexec", Effects: entity.EffectsExec, Execute: func(context.Context, map[string]any, entity.ToolCtx) (entity.ToolOutput, error) {
+			var wg sync.WaitGroup
+			var stop atomic.Bool
+			for range 4 {
+				wg.Go(func() {
+					for !stop.Load() {
+						_ = exec.Command(perl, "-e", "1").Run()
+					}
+				})
+			}
+			var data [][]byte
+			for range 600 {
+				data = append(data, bytes.Repeat([]byte{1}, 1<<20))
+				time.Sleep(3 * time.Millisecond)
+			}
+			stop.Store(true)
+			wg.Wait()
+			return out(strconv.Itoa(len(data)))
 		}})
 }
 
@@ -74,12 +97,14 @@ func TestSandboxLinuxOOMScore(t *testing.T) {
 	}
 }
 
-// 一直開短命程式的正常工具不能被停。
+// 一直開短命程式的正常工具不能被停,邊開邊配置記憶體也一樣。
 func TestSandboxLinuxExecLoop(t *testing.T) {
 	r := lockedRunner(t)
-	res := r.Run(context.Background(), usecase.ToolRun{Agent: "ag", Def: entity.ToolDef{Name: "execloop", Effects: entity.EffectsExec}, Ctx: deniedCtx(), MemoryMB: 700, Processes: 64})
-	if res.Failed {
-		t.Fatalf("一直開程式:%+v", res)
+	for name, mb := range map[string]int{"execloop": 700, "loadexec": 1000} {
+		res := r.Run(context.Background(), usecase.ToolRun{Agent: "ag", Def: entity.ToolDef{Name: name, Effects: entity.EffectsExec}, Ctx: deniedCtx(), MemoryMB: mb, Processes: 64})
+		if res.Failed {
+			t.Errorf("%s:%+v", name, res)
+		}
 	}
 }
 
@@ -131,7 +156,7 @@ func TestMeterLinuxMainThreadExited(t *testing.T) {
 
 func TestMergeShared(t *testing.T) {
 	const mb = 1 << 20
-	kid := stat{ppid: 1, vsize: 1040 * mb}
+	kid := stat{ppid: 1}
 	for name, c := range map[string]struct {
 		child stat
 		mm    string
@@ -147,11 +172,10 @@ func TestMergeShared(t *testing.T) {
 		"數字一樣,可是一直都在":  {kid, "a", 402, maxLate + 1, forking{others: 1}, 802},
 		"上一代沒在等,數字差很多": {kid, "a", 500, 0, forking{others: 9}, 900},
 		"已經 execve":    {kid, "b", 402, 0, forking{1, 1}, 802},
-		"虛擬大小差很多":      {stat{ppid: 1, vsize: 1100 * mb}, "a", 402, 0, forking{1, 1}, 802},
-		"上一代不在群組":      {stat{ppid: 9, vsize: 1040 * mb}, "a", 402, 0, forking{1, 1}, 802},
+		"上一代不在群組":      {stat{ppid: 9}, "a", 402, 0, forking{1, 1}, 802},
 	} {
 		use := map[int]usage{1: {shared: 400 * mb, mm: "a"}, 2: {shared: c.mem * mb, mm: c.mm}}
-		mergeShared(use, map[int]stat{1: {vsize: 1000 * mb}, 2: c.child}, map[int]int{1: 9, 2: c.seen}, map[int]forking{1: c.par}, 1)
+		mergeShared(use, map[int]stat{1: {}, 2: c.child}, map[int]int{1: 9, 2: c.seen}, map[int]forking{1: c.par}, 1)
 		if got := use[1].shared + use[2].shared; got != c.want*mb {
 			t.Errorf("%s:%d MiB", name, got/mb)
 		}

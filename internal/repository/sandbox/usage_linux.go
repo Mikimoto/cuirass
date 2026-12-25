@@ -97,7 +97,7 @@ func (m *procMeter) sample(stop <-chan struct{}, limit uint64) (total used, err 
 }
 
 // mergeShared:剛開的程式在 execve 之前可能跟上一代用同一份記憶體(vfork、Go 的 os/exec),這時兩邊的平分數字都是整份。
-// 上一代在群組裡、位址範圍(mm)相同、虛擬大小差不多的才可能是,execve 之後位址範圍就不同了。
+// 上一代在群組裡、位址範圍(mm)相同的才可能是,execve 之後位址範圍就不同了。
 // 只 fork 不 execve 的也符合這些,所以還要下面其中一個成立,兩個才只算大的那個:
 //   - 上一代有執行緒在等。機器忙的時候會等好一陣子,最多合併 maxMerge 次。
 //   - 兩邊的數字幾乎一樣。核心先叫醒上一代才換掉子程式的記憶體,這個空檔裡上一代看起來是閒著的。
@@ -110,8 +110,8 @@ func mergeShared(use map[int]usage, all map[int]stat, prev map[int]int, threads 
 	}
 	var same []pair
 	for p, st := range all {
-		par, ok := all[st.ppid]
-		if c, u := use[p], use[st.ppid]; ok && p != leader && c.mm == u.mm && near(st.vsize, par.vsize) {
+		_, ok := all[st.ppid]
+		if c, u := use[p], use[st.ppid]; ok && p != leader && c.mm == u.mm {
 			a, b := c.shared+c.own, u.shared+u.own
 			same = append(same, pair{p, max(a, b) - min(a, b)})
 		}
@@ -191,7 +191,6 @@ func (m *procMeter) dead() bool {
 type stat struct {
 	state      byte
 	ppid, pgrp int
-	vsize      uint64
 }
 
 func procStat(pid int) (stat, error) { return readStat("/proc/" + strconv.Itoa(pid) + "/stat") }
@@ -203,15 +202,14 @@ func readStat(path string) (st stat, err error) {
 	}
 	// 「pid (名稱) 狀態 ppid pgrp …」:名稱可以含空白與括號,從最後一個右括號往後切
 	f := strings.Fields(string(b[bytes.LastIndexByte(b, ')')+1:]))
-	if len(f) < 21 || len(f[0]) != 1 {
+	if len(f) < 3 || len(f[0]) != 1 {
 		return st, errors.New("看不懂 /proc/<pid>/stat")
 	}
 	st.state = f[0][0]
-	var e1, e2, e3 error
+	var e1, e2 error
 	st.ppid, e1 = strconv.Atoi(f[1])
 	st.pgrp, e2 = strconv.Atoi(f[2])
-	st.vsize, e3 = strconv.ParseUint(f[20], 10, 64)
-	return st, errors.Join(e1, e2, e3)
+	return st, errors.Join(e1, e2)
 }
 
 // usage 的 shared 是可能跟別人共用的記憶體,own 是自己的;dir 是讀到數字的 /proc 目錄,
@@ -250,9 +248,6 @@ func smaps(dir string) (pss uint64, mm string, ok bool) {
 	mm, _, _ = strings.Cut(string(b), " ")
 	return kv["Pss_Anon"] + kv["Pss_Shmem"] + kv["SwapPss"], mm, err == nil && ok
 }
-
-// near:差 64 MiB 以內。上一代的別的執行緒可能剛好在配置,不要求完全相同。
-func near(a, b uint64) bool { return a <= b+64<<20 && b <= a+64<<20 }
 
 func kbFields(path string) (map[string]uint64, error) {
 	b, err := os.ReadFile(path)

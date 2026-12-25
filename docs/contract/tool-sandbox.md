@@ -120,8 +120,8 @@ behaviors: [sandbox-all-tools, sandbox-machine-required, sandbox-fs-exec, sandbo
 
 - `Limits.ToolMemoryMB`（預設 2048，單位 MiB）是一次工具呼叫用的記憶體上限，`Limits.ToolProcesses`（預設 256）是同時的 process 數上限。檢查規則同其他 `Limits`。`0` 代表不准執行（所有平台）；沒有「不限制」的值，要放寬就給大的數字。
 - 算的是跑工具的子 process，加上它的 process 群組裡所有成員的總和。還沒回收的殭屍算進 process 數，執行緒不算。
-- 記憶體分兩步，fork 出來的程式共用的部分才不會重複算。macOS 先加總 `phys_footprint`，超過時逐個記憶體區把核心說共用的頁除以這次呼叫裡用同一份的 process 數再判斷一次：同一個位址、同一段，而且物件編號相同或上一代在那裡也有共用的頁。Linux 先加總 `/proc/<pid>/status` 的 `RssAnon`、`RssShmem`、`VmSwap`、`VmPTE`、`HugetlbPages`，超過時改用 `smaps_rollup` 平分共用的部分再判斷一次。剛開的程式在 `execve` 之前可能還跟上一代用同一份記憶體，兩邊讀到的都是整份。位址範圍跟上一代相同、虛擬大小差 64 MiB 以內，而且上一代有執行緒正在等它（最多約 1 秒）、或兩邊的數字差 4 MiB 以內（最多 6 次量測）時，兩個只算大的那個；上一代的一條執行緒最多合併一個。
-- 兩個平台算出來都不低於用最多的那一個 process 自己的數字（第一步的）：一直換程式拿著同一塊記憶體通常躲不掉，單次的短命 worker 也不會被誤停。第二步量到一半就結束的其他 process 不另外加，剛 fork 的程式分走的部分也可能少算，下一次再量。已知限制：完全不停、每幾毫秒就換一代的程式，列名單時可能剛好看不到，會漏算；最多到 `ToolTimeoutMs`。
+- 記憶體分兩步，fork 出來的程式共用的部分才不會重複算。macOS 先加總 `phys_footprint`，超過時逐個記憶體區把核心說共用的頁除以這次呼叫裡用同一份的 process 數再判斷一次：同一個位址、同一段，而且物件編號相同或上一代在那裡也有共用的頁。Linux 先加總 `/proc/<pid>/status` 的 `RssAnon`、`RssShmem`、`VmSwap`、`VmPTE`、`HugetlbPages`，超過時改用 `smaps_rollup` 平分共用的部分再判斷一次。剛開的程式在 `execve` 之前可能還跟上一代用同一份記憶體，兩邊讀到的都是整份。位址範圍跟上一代相同，而且上一代有執行緒正在等它（最多約 1 秒）、或兩邊的數字差 4 MiB 以內（最多 6 次量測）時，兩個只算大的那個；上一代的一條執行緒最多合併一個。
+- 兩個平台算出來都不低於用最多的那一個 process 自己的數字（第一步的）：一直換程式拿著同一塊記憶體通常躲不掉，單次的短命 worker 也不會被誤停。第二步量到一半就結束的其他 process 不另外加，剛 fork 的程式分走的部分也可能少算，下一次再量。已知限制（macOS）：開 worker 的那一層先結束、worker 還在用同一份資料時可能多算；worker 改掉繼承來的整份資料、再各自 fork 時會少算。已知限制：完全不停、每幾毫秒就換一代的程式，列名單時可能剛好看不到，會漏算；最多到 `ToolTimeoutMs`。
 - 父 process 每次量完休息 20ms；量一次超過 2ms 時休息 10 倍的時間，最多 200ms。從子 process 起來開始，到殺群組之前停止。
 - 超過 → 停止代辦、殺掉整個群組，工具結果是錯誤 `工具用的記憶體超過上限` 或 `工具開的 process 超過上限`，寫一筆 `{Kind:"tool_limit", Tool, Agent, Reason}`，`Reason` 是 `memory` 或 `processes`，不寫 `sandbox_crash`。這輪繼續。
 - 中止、逾時優先：同時發生時照中止或逾時處理，不寫 `tool_limit`。工具的結果先到就用結果，之後才超過的照樣殺，結果不變。
