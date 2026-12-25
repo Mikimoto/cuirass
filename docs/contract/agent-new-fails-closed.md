@@ -14,6 +14,7 @@ behaviors: [new-rejects-bad-tool, new-rejects-open-schema, new-rejects-bad-polic
   - `Effects` 是 `EffectsFS` 或 `EffectsExec`，而這個平台沒有沙箱（Linux、macOS 以外），訊息為「這個平台沒有沙箱，不支援 fs/exec 工具」。Linux、macOS 上可以註冊（見 `tool-sandbox`；順序見下方「錯誤的先後」）。`EffectsFSRead`（唯讀，見 `tool-fs-read`）與 `EffectsFSWrite`（見 `tool-fs-write`）所有平台都可以註冊。
   - `Effects` 不是 `EffectsNone`、`EffectsNetwork`、`EffectsFSRead`、`EffectsFSWrite`、`EffectsFS`、`EffectsExec`（例如空字串）。
   - `ToolDef.HostCalls` 有名稱不在 `AgentOptions.HostCalls`，或 `AgentOptions.HostCalls` 有不合法的項目（名稱、schema、`Run` 是 nil），見 `host-call`。
+  - `ToolDef.HTTPAuth` 非空而 `Effects` 不是 `EffectsNetwork`，見 `tool-http-auth`。
   - `ToolDef.HTTPAuth` 的主機不在 `AgentOptions.HTTPHeaders`，或 `HTTPHeaders` 的主機不在 `Policy.Hosts`，見 `tool-http-auth`。
 - 工具 schema（`ToolDef.Parameters`）：
   - 根層沒有 `additionalProperties: false`，回傳的錯誤可用 `errors.Is` 對到 `entity.ErrSchemaNotClosed`。

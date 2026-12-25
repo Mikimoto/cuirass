@@ -13,6 +13,7 @@ behaviors: [http-auth-inject, http-auth-redact]
 - `ToolDef.HTTPAuth []string`：這個工具要用哪些主機的金鑰。註冊時會被複製，之後改呼叫端的切片不影響金鑰注入。
 - 主機鍵照 `Policy.Hosts` 的方式正規化（小寫）後比對。下列情況 `New` 回 error：
   - `HTTPHeaders` 的鍵不在 `Policy.Hosts` → `httpHeaders 的主機不在 policy.hosts:<h>`。
+  - `HTTPAuth` 非空，但工具不是 `EffectsNetwork`（用不了 `tc.HTTP`，見 `tool-egress-allowlist`）→ `工具 <name> 有 httpAuth,effects 必須是 network`。這項比下一項先檢查。
   - `ToolDef.HTTPAuth` 的主機不在 `HTTPHeaders` → `工具 <name> 的 httpAuth 主機沒有設定 header:<h>`。
   - 兩個主機鍵正規化後相同 → `httpHeaders 的主機重複:<h>`；同一主機的兩個 header 名稱不分大小寫相同 → `httpHeaders 的 header 重複:<h> <name>`。不默默合併。
   - header 名稱不是 token（空字串或含英數與 ``!#$%&'*+-.^_`|~`` 以外的字元）→ `httpHeaders 的 header 名稱不合法:<h> <name 加引號>`；值含 CR、LF、NUL → `httpHeaders 的 header 值不合法:<h> <name>`。訊息不帶值。

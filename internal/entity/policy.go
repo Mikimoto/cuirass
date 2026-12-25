@@ -9,6 +9,7 @@ import (
 // Effects 是工具的副作用等級。
 // fs-read / fs-write 走 ToolCtx:fs-read 只能透過 ToolCtx.FS 讀 Policy.ReadDirs 裡的一般檔案;
 // fs-write 另可透過 ToolCtx.Write 寫 Policy.WriteDirs,每次呼叫都要先經 Consent 同意。兩者都不是沙箱:工具自己用 os 擋不到。
+// ToolCtx.HTTP 只有 network 能用:同一個工具不能又讀寫檔案又用 ToolCtx.HTTP。
 // fs / exec 只在有沙箱的平台能註冊。
 type Effects string
 
@@ -58,6 +59,7 @@ type HostCall struct {
 type HostFunc func(ctx context.Context, name string, args map[string]any) (any, error)
 
 // ToolCtx 是工具執行時拿到的能力;取消走 Execute 的 ctx。
+// HTTP 只有宣告 EffectsNetwork 的工具能用。
 // FS 只有宣告 EffectsFSRead、EffectsFSWrite、EffectsFS 的工具能用;Write 只有 EffectsFSWrite、EffectsFS 的工具能用,
 // 而且只在這次呼叫期間有效,呼叫結束就撤銷。其他工具呼叫一律回錯。
 type ToolCtx struct {
@@ -107,7 +109,7 @@ type ToolDef struct {
 	AuditArgs []string
 	// HostCalls 是工具能透過 ToolCtx.Host 呼叫的主機呼叫名稱。
 	HostCalls []string
-	// HTTPAuth 是這個工具要用哪些主機的金鑰;經 ToolCtx.HTTP 連到該主機時由框架注入,工具看不到值。
+	// HTTPAuth 是這個工具要用哪些主機的金鑰;經 ToolCtx.HTTP 連到該主機時由框架注入,工具看不到值。只有 EffectsNetwork 的工具能設。
 	HTTPAuth []string
 }
 
