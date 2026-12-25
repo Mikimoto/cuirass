@@ -83,9 +83,15 @@ func TestRedactTokenBoundary(t *testing.T) {
 		{"AIza" + strings.Repeat("x", 10) + aws + "zzzzz", "[REDACTED:gemini-key]"},
 		{"alice@example.com_bak", "[REDACTED:email]_bak"},
 		// email 後面直接黏著 token:email 不能只吃掉 ghp,露出剩下的部分
-		{"alice@example.com" + gh, "[REDACTED:email]"},
+		{"alice@example.com" + gh, "[REDACTED:email][REDACTED:api-key]"},
+		{"alice@example.c" + gh, "[REDACTED:email][REDACTED:api-key]"},
+		{"alice@example.com" + gh + gh, "[REDACTED:email][REDACTED:api-key]"},
+		{"alice@example.com" + gh + "bob@corp.com", "[REDACTED:email]ghp[REDACTED:email]"},
+		// token 黏著 token:前一個不能吃掉後一個的 ghp,露出剩下的部分
+		{gh + gh + " z", "[REDACTED:api-key] z"},
+		{"x_" + gh + "gho_" + strings.Repeat("aB3d", 9) + gh, "x_[REDACTED:api-key]"},
 		{"alice@example." + gh + " z", "alice@example.[REDACTED:api-key] z"},
-		{"alice@example.com" + gh + "_old", "[REDACTED:email]_old"},
+		{"alice@example.com" + gh + "_old", "[REDACTED:email][REDACTED:api-key]_old"},
 		// 兩個 email 只隔一個底線:底線不能被前一個吃掉,否則後一個沒有起點
 		{"alice@example.com_bob@corp.com", "[REDACTED:email][REDACTED:email]"},
 		{"_alice@example.com", "[REDACTED:email]"},
