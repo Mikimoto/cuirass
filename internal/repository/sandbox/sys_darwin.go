@@ -44,19 +44,18 @@ func pidDead(pid int) bool {
 	return e == syscall.ESRCH || e == 0 && info[1] == procStatusZomb
 }
 
-// killRounds 是最多殺幾次;每次隔 1ms。
-const killRounds = 200
+// killLimit 是最多殺多久。通常幾毫秒;機器很忙時實測到 0.8 秒。
+const killLimit = 2 * time.Second
 
 // killGroup 殺掉整個群組,回有沒有清空。要在回收子 process 之前呼叫:之後群組號碼可能已經給了別人。
 // macOS 殺一次會漏掉正在 fork 的程式,所以殺到清空為止。
 func killGroup(pg int) bool {
 	list := func() ([]int, error) { return groupPids(pg) }
-	for range killRounds {
+	for end := time.Now().Add(killLimit); time.Now().Before(end); time.Sleep(time.Millisecond) {
 		_ = syscall.Kill(-pg, syscall.SIGKILL)
 		if groupEmpty(list, pidDead) {
 			return true
 		}
-		time.Sleep(time.Millisecond)
 	}
 	return false
 }
