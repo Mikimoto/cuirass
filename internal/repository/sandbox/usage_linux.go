@@ -2,8 +2,10 @@ package sandbox
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -72,11 +74,13 @@ func (m *procMeter) sample(stop <-chan struct{}, limit uint64) (total used, err 
 		if err != nil && p == m.pid && !m.dead() {
 			return total, err
 		}
-		use[p] = u                       // 量到一半結束的是 0
-		if pss, ok := smaps(u.dir); ok { // 跑工具的子 process 不可 dump,讀不到就沿用第一步
-			u.shared = pss
+		use[p] = u // 量到一半結束的是 0
+		if pss, mm, ok := smaps(u.dir); ok {
+			u.shared, u.mm = pss, mm
 			use[p] = u
-		}
+		} else if u, err = status(p); err != nil || u.shared == 0 { // 剛結束
+			use[p] = usage{}
+		} // 跑工具的子 process 不可 dump,讀不到就沿用便宜的數字
 	}
 	mergeShared(use, all, prev, waits, m.pid)
 	for _, u := range use {
@@ -87,12 +91,28 @@ func (m *procMeter) sample(stop <-chan struct{}, limit uint64) (total used, err 
 }
 
 // mergeShared:剛開的程式在 execve 之前可能跟上一代用同一份記憶體(vfork、Go 的 os/exec),這時兩邊的平分數字都是整份。
-// 上一代在群組裡、虛擬大小差不多,而且剛開(上次還不在)的,兩個只算大的那個;其他新開的照算,一直換新程式也躲不掉。
-// 機器忙的時候會卡在 execve 之前好一陣子,上次就在了:這時上一代要有執行緒在等(waits),等幾條就最多合併幾個,而且不超過 maxMerge 次。
+// 上一代在群組裡、位址範圍(mm)相同、虛擬大小差不多,而且剛開(上次還不在)的,兩個只算大的那個。
+// execve 之後位址範圍就不同了,照算。一條執行緒同時只能 vfork 一個,所以每個上一代最多合併執行緒數那麼多個,
+// 數字最接近的優先:只 fork 不 execve 的一直換新程式也躲不掉。
+// 機器忙的時候會卡在 execve 之前好一陣子,上次就在了:這時上一代要有執行緒在等(waits),而且不超過 maxMerge 次。
 func mergeShared(use map[int]usage, all map[int]stat, prev map[int]int, waits map[int]int, leader int) {
+	type pair struct {
+		pid  int
+		diff uint64
+	}
+	var same []pair
 	for p, st := range all {
 		par, ok := all[st.ppid]
-		if !ok || p == leader || !near(st.vsize, par.vsize) {
+		if c, u := use[p], use[st.ppid]; ok && p != leader && c.mm == u.mm && near(st.vsize, par.vsize) {
+			a, b := c.shared+c.own, u.shared+u.own
+			same = append(same, pair{p, max(a, b) - min(a, b)})
+		}
+	}
+	slices.SortFunc(same, func(a, b pair) int { return cmp.Compare(a.diff, b.diff) })
+	merged := make(map[int]int)
+	for _, s := range same {
+		p, st := s.pid, all[s.pid]
+		if merged[st.ppid] >= max(all[st.ppid].threads, 1) {
 			continue
 		}
 		if prev[p] > 0 {
@@ -101,6 +121,7 @@ func mergeShared(use map[int]usage, all map[int]stat, prev map[int]int, waits ma
 			}
 			waits[st.ppid]--
 		}
+		merged[st.ppid]++
 		if c, u := use[p], use[st.ppid]; c.shared+c.own > u.shared+u.own {
 			use[st.ppid] = c
 		}
@@ -159,6 +180,7 @@ func (m *procMeter) dead() bool {
 type stat struct {
 	state      byte
 	ppid, pgrp int
+	threads    int
 	vsize      uint64
 }
 
@@ -175,17 +197,19 @@ func readStat(path string) (st stat, err error) {
 		return st, errors.New("看不懂 /proc/<pid>/stat")
 	}
 	st.state = f[0][0]
-	var e1, e2, e3 error
+	var e1, e2, e3, e4 error
 	st.ppid, e1 = strconv.Atoi(f[1])
 	st.pgrp, e2 = strconv.Atoi(f[2])
 	st.vsize, e3 = strconv.ParseUint(f[20], 10, 64)
-	return st, errors.Join(e1, e2, e3)
+	st.threads, e4 = strconv.Atoi(f[17])
+	return st, errors.Join(e1, e2, e3, e4)
 }
 
-// usage 的 shared 是可能跟別人共用的記憶體,own 是自己的;dir 是讀到數字的 /proc 目錄。
+// usage 的 shared 是可能跟別人共用的記憶體,own 是自己的;dir 是讀到數字的 /proc 目錄,
+// mm 是整個位址空間的範圍(讀不到是空的)。
 type usage struct {
 	shared, own uint64
-	dir         string
+	dir, mm     string
 }
 
 // status 是第一步的數字。主執行緒先結束、別的執行緒還在跑時,/proc/<pid> 本身沒有記憶體欄位,要改看還活著的執行緒。
@@ -209,22 +233,25 @@ func status(pid int) (usage, error) {
 	return usage{shared: kv["RssAnon"] + kv["RssShmem"] + kv["VmSwap"], own: kv["VmPTE"] + kv["HugetlbPages"], dir: dir}, nil
 }
 
-// smaps 是平分共用部分的匿名、共享與換出去的記憶體。
-func smaps(dir string) (uint64, bool) {
-	kv, err := kbFields(dir + "/smaps_rollup")
-	_, ok := kv["Pss_Anon"]
-	return kv["Pss_Anon"] + kv["Pss_Shmem"] + kv["SwapPss"], err == nil && ok
+// smaps 是平分共用部分的匿名、共享與換出去的記憶體,與位址空間的範圍(第一行「開始-結束 …」)。
+func smaps(dir string) (pss uint64, mm string, ok bool) {
+	b, err := os.ReadFile(dir + "/smaps_rollup")
+	kv := parseKB(b)
+	_, ok = kv["Pss_Anon"]
+	mm, _, _ = strings.Cut(string(b), " ")
+	return kv["Pss_Anon"] + kv["Pss_Shmem"] + kv["SwapPss"], mm, err == nil && ok
 }
 
 // near:差 64 MiB 以內。上一代的別的執行緒可能剛好在配置,不要求完全相同。
 func near(a, b uint64) bool { return a <= b+64<<20 && b <= a+64<<20 }
 
-// kbFields 把「名稱: 數字 kB」的行讀成 bytes。
 func kbFields(path string) (map[string]uint64, error) {
 	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
+	return parseKB(b), err
+}
+
+// parseKB 把「名稱: 數字 kB」的行讀成 bytes。
+func parseKB(b []byte) map[string]uint64 {
 	kv := map[string]uint64{}
 	for l := range strings.Lines(string(b)) {
 		k, v, _ := strings.Cut(l, ":")
@@ -234,5 +261,5 @@ func kbFields(path string) (map[string]uint64, error) {
 			}
 		}
 	}
-	return kv, nil
+	return kv
 }

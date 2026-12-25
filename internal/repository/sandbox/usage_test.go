@@ -319,3 +319,36 @@ while (time < $end) {
 		t.Fatalf("%+v", res)
 	}
 }
+
+// 上一代邊改資料邊開只讀的長命 worker:真的約 250 MiB,不能重複算。
+func TestSandboxStaggeredWorkers(t *testing.T) {
+	ru, _ := newTR(t, []string{perl})
+	script := `my $x = "x"; $x x= 200 << 20;
+for my $k (1..20) {
+	if (!fork()) { my $s = 0; for (my $i = 0; $i < length $x; $i += 4096) { $s += ord substr($x, $i, 1) } sleep 3; exit }
+	select(undef, undef, undef, 0.1);
+	for my $j (0..99) { substr($x, $j * (2 << 20) + $k * 16384, 1) = "y" }
+}
+1 while wait() > 0`
+	if res, _ := runLimits(t, ru.(*runner), map[string]any{"perl": script}, 700, 64); res.Limit != "" || res.Failed {
+		t.Fatalf("%+v", res)
+	}
+}
+
+// 平行跑很多短命小程式,每個都不大、加起來遠超過上限:每次量都是新的一批,也要停得掉。
+func TestSandboxManySmallPrograms(t *testing.T) {
+	ru, _ := newTR(t, []string{perl})
+	for name, child := range map[string]string{
+		"execve": `exec $^X, "-e", 'my $x = "x"; $x x= 50 << 20; select(undef, undef, undef, 0.03)'`,
+		"只 fork": `my $x = "x"; $x x= 50 << 20; select(undef, undef, undef, 0.03); exit`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			script := `my ($n, $end) = (0, time + 8); while (time < $end) { while ($n < 30) { if (!fork()) { ` + child + ` } $n++ } wait(); $n-- } 1 while wait() > 0`
+			start := time.Now()
+			res, _ := runLimits(t, ru.(*runner), map[string]any{"perl": script}, 400, 128)
+			if res.Limit != usecase.LimitMemory || time.Since(start) > 5*time.Second {
+				t.Fatalf("%v 後:%+v", time.Since(start), res)
+			}
+		})
+	}
+}

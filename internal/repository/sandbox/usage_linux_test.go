@@ -129,26 +129,34 @@ func TestMeterLinuxMainThreadExited(t *testing.T) {
 	t.Fatal("主執行緒沒結束")
 }
 
-// 上一代在群組裡、虛擬大小差不多,而且剛開或上一代在等的才合併。
+// 上一代在群組裡、位址範圍相同、虛擬大小差不多,而且剛開或上一代在等的才合併。
 func TestMergeShared(t *testing.T) {
 	const mb = 1 << 20
 	for name, c := range map[string]struct {
 		child stat
+		mm    string
 		seen  int
 		waits int
 		want  uint64
 	}{
-		"共用同一份":      {stat{ppid: 1, vsize: 1040 * mb}, 0, 0, 500 * mb},
-		"上次就在":       {stat{ppid: 1, vsize: 1040 * mb}, 1, 0, 900 * mb},
-		"上次就在、上一代在等": {stat{ppid: 1, vsize: 1040 * mb}, 1, 1, 500 * mb},
-		"等太久":        {stat{ppid: 1, vsize: 1040 * mb}, maxMerge + 1, 1, 900 * mb},
-		"虛擬大小差很多":    {stat{ppid: 1, vsize: 1100 * mb}, 0, 1, 900 * mb},
-		"上一代不在群組":    {stat{ppid: 9, vsize: 1040 * mb}, 0, 1, 900 * mb},
+		"共用同一份":      {stat{ppid: 1, vsize: 1040 * mb}, "a", 0, 0, 500 * mb},
+		"已經 execve":  {stat{ppid: 1, vsize: 1040 * mb}, "b", 0, 1, 900 * mb},
+		"上次就在":       {stat{ppid: 1, vsize: 1040 * mb}, "a", 1, 0, 900 * mb},
+		"上次就在、上一代在等": {stat{ppid: 1, vsize: 1040 * mb}, "a", 1, 1, 500 * mb},
+		"等太久":        {stat{ppid: 1, vsize: 1040 * mb}, "a", maxMerge + 1, 1, 900 * mb},
+		"虛擬大小差很多":    {stat{ppid: 1, vsize: 1100 * mb}, "a", 0, 1, 900 * mb},
+		"上一代不在群組":    {stat{ppid: 9, vsize: 1040 * mb}, "a", 0, 1, 900 * mb},
 	} {
-		use := map[int]usage{1: {shared: 400 * mb}, 2: {shared: 500 * mb}}
+		use := map[int]usage{1: {shared: 400 * mb, mm: "a"}, 2: {shared: 500 * mb, mm: c.mm}}
 		mergeShared(use, map[int]stat{1: {vsize: 1000 * mb}, 2: c.child}, map[int]int{1: 9, 2: c.seen}, map[int]int{1: c.waits}, 1)
 		if got := use[1].shared + use[2].shared; got != c.want {
 			t.Errorf("%s:%d MiB", name, got/mb)
 		}
+	}
+	// 一條執行緒最多合併一個,數字最接近的優先
+	use := map[int]usage{1: {shared: 400}, 2: {shared: 50}, 3: {shared: 401}, 4: {shared: 60}}
+	mergeShared(use, map[int]stat{1: {threads: 1}, 2: {ppid: 1}, 3: {ppid: 1}, 4: {ppid: 1}}, nil, map[int]int{}, 1)
+	if use[1].shared != 401 || use[2].shared != 50 || use[3].shared != 0 || use[4].shared != 60 {
+		t.Errorf("一條執行緒:%+v", use)
 	}
 }
