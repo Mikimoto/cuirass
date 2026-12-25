@@ -89,7 +89,7 @@ behaviors: [sandbox-all-tools, sandbox-machine-required, sandbox-fs-exec, sandbo
 每次呼叫結束殺整個群組（`sandbox-lifetime`）
 
 - 子 process 開在自己的 process 群組。工具呼叫**每次結束**（正常返回、錯誤、工具逾時、中止、子 process 自己結束）都用 `SIGKILL` 殺掉子 process 本身（它換了群組也殺得到）與整個群組，再回收、刪暫存目錄。工具留下的背景程式活不過這次呼叫。
-- macOS 上殺一次群組會漏掉正在 fork 的程式，所以回收之前重複殺，直到群組裡只剩殭屍、而且確認之後再列一次也沒有新的 pid（每次隔 1ms，最多 2 秒，中止也會等）。用完還有活的就寫 `{Kind:"sandbox_cleanup_failed", Tool, Agent}`，工具結果不變。Linux 殺一次就夠：fork 會先檢查待處理的 signal。
+- macOS 上殺一次群組會漏掉正在 fork 的程式，所以回收之前重複殺，直到群組裡只剩殭屍、而且確認之後再列一次也沒有新的 pid（每次隔 1ms，最多 2 秒，中止也會等）。用完還不能確認清空（還有活的，或名單一直列不出來）就在回收後寫 `{Kind:"sandbox_cleanup_failed", Tool, Agent}`，寫這筆不改變工具結果。Linux 殺一次就夠：fork 會先檢查待處理的 signal。
 - 回收之後才刪暫存目錄。暫存目錄在子 process 開始前就以 `os.Root` 打開：先用 `O_DIRECTORY|O_NOFOLLOW` 開路徑（換成符號連結、FIFO 或其他非目錄都直接失敗，不會卡在 FIFO 上），root 從這個 fd 開，再確認路徑上是一般目錄、而且跟 root 是同一個，不是就不開子 process、寫 `sandbox_spawn_failed`。清理（列目錄、改權限、刪除）全經這個 root，最後只解除路徑本身；之後路徑被換成符號連結時，原本的暫存目錄清空後以別的名字留下一個空目錄。工具把裡面的子目錄改成不可讀時，父 process 把目錄改回 0700 再刪；還是刪不掉就寫 `{Kind:"sandbox_cleanup_failed", Tool, Agent}`，工具結果不變。
 - 已知限制：暫存目錄的上層（`os.TempDir()` 或它的上層）在 `WriteDirs` 裡、又有能寫它的程式活著（macOS 上逃出群組的程式、別的 agent 的工具）時，那個程式在暫存目錄打開之後、交給子 process 之前把路徑換成符號連結，這次呼叫的工具拿到的暫存目錄就會被導到連結指向的地方。清理仍只動原本的暫存目錄。要避免就別把暫存目錄的上層放進 `WriteDirs`。
 - `ReadDirs`、`WriteDirs` 每個路徑第一次交給 runner 時記下解析後的目錄身分，runner 存活期間固定。之後解析到別的目錄（例如工具把它刪掉換成符號連結）→ 不開子 process，工具結果是 `工具執行失敗`，寫 `sandbox_spawn_failed`。第一次呼叫之前就被換掉的偵測不到；比對身分之後到子 process 打開路徑之前還有一小段空檔，同時在跑、能寫上層目錄的程式（例如共用 `WriteDirs` 的別的 agent 的工具）可以趁這時換掉；當下解析不到的路徑照舊丟掉、不記身分。
@@ -112,7 +112,7 @@ behaviors: [sandbox-all-tools, sandbox-machine-required, sandbox-fs-exec, sandbo
 工具逾時（`tool-timeout`，所有平台）
 
 - `Limits.ToolTimeoutMs` 是單次工具呼叫的時間上限，預設 60000。檢查規則同其他 `Limits`（非負、不超過 2^53-1、`nil` 用預設）。`0` 代表不准執行：工具不被呼叫，結果是 `工具執行逾時`。
-- 時間由父 process 算，從交給 runner 開始，涵蓋主機呼叫與 `tc` 代辦的時間；同意（`Consent`）不算在內。
+- 時間由父 process 算，從交給 runner 開始，涵蓋主機呼叫、`tc` 代辦與結束後殺群組、回收、刪暫存目錄的時間；清理途中到時也算逾時，不看工具是否已經交出結果。同意（`Consent`）不算在內。
 - 到時 → 工具結果是錯誤 `工具執行逾時`，寫 `{Kind:"tool_timeout", Tool, Agent}`；沙箱裡跑的話殺掉整個群組。這輪繼續。
 - 工具逾時與一輪逾時（`timeout`）、中止分開：這輪的 ctx 先結束時照舊走一輪逾時或中止的流程，不寫 `tool_timeout`。
 

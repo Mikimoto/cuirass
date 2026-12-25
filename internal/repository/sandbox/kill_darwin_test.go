@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"os/exec"
-	"slices"
 	"sync"
 	"syscall"
 	"testing"
@@ -79,8 +78,9 @@ func TestSandboxDarwinKillsForkChain(t *testing.T) {
 					return
 				}
 				time.Sleep(20 * time.Millisecond) // 漏掉的還在 fork:讓它長出來
-				if ids, err := groupPids(pg); err != nil || slices.ContainsFunc(ids, func(p int) bool { return !pidDead(p) }) {
-					t.Errorf("群組 %d 還有活的:%v %v", pg, ids, err)
+				if list := func() ([]int, error) { return groupPids(pg) }; !groupEmpty(list, pidDead) {
+					ids, err := list()
+					t.Errorf("群組 %d 沒清空:%v %v", pg, ids, err)
 				}
 			}
 			// 同時跑:機器忙的時候,列名單與查狀態之間才會被擠開
