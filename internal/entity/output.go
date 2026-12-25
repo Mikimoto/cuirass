@@ -440,7 +440,7 @@ func unsafeTarget(rest string) bool {
 //     定義的網址可以在下一行。標籤可跨行、不含沒跳脫的 [。
 //
 // 只插空白,不會拼出新的 ![、]( 或 ]:。插的空白緊接在 ] 或 ! 之後,改不了任何網址開頭的協定判斷,
-// 所以補完之後不會有危險的 ](、定義或 ![(leftoverCuts(結果, false) 一定是空的)。
+// 所以補完之後不會有 ![,也不會有指向其他協定的 ]( 與定義。512 bytes 的長度以補空白之前為準:補完變長的不再算。
 // 「解析得出來的非 https」那條只是盡量:插了空白可能讓前面一組括號變得解析得出來,留下指向相對路徑的連結。
 func breakLeftovers(s string) string {
 	cuts := leftoverCuts(s, true)
