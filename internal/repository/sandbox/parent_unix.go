@@ -180,9 +180,9 @@ func (r *runner) Run(ctx context.Context, tr usecase.ToolRun) usecase.RunResult 
 			_, _ = io.Copy(io.Discard, c2pR) // 結果之後的東西不處理,只等 EOF
 		}
 	}()
-	o, got, limit := firstOf(sess, over, ctx.Done())
+	o, limit, wait := firstOf(sess, over, ctx.Done())
 	done()
-	if got && o.err == nil {
+	if wait {
 		// 先等它自己結束再殺,不用 Wait 等:回收後才殺群組,群組號碼可能已不屬於這次呼叫
 		select {
 		case <-exited:
@@ -217,13 +217,15 @@ type outcome struct {
 
 // firstOf 等結果、超過上限或中止。select 有好幾個能選時是隨機的,所以選完再看另一邊:
 // 已經有結果就用結果;沒拿到結果(子 process 出錯)又超過上限,算超過上限。
-func firstOf(sess <-chan outcome, over <-chan string, done <-chan struct{}) (o outcome, got bool, limit string) {
+// wait 是要不要等子 process 自己結束:有結果而且沒超過上限才等。
+func firstOf(sess <-chan outcome, over <-chan string, done <-chan struct{}) (o outcome, limit string, wait bool) {
+	got := false
 	select {
 	case o = <-sess:
 		got = true
 	case limit = <-over:
 	case <-done:
-		return o, false, ""
+		return o, "", false
 	}
 	select {
 	case o = <-sess:
@@ -231,13 +233,10 @@ func firstOf(sess <-chan outcome, over <-chan string, done <-chan struct{}) (o o
 	case limit = <-over:
 	default:
 	}
-	if got && limit != "" {
-		if o.err != nil {
-			return outcome{}, false, limit
-		}
-		limit = ""
+	if got && o.err == nil {
+		return o, "", limit == ""
 	}
-	return o, got, limit
+	return o, limit, false
 }
 
 // serve 送出 lock(若有)與 run(已轉好的整則訊息),之後依序代辦子 process 的請求,直到收到結果。

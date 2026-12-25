@@ -179,21 +179,27 @@ func TestSandboxLimitResultFirst(t *testing.T) {
 	}
 }
 
-// 一直量不到:停掉,不當成 crash。
-// 結果與超過上限都已經在等的時候,一定用結果;結果是錯誤時算超過上限,不算 crash。
+// 結果與超過上限都已經在等的時候,一定用結果,而且不再等子 process 自己結束;
+// 沒拿到結果(子 process 出錯)時算超過上限,不算 crash。
 func TestFirstOf(t *testing.T) {
 	for range 200 { // select 是隨機選的
 		for _, bad := range []error{nil, errors.New("x")} {
 			sess, over := make(chan outcome, 1), make(chan string, 1)
 			sess <- outcome{err: bad}
 			over <- usecase.LimitMemory
-			if _, got, limit := firstOf(sess, over, nil); got != (bad == nil) || (limit == "") != (bad == nil) {
-				t.Fatalf("err=%v:got=%v limit=%q", bad, got, limit)
+			if o, limit, wait := firstOf(sess, over, nil); wait || (limit == "") != (bad == nil) || limit == "" && o.err != nil {
+				t.Fatalf("err=%v:%+v limit=%q wait=%v", bad, o, limit, wait)
 			}
 		}
 	}
+	sess := make(chan outcome, 1)
+	sess <- outcome{}
+	if _, limit, wait := firstOf(sess, nil, nil); limit != "" || !wait {
+		t.Fatalf("只有結果:limit=%q wait=%v", limit, wait)
+	}
 }
 
+// 一直量不到:停掉,不當成 crash。
 func TestSandboxLimitsUnmeasurable(t *testing.T) {
 	ru, a := newTR(t, []string{perl})
 	r := ru.(*runner)
