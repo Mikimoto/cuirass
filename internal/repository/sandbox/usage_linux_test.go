@@ -129,34 +129,54 @@ func TestMeterLinuxMainThreadExited(t *testing.T) {
 	t.Fatal("主執行緒沒結束")
 }
 
-// 上一代在群組裡、位址範圍相同、虛擬大小差不多,而且剛開或上一代在等的才合併。
 func TestMergeShared(t *testing.T) {
 	const mb = 1 << 20
+	kid := stat{ppid: 1, vsize: 1040 * mb}
 	for name, c := range map[string]struct {
 		child stat
 		mm    string
+		mem   uint64
 		seen  int
-		waits int
+		par   forking
 		want  uint64
 	}{
-		"共用同一份":      {stat{ppid: 1, vsize: 1040 * mb}, "a", 0, 0, 500 * mb},
-		"已經 execve":  {stat{ppid: 1, vsize: 1040 * mb}, "b", 0, 1, 900 * mb},
-		"上次就在":       {stat{ppid: 1, vsize: 1040 * mb}, "a", 1, 0, 900 * mb},
-		"上次就在、上一代在等": {stat{ppid: 1, vsize: 1040 * mb}, "a", 1, 1, 500 * mb},
-		"等太久":        {stat{ppid: 1, vsize: 1040 * mb}, "a", maxMerge + 1, 1, 900 * mb},
-		"虛擬大小差很多":    {stat{ppid: 1, vsize: 1100 * mb}, "a", 0, 1, 900 * mb},
-		"上一代不在群組":    {stat{ppid: 9, vsize: 1040 * mb}, "a", 0, 1, 900 * mb},
+		"上一代在等":        {kid, "a", 500, 0, forking{waiting: 1}, 500},
+		"上次就在、上一代在等":   {kid, "a", 500, 1, forking{waiting: 1}, 500},
+		"等太久":          {kid, "a", 500, maxMerge + 1, forking{1, 1}, 900},
+		"上一代先醒了,數字一樣":  {kid, "a", 402, 1, forking{others: 1}, 402},
+		"數字一樣,可是一直都在":  {kid, "a", 402, maxLate + 1, forking{others: 1}, 802},
+		"上一代沒在等,數字差很多": {kid, "a", 500, 0, forking{others: 9}, 900},
+		"已經 execve":    {kid, "b", 402, 0, forking{1, 1}, 802},
+		"虛擬大小差很多":      {stat{ppid: 1, vsize: 1100 * mb}, "a", 402, 0, forking{1, 1}, 802},
+		"上一代不在群組":      {stat{ppid: 9, vsize: 1040 * mb}, "a", 402, 0, forking{1, 1}, 802},
 	} {
-		use := map[int]usage{1: {shared: 400 * mb, mm: "a"}, 2: {shared: 500 * mb, mm: c.mm}}
-		mergeShared(use, map[int]stat{1: {vsize: 1000 * mb}, 2: c.child}, map[int]int{1: 9, 2: c.seen}, map[int]int{1: c.waits}, 1)
-		if got := use[1].shared + use[2].shared; got != c.want {
+		use := map[int]usage{1: {shared: 400 * mb, mm: "a"}, 2: {shared: c.mem * mb, mm: c.mm}}
+		mergeShared(use, map[int]stat{1: {vsize: 1000 * mb}, 2: c.child}, map[int]int{1: 9, 2: c.seen}, map[int]forking{1: c.par}, 1)
+		if got := use[1].shared + use[2].shared; got != c.want*mb {
 			t.Errorf("%s:%d MiB", name, got/mb)
 		}
 	}
 	// 一條執行緒最多合併一個,數字最接近的優先
 	use := map[int]usage{1: {shared: 400}, 2: {shared: 50}, 3: {shared: 401}, 4: {shared: 60}}
-	mergeShared(use, map[int]stat{1: {threads: 1}, 2: {ppid: 1}, 3: {ppid: 1}, 4: {ppid: 1}}, nil, map[int]int{}, 1)
+	mergeShared(use, map[int]stat{1: {}, 2: {ppid: 1}, 3: {ppid: 1}, 4: {ppid: 1}}, nil, map[int]forking{1: {waiting: 1}}, 1)
 	if use[1].shared != 401 || use[2].shared != 50 || use[3].shared != 0 || use[4].shared != 60 {
 		t.Errorf("一條執行緒:%+v", use)
+	}
+}
+
+// 很多閒置執行緒的程式同時 fork 很多短命小程式:閒著的執行緒不能讓它們少算。
+func TestMergeSharedIdleThreads(t *testing.T) {
+	const mb = 1 << 20
+	use, all := map[int]usage{1: {shared: 6 * mb}}, map[int]stat{1: {}}
+	for p := 2; p <= 31; p++ {
+		use[p], all[p] = usage{shared: 50 * mb}, stat{ppid: 1}
+	}
+	mergeShared(use, all, nil, map[int]forking{1: {others: 30}}, 1)
+	sum := uint64(0)
+	for _, u := range use {
+		sum += u.shared
+	}
+	if sum != 1506*mb {
+		t.Fatalf("%d MiB", sum/mb)
 	}
 }

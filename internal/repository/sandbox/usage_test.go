@@ -352,3 +352,14 @@ func TestSandboxManySmallPrograms(t *testing.T) {
 		})
 	}
 }
+
+// 每個 worker 在同一個位址載入自己的資料,再各開一個子程式:真的約 1200 MiB,不能當成大家共用一份。
+func TestSandboxWorkersWithOwnData(t *testing.T) {
+	ru, _ := newTR(t, []string{perl})
+	script := `for (1..6) { if (!fork()) { my $x = "x"; $x x= 200 << 20; my $s = 0;
+	fork(); for (my $i = 0; $i < length $x; $i += 4096) { $s += ord substr($x, $i, 1) } sleep 8; exit } }
+1 while wait() > 0`
+	if res, _ := runLimits(t, ru.(*runner), map[string]any{"perl": script}, 700, 64); res.Limit != usecase.LimitMemory {
+		t.Fatalf("%+v", res)
+	}
+}

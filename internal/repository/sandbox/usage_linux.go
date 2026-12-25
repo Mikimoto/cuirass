@@ -13,6 +13,12 @@ import (
 // maxMerge:同一個 process 最多連續合併計算幾次(約 1 秒)。正常的程式早就 execve 了。
 const maxMerge = 50
 
+// 上一代已經不在等、子程式卻還沒換掉記憶體的空檔很短:最多合併這麼多次,而且兩邊的數字要幾乎一樣。
+const (
+	maxLate  = 5
+	lateDiff = 4 << 20
+)
+
 // procMeter 讀 /proc。prev 是上一次量到的成員各已連續看到幾次。
 type procMeter struct {
 	pid  int
@@ -57,12 +63,12 @@ func (m *procMeter) sample(stop <-chan struct{}, limit uint64) (total used, err 
 		return total, nil
 	}
 	total.mem = 0
-	// 先看誰在等子程式 execve,再重讀數字:讀到的數字是共用那份的話,前面一定看得到上一代在等
-	waits := make(map[int]int)
-	for p, st := range all {
-		if _, ok := all[st.ppid]; ok && prev[p] > 0 {
-			if _, done := waits[st.ppid]; !done {
-				waits[st.ppid] = blocked(st.ppid)
+	// 先看上一代的執行緒在做什麼,再重讀數字:子程式換掉記憶體之後,重讀就不會再是共用那份
+	par := make(map[int]forking)
+	for _, st := range all {
+		if _, ok := all[st.ppid]; ok {
+			if _, done := par[st.ppid]; !done {
+				par[st.ppid] = forkingThreads(st.ppid)
 			}
 		}
 	}
@@ -82,7 +88,7 @@ func (m *procMeter) sample(stop <-chan struct{}, limit uint64) (total used, err 
 			use[p] = usage{}
 		} // 跑工具的子 process 不可 dump,讀不到就沿用便宜的數字
 	}
-	mergeShared(use, all, prev, waits, m.pid)
+	mergeShared(use, all, prev, par, m.pid)
 	for _, u := range use {
 		total.mem += u.shared + u.own
 	}
@@ -91,11 +97,13 @@ func (m *procMeter) sample(stop <-chan struct{}, limit uint64) (total used, err 
 }
 
 // mergeShared:剛開的程式在 execve 之前可能跟上一代用同一份記憶體(vfork、Go 的 os/exec),這時兩邊的平分數字都是整份。
-// 上一代在群組裡、位址範圍(mm)相同、虛擬大小差不多,而且剛開(上次還不在)的,兩個只算大的那個。
-// execve 之後位址範圍就不同了,照算。一條執行緒同時只能 vfork 一個,所以每個上一代最多合併執行緒數那麼多個,
-// 數字最接近的優先:只 fork 不 execve 的一直換新程式也躲不掉。
-// 機器忙的時候會卡在 execve 之前好一陣子,上次就在了:這時上一代要有執行緒在等(waits),而且不超過 maxMerge 次。
-func mergeShared(use map[int]usage, all map[int]stat, prev map[int]int, waits map[int]int, leader int) {
+// 上一代在群組裡、位址範圍(mm)相同、虛擬大小差不多的才可能是,execve 之後位址範圍就不同了。
+// 只 fork 不 execve 的也符合這些,所以還要下面其中一個成立,兩個才只算大的那個:
+//   - 上一代有執行緒在等。機器忙的時候會等好一陣子,最多合併 maxMerge 次。
+//   - 兩邊的數字幾乎一樣。核心先叫醒上一代才換掉子程式的記憶體,這個空檔裡上一代看起來是閒著的。
+//
+// 一條執行緒同時只能 vfork 一個,所以一條最多合併一個,數字最接近的優先。
+func mergeShared(use map[int]usage, all map[int]stat, prev map[int]int, threads map[int]forking, leader int) {
 	type pair struct {
 		pid  int
 		diff uint64
@@ -109,19 +117,18 @@ func mergeShared(use map[int]usage, all map[int]stat, prev map[int]int, waits ma
 		}
 	}
 	slices.SortFunc(same, func(a, b pair) int { return cmp.Compare(a.diff, b.diff) })
-	merged := make(map[int]int)
 	for _, s := range same {
 		p, st := s.pid, all[s.pid]
-		if merged[st.ppid] >= max(all[st.ppid].threads, 1) {
+		switch f := threads[st.ppid]; {
+		case f.waiting > 0 && prev[p] <= maxMerge:
+			f.waiting--
+			threads[st.ppid] = f
+		case f.others > 0 && prev[p] <= maxLate && s.diff <= lateDiff:
+			f.others--
+			threads[st.ppid] = f
+		default:
 			continue
 		}
-		if prev[p] > 0 {
-			if waits[st.ppid] == 0 || prev[p] > maxMerge {
-				continue
-			}
-			waits[st.ppid]--
-		}
-		merged[st.ppid]++
 		if c, u := use[p], use[st.ppid]; c.shared+c.own > u.shared+u.own {
 			use[st.ppid] = c
 		}
@@ -129,16 +136,20 @@ func mergeShared(use map[int]usage, all map[int]stat, prev map[int]int, waits ma
 	}
 }
 
-// blocked 數 pid 有幾條執行緒在不可中斷的等待(D):vfork 之後等子程式 execve 就是這個狀態。
-func blocked(pid int) (n int) {
+// forking 是上一代的執行緒數。vfork 之後等子程式 execve 是不可中斷的等待(D)。
+type forking struct{ waiting, others int }
+
+func forkingThreads(pid int) (f forking) {
 	dir := "/proc/" + strconv.Itoa(pid) + "/task"
 	tids, _ := dirNames(dir)
 	for _, t := range tids {
 		if st, err := readStat(dir + "/" + t + "/stat"); err == nil && st.state == 'D' {
-			n++
+			f.waiting++
+		} else {
+			f.others++
 		}
 	}
-	return n
+	return f
 }
 
 // members 是跑工具的子 process 與它群組裡的 process(含殭屍)。/proc 只列 process,不列執行緒。
@@ -180,7 +191,6 @@ func (m *procMeter) dead() bool {
 type stat struct {
 	state      byte
 	ppid, pgrp int
-	threads    int
 	vsize      uint64
 }
 
@@ -197,12 +207,11 @@ func readStat(path string) (st stat, err error) {
 		return st, errors.New("看不懂 /proc/<pid>/stat")
 	}
 	st.state = f[0][0]
-	var e1, e2, e3, e4 error
+	var e1, e2, e3 error
 	st.ppid, e1 = strconv.Atoi(f[1])
 	st.pgrp, e2 = strconv.Atoi(f[2])
 	st.vsize, e3 = strconv.ParseUint(f[20], 10, 64)
-	st.threads, e4 = strconv.Atoi(f[17])
-	return st, errors.Join(e1, e2, e3, e4)
+	return st, errors.Join(e1, e2, e3)
 }
 
 // usage 的 shared 是可能跟別人共用的記憶體,own 是自己的;dir 是讀到數字的 /proc 目錄,
