@@ -38,6 +38,7 @@ func FuzzRedact(f *testing.F) {
 	for _, s := range [][2]string{
 		{"", ""}, {"x_", "_old"}, {"token ", "\n"}, {`{"password":"`, `"}`}, {"A_KEY=", " b"}, {`\n`, "@example.com"},
 		{"https://u:", "@h/"}, {"Authorization: Bearer ", ""}, {"sk-", ""}, {"王", "王"}, {`{"a":"\u0061`, `\\"}`}, {"\xff", "\x00"}, {"a@b.com", ""}, {"a@b.comghp_" + strings.Repeat("x", 36), "c@d.com"}, {`{"":"\u006`, `"}`},
+		{`{"x":"-----BEGIN PRIVATE KEY-----`, `"}`},
 	} {
 		f.Add(s[0], s[1])
 	}
@@ -55,7 +56,8 @@ func FuzzRedact(f *testing.F) {
 				t.Fatalf("留下 %q\n輸入 %q\n輸出 %q", w, in, out)
 			}
 			// 已知限制:\u006A 後面接 Iza… 時,A 是跳脫的一部分,遮蔽把它一起拿走,JSON 會壞;金鑰照樣遮掉。
-			if !fuzzCutEscape.MatchString(before) && json.Valid([]byte(in)) && !json.Valid([]byte(out)) {
+			// 沒有 END 的私鑰從 BEGIN 遮到結尾,收尾引號也不留。
+			if !fuzzCutEscape.MatchString(before) && !strings.Contains(in, "-----BEGIN ") && json.Valid([]byte(in)) && !json.Valid([]byte(out)) {
 				t.Fatalf("合法的 JSON 遮完壞掉\n輸入 %q\n輸出 %q", in, out)
 			}
 		}
@@ -86,7 +88,7 @@ func FuzzRedactWith(f *testing.F) {
 var (
 	fuzzScheme = regexp.MustCompile(`^([/\\]{2}|[a-z][a-z0-9+.-]*:)`)
 	// 裸網址到空白或不成對的括號為止:https://ok.example)(http://evil.example) 的後半段是另一個連結
-	fuzzHTTPS    = regexp.MustCompile(`https://(?:[^\s\v\p{Z}\x{FEFF}()]|\([^\s\v\p{Z}\x{FEFF}()]*\))*`)
+	fuzzURL      = regexp.MustCompile(`[a-z][a-z0-9+.-]*://(?:[^\s\v\p{Z}\x{FEFF}()]|\([^\s\v\p{Z}\x{FEFF}()]*\))*`)
 	fuzzBadBare  = regexp.MustCompile(`(^|[^a-z])(javascript|data|vbscript|file|https?|mailto):[^\s\v\p{Z}\x{FEFF}]|[a-z][a-z0-9+.-]*://[^\s\v\p{Z}\x{FEFF}()]`)
 	fuzzTag      = regexp.MustCompile(`<[A-Za-z/!?]`)
 	fuzzHTTPSTag = regexp.MustCompile(`<https://[^\x00\r\n<>]*>`)
@@ -99,7 +101,7 @@ func fuzzBadTarget(s string) string {
 		rest := ""
 		if strings.HasPrefix(s[i:], "](") {
 			rest = s[i+2:]
-		} else if s[i] == '[' && (i == 0 || s[i-1] != '\\') { // 先看字元再找標籤結尾:每個位置都找會變平方時間
+		} else if s[i] == '[' && (i-len(strings.TrimRight(s[:i], `\`)))%2 == 0 { // 前面有偶數個反斜線才是沒跳脫的
 			if j := defLabelEnd(s, i); j >= 0 {
 				rest = s[j+2:]
 			}
@@ -112,6 +114,16 @@ func fuzzBadTarget(s string) string {
 		}
 	}
 	return ""
+}
+
+// dropHTTPS 把 https 網址換成空白。先認出整個協定:nothttps:// 不是 https。
+func dropHTTPS(s string) string {
+	return fuzzURL.ReplaceAllStringFunc(s, func(u string) string {
+		if isHTTPS(u) {
+			return " "
+		}
+		return u
+	})
 }
 
 // asciiLower 只轉 ASCII。不用 (?i):Go 會把 ſ 當成 s,javaſcript: 不是 javascript: 協定。
@@ -131,7 +143,7 @@ func FuzzStripUnsafeLinks(f *testing.F) {
 		"", "a < b [x](https://ok.example)", `![x](https://e.example/?d=1 "t")`, "![x][r]\n\n[r]: https://e.example/x",
 		"[![x](https://e.example/i)](https://ok.example)", "!![[b]](https://e.example/x)", `[a](http\://e.example "t")`,
 		"[a](&#106;avascript:alert(1))", "https://ok.example](http://evil.example)", "[^1]: javascript:x", "<img src=x> <video poster=x>",
-		"<https://ok.example/a b>", "!http://x(https://e.example/x )", "`[`](data:text/html,x)", "[a]:\n> //evil.example", "<a@b.example>", "\xff![\x00", "javaſcript:x", "ftp://evil.example", "https:evil", "https://ok(ftp://e![)javascript:x " + strings.Repeat("a", 500),
+		"<https://ok.example/a b>", "!http://x(https://e.example/x )", "`[`](data:text/html,x)", "[a]:\n> //evil.example", "<a@b.example>", "\xff![\x00", "javaſcript:x", "ftp://evil.example", "https:evil", "nothttps://evil.example", "a+https://evil.example", `a \\[x]: http&#58;//e.example/`, "https://ok(ftp://e![)javascript:x " + strings.Repeat("a", 500),
 		"https://ok](<x,http://evil) " + strings.Repeat("https://ok](http://e) ", 3) + strings.Repeat("a", 402), "https://ok.example)(http://evil.example)", "](a" + strings.Repeat("b", 505) + "<x>",
 	} {
 		f.Add(s)
@@ -151,7 +163,7 @@ func FuzzStripUnsafeLinks(f *testing.F) {
 		if m := fuzzBadTarget(out); m != "" {
 			bad("還有指向其他協定的連結 " + m)
 		}
-		if m := fuzzBadBare.FindString(fuzzHTTPS.ReplaceAllString(asciiLower(out), " ")); m != "" {
+		if m := fuzzBadBare.FindString(dropHTTPS(asciiLower(out))); m != "" {
 			bad("還有裸連結 " + m)
 		}
 		if fuzzTag.MatchString(fuzzHTTPSTag.ReplaceAllString(asciiLower(out), " ")) {

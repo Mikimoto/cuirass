@@ -101,7 +101,7 @@ func FuzzFSPath(f *testing.F) {
 	must(f, err)
 	f.Cleanup(func() { _, _ = closeRead(), closeWrite() })
 	for _, s := range []string{
-		"/a", "/new", "/sub/new", "", "/", "2/x", "/../in2/x", "/sub/../../in2/x", "/./a", "//a", "/file", "/dir/x", "/dir/new", "/up/in2/x",
+		"/a", "/new", "/sub/new", "", "/", "2/x", "/../in2/x", "/sub/../../in2/x", "/./a", "//a", "/file", "/dir/x", "/dir/new", "/up/in2/x", "/up/new",
 		"/a/../../in2/x", "/a\x00", "\\..\\in2\\x", "/sub/..", "/\xff",
 	} {
 		f.Add(s)
@@ -123,6 +123,10 @@ func FuzzFSPath(f *testing.F) {
 			clean := filepath.Clean(path)
 			if !strings.HasPrefix(clean, dir+string(filepath.Separator)) {
 				t.Fatalf("寫到外面 %q", path)
+			}
+			// 字面上在裡面還不夠:照 symlink 走到的實際位置也要在裡面
+			if real, err := filepath.EvalSymlinks(clean); err != nil || !strings.HasPrefix(real, dir+string(filepath.Separator)) {
+				t.Fatalf("實際寫到外面 %q %v\n路徑 %q", real, err, path)
 			}
 			must(t, os.Remove(clean))
 			if clean == filepath.Join(dir, "a") {
