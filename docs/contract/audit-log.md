@@ -90,10 +90,10 @@ behaviors: [audit-events, audit-correlation, audit-declared-args-only, audit-fil
 - 先驗簽章再解析。驗不過的行不看內容。
 - `Problems` 的 `Kind`：
   - `bad-line`：簽章不符、格式不對、沒有簽章、單行超過 1 MiB。連續的併成一筆（`Line` 到 `LastLine`）。空行略過，不算問題。無辜原因：寫到一半斷電、啟用簽章前的舊紀錄、少給了金鑰。
-  - `missing`：編號 `From` 到 `To` 不見了，含 `chain` 第一次出現就大於 1，以及 `after` 指到的編號比那個 `chain` 看到的最大值還大。無辜原因：沒把輪替出去的檔一起給、檔案順序給反、`copytruncate` 在複製與截斷之間寫的、兩個 process 剛好同時寫、其中一筆黏在另一個的半行上變成 `bad-line`。
+  - `missing`：編號 `From` 到 `To` 不見了，含 `chain` 第一次出現就大於 1，以及 `after` 指到的編號比那個 `chain` 看到的最大值還大。無辜原因：沒把輪替出去的檔一起給、檔案順序給反、`copytruncate` 在複製與截斷之間寫的、兩個 sink 剛好同時寫、其中一筆黏在另一個的半行上變成 `bad-line`。
   - `out-of-order`：編號重複或倒退。無辜原因：同一個檔給了兩次、檔案順序給反。
   - `no-predecessor`：`after` 指的 `chain` 不在前面的內容裡。無辜原因：更舊的檔已經刪掉、檔案順序給反。
-  - `unknown-predecessor`：`after` 是 `unknown`。無辜原因：從沒有簽章的檔接著寫、換了金鑰、上一筆本身超過 64 KiB。
+  - `unknown-predecessor`：`after` 是 `unknown`。無辜原因：從沒有簽章的檔接著寫、換了金鑰、上一筆本身超過 64 KiB、檔案裡只有寫到一半的半行。
   - `open-end`：`chain` 的最後一筆不是 `Close` 寫的，每個 `chain` 報一次。無辜原因：還在寫、process 被強制結束、沒呼叫 `Close`。
 - 一個 `chain` 只認第一行驗過的那把金鑰，其他金鑰簽的同名行是 `bad-line`。
 - 逐行讀，不把整個檔讀進記憶體。`Problems` 最多 1000 筆，超過時 `Truncated` 是 `true`。
