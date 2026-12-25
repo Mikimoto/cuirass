@@ -1,6 +1,6 @@
 ---
 id: provider-response-limits
-tests: [TestParseSSELineLimit, TestParseSSETotalLimit, TestParseSSEOverLimitChunkNotDelivered, TestParseSSEOverLimitTrailingCR, TestProviderErrorBodyCapped, TestProviderStreamTooLarge]
+tests: [TestParseSSELineLimit, TestParseSSETotalLimit, TestParseSSEOverLimitChunkNotDelivered, TestParseSSEOverLimitTrailingCR, TestProviderErrorBodyCapped, TestProviderStreamTooLarge, FuzzParseSSE]
 behaviors: [provider-response-limits]
 ---
 # provider 回應的讀取量有上限，超過就以 error 結束

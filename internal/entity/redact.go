@@ -69,8 +69,9 @@ func isWord(r rune) bool {
 const emailEscape = `\\u00(?:2[5bBdDeE]|3[0-9]|[46][1-9a-fA-F]|[57][0-9aA]|5[fF])`
 
 // email 規則:需有 @ 與帶 TLD 的 domain,故 email_verified 這種欄名不會命中。
-// 後面緊接底線(a@b.com_bak)也算結尾。底線放在 la 組,不吃掉:緊接著的下一個 email(a@b.com_c@d.com)要從底線開始找。
-var emailRE = regexp.MustCompile(`(?:[A-Za-z0-9._%+-]|` + emailEscape + `)+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?P<la>\b|_)`)
+// 後面緊接底線(a@b.com_bak)也算結尾。底線放在 la2 組,不吃掉:緊接著的下一個 email(a@b.com_c@d.com)要從底線開始找。
+// 網域後面直接黏著 GitHub 的 token 時停在它前面,留給 github-token 規則:當成網域結尾的話,會吃掉 ghp 而露出剩下的部分。
+var emailRE = regexp.MustCompile(`(?:[A-Za-z0-9._%+-]|` + emailEscape + `)+@[A-Za-z0-9.-]+\.(?:[A-Za-z]*(?P<la>gh[pousr]_[A-Za-z0-9]{36,})|[A-Za-z]{2,}(?P<la2>\b|_))`)
 
 // emailRule:\b、\n 只有在合法 JSON 裡才是跳脫;純文字的 CORP\bob@corp.com,b 是帳號的一部分。inJSON(i) 回答 s[i] 在不在合法 JSON 裡。
 func emailRule(inJSON func(i int) bool) lookRule {
@@ -209,7 +210,8 @@ var defaultRedactPatterns = []RedactPattern{
 	// 只多認底線與 JSON 跳脫(\n 的 n 也是 \w);完全不設邊界的話,task-…、disk-… 會誤遮。前綴用 $1 寫回,才認得出它是不是設定金鑰的一部分
 	NewRedactPattern("openai-key", `(_|\\(?:[bfnrt]|u[0-9a-fA-F]{4}))sk-(?:proj-)?[A-Za-z0-9_-]{16,}`, "$1[REDACTED:api-key]"),
 	// 前綴夠特別,前後都不設邊界
-	NewRedactPattern("github-token", `gh[pousr]_[A-Za-z0-9]{36,}`, "[REDACTED:api-key]"),
+	// (?:_…)*:token 黏著 token 時,前一個會吃掉後一個的 ghp,剩下的 _… 也要遮
+	NewRedactPattern("github-token", `gh[pousr]_[A-Za-z0-9]{36,}(?:_[A-Za-z0-9]{36,})*`, "[REDACTED:api-key]"),
 	NewRedactPattern("aws-access-key-id", `AKIA[0-9A-Z]{16}`, "[REDACTED:api-key]"),
 }
 

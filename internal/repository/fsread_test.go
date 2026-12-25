@@ -14,7 +14,7 @@ import (
 )
 
 // fsDir 建一個測試資料夾:a.log、sub/b.log、empty.log。路徑不解 symlink(macOS TempDir 在 /var)。
-func fsDir(t *testing.T) string {
+func fsDir(t testing.TB) string {
 	t.Helper()
 	dir := t.TempDir()
 	must(t, os.WriteFile(filepath.Join(dir, "a.log"), []byte("hello\n"), 0o600))
@@ -24,7 +24,7 @@ func fsDir(t *testing.T) string {
 	return dir
 }
 
-func must(t *testing.T, err error) {
+func must(t testing.TB, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)

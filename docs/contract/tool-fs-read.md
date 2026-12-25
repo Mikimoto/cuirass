@@ -1,6 +1,6 @@
 ---
 id: tool-fs-read
-tests: [TestOpenDirRootHandleSurvivesSwap, TestOpenDirRootNoFdDir, TestOpenDirRootFIFOSwapped, TestFSReaderReadsInsideDir, TestFSReaderBlocksEscape, TestFSReaderNestedDirs, TestFSReaderBlocksFIFO, TestFSReaderSizeLimit, TestFSReaderRejectsInvalidUTF8, TestFSReaderContextCanceled, TestFSReaderBadDirs, TestFSReaderErrorHidesPath, TestToolFSGatedByEffects, TestFSAfterDispose, TestFSReadViaRoot, TestFSReaderAfterClose, TestFSReaderDirSwapped, TestFSReaderBadDirFIFO]
+tests: [TestOpenDirRootHandleSurvivesSwap, TestOpenDirRootNoFdDir, TestOpenDirRootFIFOSwapped, TestFSReaderReadsInsideDir, TestFSReaderBlocksEscape, TestFSReaderNestedDirs, TestFSReaderBlocksFIFO, TestFSReaderSizeLimit, TestFSReaderRejectsInvalidUTF8, TestFSReaderContextCanceled, TestFSReaderBadDirs, TestFSReaderErrorHidesPath, TestToolFSGatedByEffects, TestFSAfterDispose, TestFSReadViaRoot, TestFSReaderAfterClose, TestFSReaderDirSwapped, TestFSReaderBadDirFIFO, FuzzFSPath]
 behaviors: [fs-read-allowlist]
 ---
 # 宣告 `EffectsFSRead` 的工具透過 `ToolCtx.FS` 只能讀 `Policy.ReadDirs` 裡的一般檔案

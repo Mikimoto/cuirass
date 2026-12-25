@@ -93,8 +93,12 @@ func (r lookRule) each(s string, fn func(m []int)) {
 			continue
 		}
 		if r.la >= 0 {
-			loc[1] = loc[2*r.la]
-			loc[2*r.la], loc[2*r.la+1] = -1, -1
+			g := r.la
+			if loc[2*g] < 0 { // 規則有兩個分支、各有自己的 lookahead 組時,另一組緊接在後
+				g++
+			}
+			loc[1] = loc[2*g]
+			loc[2*g], loc[2*g+1] = -1, -1
 		}
 		fn(loc)
 		switch {

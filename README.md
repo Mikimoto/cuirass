@@ -169,6 +169,7 @@ go get github.com/Mikimoto/cuirass@vX.Y.Z
 |---|---|
 | `mise run build` | 編譯 + `go vet` |
 | `mise run test` | gofmt 檢查、`-race` 測試、不開 race 的覆蓋率測試、覆蓋率下限 |
+| `mise run fuzz` | 用隨機輸入測機密遮蔽、連結清理、檔案路徑與串流解析,每項預設 30 秒(`FUZZTIME=5m mise run fuzz` 跑久一點)。找到錯時,那筆輸入存進該套件的 `testdata/fuzz/`,跟修正一起提交;`mise run test` 只跑已存的輸入 |
 | `mise run test:linux` | 在 Linux 容器(OrbStack 或其他 docker)裡跑同一套測試與覆蓋率下限,接著以 root 加 `CAP_SYS_PTRACE` 跑沙箱套件(`mise run test:linux-root`)。Linux 沙箱只在這裡驗得到;核心要 6.2 以上 |
 | `mise run vuln` | `govulncheck` 弱點掃描(需要網路) |
 | `mise run release <vX.Y.Z>` | 發版前檢查;預設只印出要做的事,加 `--yes` 才建 tag 與 release |
