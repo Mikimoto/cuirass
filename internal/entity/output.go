@@ -65,8 +65,16 @@ func isHTTPS(u string) bool {
 	return true
 }
 
+// cutsAfter:補洞(breakLeftovers)可能在 s[i] 後面插空白,也就是 s[i:] 以 ![、](、]: 開頭。
+func cutsAfter(s string, i int) bool {
+	return i+1 < len(s) && (s[i] == '!' && s[i+1] == '[' || s[i] == ']' && (s[i+1] == '(' || s[i+1] == ':'))
+}
+
 // bareTail 回傳 (?:[^\s()]|\([^()\s]*\))* 從 s 開頭吃掉的長度。每一步最多一個分支成立,貪婪的第一條路徑就是 JS 的結果。
-func bareTail(s string) int {
+//
+// cut 為 true(https 網址)時,只算到第一個補洞可能插空白的位置(cutsAfter);落在括號組中間時整組不算。
+// 補洞真的插了空白,黏在後面的 http:// 就會變成獨立的連結,所以後面要留給 stripBare 另外檢查。
+func bareTail(s string, cut bool) int {
 	i := 0
 	for i < len(s) {
 		r, w := utf8.DecodeRuneInString(s[i:])
@@ -75,12 +83,15 @@ func bareTail(s string) int {
 			return i
 		case r != '(':
 			i += w
+			if cut && cutsAfter(s, i-1) {
+				return i
+			}
 			continue
 		}
 		j := i + 1 // 括號組:( 非括號非空白* )
 		for j < len(s) {
 			r, w := utf8.DecodeRuneInString(s[j:])
-			if r == '(' || r == ')' || IsJSSpace(r) {
+			if r == '(' || r == ')' || IsJSSpace(r) || cut && cutsAfter(s, j) {
 				break
 			}
 			j += w
@@ -99,7 +110,7 @@ func isASCIILetterRune(r rune) bool { return r < utf8.RuneSelf && isASCIILetter(
 // markdown 圖片(各種 CommonMark 寫法與 HTML 的 <img>)不論協定一律換成「文字 [圖片已移除]」。
 //
 // 步驟:整理 markdown 圖片與行內連結(stripInline)→ HTML 圖片 → autolink → 裸連結(stripBare)→ 補洞(breakLeftovers)
-// → 再清一次裸連結 → 再補一次洞 → 其他 HTML 標籤的 < 換成 &lt;(escapeHTMLTags)。
+// → 其他 HTML 標籤的 < 換成 &lt;(escapeHTMLTags)。
 // 前四步負責好讀的輸出;補洞只插空白,保證結果沒有 ![、沒有指向其他協定的 ]( 與參考式定義,
 // 前面幾步漏掉的寫法、或移除標記跟後文拼出來的新語法都在這裡斷開。換 &lt; 放最後:要以補洞後的最後文字判斷
 // 哪些 < 是 <https://…>(到第一個 > 為止,可以有空白,不含 <);&lt; 不含方括號,不會拼出新的連結或圖片。寧可多拿,不可少拿。
@@ -107,10 +118,9 @@ func StripUnsafeLinks(text string) string {
 	s := stripInline(text)
 	s = stripHTMLImages(s)
 	s = stripAutolinks(s)
+	// 補洞要在清裸連結之後:移除標記接 ( 可能拼出新的 ](。補的空白會切開 https 裸連結,露出後面的 http://
+	// (GFM 會自動連結),所以 stripBare 遇到可能補洞的位置就先當成切開了(bareTail 的 cut)。
 	s = stripBare(s)
-	// 補洞插的空白可能切開 https 裸連結的尾巴,露出後面的 http://(GFM 會自動連結):再清一次裸連結。
-	// 移除標記接 ( 可能拼出新的 ](,所以最後再補一次洞。兩步都線性。
-	s = stripBare(breakLeftovers(s))
 	return escapeHTMLTags(breakLeftovers(s))
 }
 
@@ -430,7 +440,7 @@ func unsafeTarget(rest string) bool {
 //     定義的網址可以在下一行。標籤可跨行、不含沒跳脫的 [。
 //
 // 只插空白,不會拼出新的 ![、]( 或 ]:。插的空白緊接在 ] 或 ! 之後,改不了任何網址開頭的協定判斷,
-// 所以補完之後不會有危險的 ](、定義或 ![(leftoverCuts(結果, false) 一定是空的)。
+// 所以補完之後不會有 ![,也不會有指向其他協定的 ]( 與定義。512 bytes 的長度以補空白之前為準:補完變長的不再算。
 // 「解析得出來的非 https」那條只是盡量:插了空白可能讓前面一組括號變得解析得出來,留下指向相對路徑的連結。
 func breakLeftovers(s string) string {
 	cuts := leftoverCuts(s, true)
@@ -525,9 +535,10 @@ func stripBare(s string) string {
 				continue
 			}
 		}
-		end := en + bareTail(s[en:])
+		https := isHTTPS(s[st:en])
+		end := en + bareTail(s[en:], https)
 		b.WriteString(s[last:st])
-		if isHTTPS(s[st:end]) {
+		if https {
 			b.WriteString(s[st:end])
 		} else {
 			b.WriteString(removedLink)

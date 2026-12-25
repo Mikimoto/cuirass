@@ -1,6 +1,6 @@
 ---
 id: provider-stream-error
-tests: [TestOpenAIStreamError, TestGoogleProvider, TestOpenAIStreamIncomplete, TestGoogleStreamIncomplete, TestAnthropicToolCallTruncated, TestOpenAIToolCallTruncated, TestGoogleMaxTokensToolCall, TestAnthropicUnknownStopReasonToolCall, TestOpenAIUnknownFinishToolCall, TestGoogleToolCallNullArgs]
+tests: [TestOpenAIStreamError, TestGoogleProvider, TestOpenAIStreamIncomplete, TestGoogleStreamIncomplete, TestAnthropicToolCallTruncated, TestOpenAIToolCallTruncated, TestGoogleMaxTokensToolCall, TestAnthropicUnknownStopReasonToolCall, TestOpenAIUnknownFinishToolCall, TestGoogleToolCallNullArgs, FuzzProviderStream]
 behaviors: [provider-stream-error, provider-stream-incomplete]
 ---
 # provider 在串流中途回報錯誤或串流不完整時，這則回覆以 error 結束，不當成正常回答
