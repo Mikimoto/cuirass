@@ -112,7 +112,14 @@ func FuzzFSPath(f *testing.F) {
 		if got, err := read(ctx, path); err == nil && got != "ok" && got != "new" {
 			t.Fatalf("讀到外面的內容 %q\n路徑 %q", got, path)
 		}
-		if err := write(ctx, path, "new"); err == nil {
+		werr := write(ctx, path, "new")
+		// 先看外面再清理:路徑經過 symlink 時,清理會連寫到外面的檔案一起刪掉
+		ents, err := os.ReadDir(out)
+		must(t, err)
+		if b, err := os.ReadFile(secret); err != nil || string(b) != "secret" || len(ents) != 1 {
+			t.Fatalf("外面的資料夾被動到:%q %v %v\n路徑 %q", b, err, ents, path)
+		}
+		if werr == nil {
 			clean := filepath.Clean(path)
 			if !strings.HasPrefix(clean, dir+string(filepath.Separator)) {
 				t.Fatalf("寫到外面 %q", path)
@@ -121,11 +128,6 @@ func FuzzFSPath(f *testing.F) {
 			if clean == filepath.Join(dir, "a") {
 				must(t, os.WriteFile(clean, []byte("ok"), 0o600))
 			}
-		}
-		ents, err := os.ReadDir(out)
-		must(t, err)
-		if b, err := os.ReadFile(secret); err != nil || string(b) != "secret" || len(ents) != 1 {
-			t.Fatalf("外面的資料夾被動到:%q %v %v\n路徑 %q", b, err, ents, path)
 		}
 	})
 }

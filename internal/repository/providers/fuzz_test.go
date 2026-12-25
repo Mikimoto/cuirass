@@ -71,6 +71,9 @@ func FuzzProviderStream(f *testing.F) {
 					t.Fatalf("%s:done 之後還有事件\n輸入 %q", apis[i], in)
 				}
 				if e.Type == usecase.LLMEventDone {
+					if e.Message == nil {
+						t.Fatalf("%s:done 沒有訊息\n輸入 %q", apis[i], in)
+					}
 					done = e.Message
 				}
 			}

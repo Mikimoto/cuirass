@@ -84,9 +84,10 @@ func FuzzRedactWith(f *testing.F) {
 
 // 判斷結果另外寫,不只靠產品自己的函式:同一個錯不會兩邊都看不到。
 var (
-	fuzzScheme   = regexp.MustCompile(`^([/\\]{2}|[a-z][a-z0-9+.-]*:)`)
-	fuzzHTTPS    = regexp.MustCompile(`https://\S*`)
-	fuzzBadBare  = regexp.MustCompile(`(^|[^a-z])(javascript|data|vbscript|file|http|mailto):[^\s\v\p{Z}\x{FEFF}]`)
+	fuzzScheme = regexp.MustCompile(`^([/\\]{2}|[a-z][a-z0-9+.-]*:)`)
+	// 裸網址到空白或不成對的括號為止:https://ok.example)(http://evil.example) 的後半段是另一個連結
+	fuzzHTTPS    = regexp.MustCompile(`https://(?:[^\s\v\p{Z}\x{FEFF}()]|\([^\s\v\p{Z}\x{FEFF}()]*\))*`)
+	fuzzBadBare  = regexp.MustCompile(`(^|[^a-z])(javascript|data|vbscript|file|https?|mailto):[^\s\v\p{Z}\x{FEFF}]|[a-z][a-z0-9+.-]*://[^\s\v\p{Z}\x{FEFF}()]`)
 	fuzzTag      = regexp.MustCompile(`<[A-Za-z/!?]`)
 	fuzzHTTPSTag = regexp.MustCompile(`<https://[^\x00\r\n<>]*>`)
 )
@@ -98,8 +99,10 @@ func fuzzBadTarget(s string) string {
 		rest := ""
 		if strings.HasPrefix(s[i:], "](") {
 			rest = s[i+2:]
-		} else if j := defLabelEnd(s, i); s[i] == '[' && (i == 0 || s[i-1] != '\\') && j >= 0 {
-			rest = s[j+2:]
+		} else if s[i] == '[' && (i == 0 || s[i-1] != '\\') { // 先看字元再找標籤結尾:每個位置都找會變平方時間
+			if j := defLabelEnd(s, i); j >= 0 {
+				rest = s[j+2:]
+			}
 		}
 		rest = strings.TrimPrefix(strings.TrimLeftFunc(rest, func(r rune) bool { return r == '>' || IsJSSpace(r) }), "<")
 		d := strings.NewReplacer("\t", "", "\n", "", "\r", "").Replace(decodeDest(rest))
@@ -128,7 +131,7 @@ func FuzzStripUnsafeLinks(f *testing.F) {
 		"", "a < b [x](https://ok.example)", `![x](https://e.example/?d=1 "t")`, "![x][r]\n\n[r]: https://e.example/x",
 		"[![x](https://e.example/i)](https://ok.example)", "!![[b]](https://e.example/x)", `[a](http\://e.example "t")`,
 		"[a](&#106;avascript:alert(1))", "https://ok.example](http://evil.example)", "[^1]: javascript:x", "<img src=x> <video poster=x>",
-		"<https://ok.example/a b>", "!http://x(https://e.example/x )", "`[`](data:text/html,x)", "[a]:\n> //evil.example", "<a@b.example>", "\xff![\x00", "javaſcript:x", "](a" + strings.Repeat("b", 505) + "<x>",
+		"<https://ok.example/a b>", "!http://x(https://e.example/x )", "`[`](data:text/html,x)", "[a]:\n> //evil.example", "<a@b.example>", "\xff![\x00", "javaſcript:x", "ftp://evil.example", "https:evil", "https://ok.example)(http://evil.example)", "](a" + strings.Repeat("b", 505) + "<x>",
 	} {
 		f.Add(s)
 	}
