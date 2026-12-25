@@ -13,10 +13,18 @@ import (
 
 func TestSplitShared(t *testing.T) {
 	page := uint64(syscall.Getpagesize())
-	same := regions{own: 10, shared: []sharedPart{{obj: 1, refs: 3, pages: 300}}}
+	same := regions{own: 10, shared: []sharedPart{{part{obj: 1}, 3, 300}}}
 	// 自己把同一份對應三次,核心給的共用數一樣是 3
 	alias := func(obj uint32) regions {
-		return regions{shared: []sharedPart{{obj, 3, 100}, {obj, 3, 100}, {obj, 3, 100}}}
+		x := sharedPart{part{obj: obj}, 3, 100}
+		return regions{shared: []sharedPart{x, x, x}}
+	}
+	// 同一份的不同段
+	slice := func(off uint64) regions { return regions{shared: []sharedPart{{part{1, off, 100}, 3, 100}}} }
+	// 很多只有一頁的段:零頭不能丟掉
+	var small regions
+	for i := range uint64(100) {
+		small.shared = append(small.shared, sharedPart{part{1, i, 1}, 2, 1})
 	}
 	for name, c := range map[string]struct {
 		all        []regions
@@ -24,6 +32,8 @@ func TestSplitShared(t *testing.T) {
 	}{
 		"三個共用同一份":       {[]regions{same, same, same}, 310, 110},
 		"各自重複對應自己的":     {[]regions{alias(1), alias(2), alias(3)}, 300, 300},
+		"同一份的不同段":       {[]regions{slice(0), slice(100), slice(200)}, 100, 100},
+		"很多一頁的段":        {[]regions{small, small}, 100, 50},
 		"不超過 footprint": {[]regions{same}, 50, 50},
 		"沒走完":           {[]regions{{full: true}}, 70, 70},
 	} {

@@ -35,19 +35,19 @@ func (m pidMeter) sample(stop <-chan struct{}, limit uint64) (u used, err error)
 	all, foot := make([]regions, 0, len(ids)), make([]uint64, 0, len(ids))
 	for i, p := range ids {
 		rs, ok := readRegions(stop, p)
-		if !ok && pidDead(p) {
-			u.gone += use[i]
-			continue
+		if !ok {
+			// 正在結束(可能還不是殭屍):記憶體已經還了,只剩 top 會看它。子 process 還活著卻讀不到時照原本的數字算
+			rs = regions{full: p == m.pid && !pidDead(p)}
+			if !rs.full {
+				continue
+			}
 		}
-		rs.full = rs.full || !ok // 讀不到:照原本的數字算
 		all, foot = append(all, rs), append(foot, use[i])
 	}
-	top := uint64(0)
-	for i, n := range splitShared(all, foot) {
+	for _, n := range splitShared(all, foot) {
 		u.mem += n
-		top = max(top, foot[i])
 	}
-	// 單一 process 自己的數字沒有重複算,一定用了這麼多
-	u.mem = max(u.mem, top)
+	// 單一 process 自己的數字沒有重複算,一定用了這麼多:量到一半就結束的也算
+	u.mem = max(u.mem, slices.Max(use))
 	return u, nil
 }

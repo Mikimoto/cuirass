@@ -13,14 +13,13 @@ import (
 const (
 	watchRest    = 20 * time.Millisecond
 	watchRestMax = 200 * time.Millisecond
-	watchMisses  = 5 // 連續量不到、或連續只有加上 gone 才超過,幾次就停掉
+	watchMisses  = 5 // 連續量不到幾次就停掉
 )
 
 // used 是量一次的結果。
 type used struct {
 	procs int    // 含殭屍
 	mem   uint64 // bytes
-	gone  uint64 // 量到一半就結束的 process 開始時的記憶體:可能已經還了,也可能剛交給下一代
 }
 
 // meter 量一次工具呼叫用的資源:跑工具的子 process 加上它的 process 群組。
@@ -52,7 +51,7 @@ func stopped(stop <-chan struct{}) bool {
 // watch 定期量,超過上限就回原因(usecase.Limit*);stop 關閉時回空字串。
 func watch(stop <-chan struct{}, m meter, memMB, procs int) string {
 	max := uint64(min(memMB, 1<<40)) << 20 // 夾住:換成 bytes 不溢位
-	misses, doubts := 0, 0
+	misses := 0
 	for {
 		start := time.Now()
 		u, err := m.sample(stop, max)
@@ -66,14 +65,8 @@ func watch(stop <-chan struct{}, m meter, memMB, procs int) string {
 			return usecase.LimitProcesses
 		case u.mem > max:
 			return usecase.LimitMemory
-		case u.mem+u.gone > max:
-			// 一次可能只是共用記憶體的 worker 剛好結束;每次都這樣,就是一直換程式拿著同一塊記憶體
-			misses = 0
-			if doubts++; doubts >= watchMisses {
-				return usecase.LimitMemory
-			}
 		default:
-			misses, doubts = 0, 0
+			misses = 0
 		}
 		select {
 		case <-stop:

@@ -152,33 +152,6 @@ func (f meterFunc) sample(<-chan struct{}, uint64) (used, error) {
 	return used{procs: n, mem: mem}, err
 }
 
-type goneMeter func() uint64
-
-func (f goneMeter) sample(<-chan struct{}, uint64) (used, error) {
-	return used{procs: 1, gone: f()}, nil
-}
-
-// 只有加上「量到一半結束的」才超過:連續 5 次才停,中間沒超過就重算。
-func TestWatchGone(t *testing.T) {
-	const over = 11 << 20
-	for want, seq := range map[string][]uint64{
-		usecase.LimitMemory: {over, over, over, over, over},
-		"":                  {over, over, over, over, 0, over, over, over, over},
-	} {
-		stop, i := make(chan struct{}), 0
-		got := watch(stop, goneMeter(func() uint64 {
-			x := seq[i]
-			if i++; i == len(seq) {
-				close(stop)
-			}
-			return x
-		}), 10, 4)
-		if got != want || i != len(seq) {
-			t.Errorf("得到 %q,要 %q,量了 %d 次", got, want, i)
-		}
-	}
-}
-
 // 結果先到,寬限期內才超過:結果不變,但不再等。
 func TestSandboxLimitResultFirst(t *testing.T) {
 	old := exitGrace
@@ -328,5 +301,21 @@ func TestSandboxSamplesBeforeReap(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if late.Load() != 0 || n.Load() != after || after == 0 {
 		t.Fatalf("回收後量了 %d 次,返回後又量了 %d 次", late.Load(), n.Load()-after)
+	}
+}
+
+// 每個工作開一個短命 worker 讀共用資料的正常工具:加總遠超過上限、實際沒超過,不能被停。
+func TestSandboxWorkerJobs(t *testing.T) {
+	ru, _ := newTR(t, []string{perl})
+	r := ru.(*runner)
+	script := `my $x = "x"; $x x= 300 << 20; my ($n, $end) = (0, time + 4);
+while (time < $end) {
+	while ($n < 8) { if (!fork()) { my $s = 0; for (my $i = 0; $i < length $x; $i += 65536) { $s += ord substr($x, $i, 1) } select(undef, undef, undef, 0.03); exit } $n++ }
+	wait(); $n--;
+}
+1 while wait() > 0`
+	res, _ := runLimits(t, r, map[string]any{"perl": script}, 600, 64)
+	if res.Limit != "" || res.Failed {
+		t.Fatalf("%+v", res)
 	}
 }

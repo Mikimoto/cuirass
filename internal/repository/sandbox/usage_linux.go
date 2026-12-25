@@ -27,8 +27,10 @@ func canMeasure() error {
 	return measureSelf()
 }
 
-// sample 先用便宜的數字(共用的部分會重複算);超過 max 才用平分共用部分的數字再算一次。
-func (m *procMeter) sample(stop <-chan struct{}, max uint64) (total used, err error) {
+// sample 先用便宜的數字(共用的部分會重複算);超過 limit 才用平分共用部分的數字再算一次。
+// 單一 process 自己的數字(top)沒有重複算,一定用了這麼多,所以結果不低於它:剛 fork 的程式分走一份、
+// 量到一半就結束、一直換程式拿著同一塊記憶體時,平分的數字會偏低。
+func (m *procMeter) sample(stop <-chan struct{}, limit uint64) (total used, err error) {
 	all, err := m.members()
 	if err != nil {
 		return total, err
@@ -36,6 +38,7 @@ func (m *procMeter) sample(stop <-chan struct{}, max uint64) (total used, err er
 	total.procs = len(all)
 	now := make(map[int]int, len(all))
 	use := make(map[int]usage, len(all))
+	top := uint64(0)
 	for p := range all {
 		u, err := status(p)
 		// 其他成員量不到,當作剛結束
@@ -44,10 +47,11 @@ func (m *procMeter) sample(stop <-chan struct{}, max uint64) (total used, err er
 		}
 		now[p], use[p] = m.prev[p]+1, u
 		total.mem += u.shared + u.own
+		top = max(top, u.shared+u.own)
 	}
 	prev := m.prev
 	m.prev = now
-	if total.mem <= max {
+	if total.mem <= limit {
 		return total, nil
 	}
 	total.mem = 0
@@ -68,12 +72,7 @@ func (m *procMeter) sample(stop <-chan struct{}, max uint64) (total used, err er
 		if err != nil && p == m.pid && !m.dead() {
 			return total, err
 		}
-		if old := use[p]; err != nil || u.shared+u.own == 0 { // 量到一半結束了:記下原本的數字
-			old.gone = true
-			use[p] = old
-			continue
-		}
-		use[p] = u
+		use[p] = u                       // 量到一半結束的是 0
 		if pss, ok := smaps(u.dir); ok { // 跑工具的子 process 不可 dump,讀不到就沿用第一步
 			u.shared = pss
 			use[p] = u
@@ -81,12 +80,9 @@ func (m *procMeter) sample(stop <-chan struct{}, max uint64) (total used, err er
 	}
 	mergeShared(use, all, prev, waits, m.pid)
 	for _, u := range use {
-		if u.gone {
-			total.gone += u.shared + u.own
-		} else {
-			total.mem += u.shared + u.own
-		}
+		total.mem += u.shared + u.own
 	}
+	total.mem = max(total.mem, top)
 	return total, nil
 }
 
@@ -190,7 +186,6 @@ func readStat(path string) (st stat, err error) {
 type usage struct {
 	shared, own uint64
 	dir         string
-	gone        bool // 量到一半結束了
 }
 
 // status 是第一步的數字。主執行緒先結束、別的執行緒還在跑時,/proc/<pid> 本身沒有記憶體欄位,要改看還活著的執行緒。

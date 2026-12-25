@@ -64,7 +64,7 @@ const maxRegions = 20_000
 // regionInfo 是 struct proc_regioninfo。
 type regionInfo struct {
 	_               [4]uint32 // protection、max_protection、inheritance、flags
-	_               uint64    // offset
+	off             uint64    // 在共用物件裡的位置
 	_               [4]uint32 // behavior、user_wired_count、user_tag、pages_resident
 	_               uint32    // pages_sharednow_private
 	swapped         uint32
@@ -84,8 +84,15 @@ type regions struct {
 }
 
 type sharedPart struct {
-	obj, refs uint32
-	pages     uint64
+	part
+	refs  uint32
+	pages uint64
+}
+
+// part 是共用物件的一段。
+type part struct {
+	obj       uint32
+	off, size uint64
 }
 
 // readRegions 走過 pid 的每個記憶體區;讀不到、或途中結束回 false。
@@ -101,34 +108,35 @@ func readRegions(stop <-chan struct{}, pid int) (rs regions, ok bool) {
 		}
 		rs.own += uint64(r.private)
 		if n := uint64(r.shared) + uint64(r.swapped); n > 0 {
-			rs.shared = append(rs.shared, sharedPart{r.obj, r.refs, n})
+			rs.shared = append(rs.shared, sharedPart{part{r.obj, r.off, r.size}, r.refs, n})
 		}
 		at = r.addr + r.size
 	}
 }
 
-// splitShared 回每個 process 分到多少 bytes:共用的頁除以群組裡有幾個 process 對應到同一份(看 obj),
+// splitShared 回每個 process 分到多少 bytes:共用的頁除以群組裡有幾個 process 對應到同一段,
 // 也不超過核心給的共用數。fork 出來的程式讀過上一代的資料時,phys_footprint 會把同一份各算一次。
-// 自己把同一份對應很多次只算一個 process,數字除不小。
+// 自己把同一份對應很多次只算一個 process,數字除不小;對應到同一份的不同段也不算共用。
+// fork 之後切法變了的段對不起來,會照全部算:只會多算。
 // 不超過 footprint(檔案對應等不算在內的頁會讓它偏大);沒走完的直接用 footprint,只會多算。
 func splitShared(all []regions, footprint []uint64) []uint64 {
-	holders := make(map[uint32]uint64)
+	holders := make(map[part]uint64)
 	for _, rs := range all {
-		seen := make(map[uint32]bool)
+		seen := make(map[part]bool)
 		for _, p := range rs.shared {
-			if !seen[p.obj] {
-				seen[p.obj] = true
-				holders[p.obj]++
+			if !seen[p.part] {
+				seen[p.part] = true
+				holders[p.part]++
 			}
 		}
 	}
 	out, page := make([]uint64, len(all)), uint64(syscall.Getpagesize())
 	for i, rs := range all {
-		sum := rs.own
+		sum := rs.own * page
 		for _, p := range rs.shared {
-			sum += p.pages / min(max(uint64(p.refs), 1), holders[p.obj])
+			sum += p.pages * page / min(max(uint64(p.refs), 1), holders[p.part])
 		}
-		if out[i] = min(sum*page, footprint[i]); rs.full {
+		if out[i] = min(sum, footprint[i]); rs.full {
 			out[i] = footprint[i]
 		}
 	}

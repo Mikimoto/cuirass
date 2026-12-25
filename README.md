@@ -701,7 +701,7 @@ HTTPHeaders: map[string]map[string]string{
 - 工具印到 stdout、stderr 的內容丟掉。工具 panic → `工具執行失敗`。
 - 每次呼叫結束(含逾時、中止)都殺掉整個 process 群組,背景程式活不過這次呼叫。
 - `Limits.ToolTimeoutMs` 是新的單次工具呼叫上限,預設 60000(所有平台都生效,含主機呼叫的時間)。原本跑很久的工具要調大。
-- `Limits.ToolMemoryMB`、`Limits.ToolProcesses` 不是硬上限:框架約每 20ms 量一次,配置得快的工具會先超過幾百 MiB 才被停。機器記憶體接近 2 GiB 時要自己調低;要硬上限,把整個 agent 放進容器或 cgroup。設 0 是不准執行,沒有「不限制」的值。哪些記憶體不算,看 `docs/contract/tool-sandbox.md` 的「資源上限」。
+- `Limits.ToolMemoryMB`、`Limits.ToolProcesses` 不是硬上限:框架約每 20ms 量一次,配置得快的工具會先超過幾百 MiB 才被停,很多程式共用大量記憶體時會更多。機器記憶體接近 2 GiB 時要自己調低;要硬上限,把整個 agent 放進容器或 cgroup。設 0 是不准執行,沒有「不限制」的值。哪些記憶體不算,看 `docs/contract/tool-sandbox.md` 的「資源上限」。
 - 每次呼叫多開一個 process,比同一個 process 跑慢。
 
 ### 5. 執行程式(`Policy.Exec`)
