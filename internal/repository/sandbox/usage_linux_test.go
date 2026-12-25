@@ -74,14 +74,9 @@ func TestSandboxLinuxOOMScore(t *testing.T) {
 	}
 }
 
-// 共用的記憶體不重複算:加總超過、實際沒超過的不能被停。
-func TestSandboxLinuxForkedWorkers(t *testing.T) {
+// 一直開短命程式的正常工具不能被停。
+func TestSandboxLinuxExecLoop(t *testing.T) {
 	r := lockedRunner(t)
-	// 200 MiB 由 6 個 process 共用:逐個加總約 1200
-	script := `my $x = "x"; $x x= 200 << 20; for (1..5) { if (!fork()) { sleep 2; exit } } 1 while wait() > 0`
-	if res, _ := runLimits(t, r, map[string]any{"perl": script}, 700, 64); res.Failed {
-		t.Fatalf("fork 的 worker:%+v", res)
-	}
 	res := r.Run(context.Background(), usecase.ToolRun{Agent: "ag", Def: entity.ToolDef{Name: "execloop", Effects: entity.EffectsExec}, Ctx: deniedCtx(), MemoryMB: 700, Processes: 64})
 	if res.Failed {
 		t.Fatalf("一直開程式:%+v", res)
@@ -119,7 +114,7 @@ func TestMeterLinuxMainThreadExited(t *testing.T) {
 			continue
 		}
 		for _, max := range []uint64{1 << 40, 1} {
-			if n, mem, err := m.sample(max); err != nil || n != 1 || mem < 200<<20 {
+			if n, mem, err := m.sample(nil, max); err != nil || n != 1 || mem < 200<<20 {
 				t.Fatalf("max %d:%d 個,%d MiB,%v", max, n, mem>>20, err)
 			}
 		}

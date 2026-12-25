@@ -25,7 +25,7 @@ func canMeasure() error {
 }
 
 // sample 先用便宜的數字(共用的部分會重複算);超過 max 才用平分共用部分的數字再算一次。
-func (m *procMeter) sample(max uint64) (procs int, mem uint64, err error) {
+func (m *procMeter) sample(stop <-chan struct{}, max uint64) (procs int, mem uint64, err error) {
 	all, err := m.members()
 	if err != nil {
 		return 0, 0, err
@@ -56,6 +56,9 @@ func (m *procMeter) sample(max uint64) (procs int, mem uint64, err error) {
 		}
 	}
 	for p := range use {
+		if stopped(stop) {
+			return len(all), 0, nil
+		}
 		u, err := status(p)
 		if err != nil { // 剛結束
 			use[p] = usage{}

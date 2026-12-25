@@ -19,18 +19,27 @@ const (
 // meter 量一次工具呼叫用的資源:跑工具的子 process 加上它的 process 群組。
 type meter interface {
 	// sample 回 process 數(含殭屍)與記憶體(bytes)。max 是記憶體上限:沒超過時可以回粗估(共用的部分重複算)。
-	// 只有子 process 還活著卻量不到時才回錯;它已經結束不算錯。
-	sample(max uint64) (procs int, mem uint64, err error)
+	// stop 關閉時可以提早返回,數字不用管。只有子 process 還活著卻量不到時才回錯;它已經結束不算錯。
+	sample(stop <-chan struct{}, max uint64) (procs int, mem uint64, err error)
 }
 
 // measureSelf 量自己一次。量到 0 也算量不到:核心沒給數字的話,上限會靜靜失效。
 func measureSelf() error {
 	// max 給 0:Linux 兩步都走到
-	_, mem, err := newMeter(os.Getpid()).sample(0)
+	_, mem, err := newMeter(os.Getpid()).sample(nil, 0)
 	if err == nil && mem == 0 {
 		err = errors.New("記憶體量到 0")
 	}
 	return err
+}
+
+func stopped(stop <-chan struct{}) bool {
+	select {
+	case <-stop:
+		return true
+	default:
+		return false
+	}
 }
 
 // watch 定期量,超過上限就回原因(usecase.Limit*);stop 關閉時回空字串。
@@ -39,7 +48,7 @@ func watch(stop <-chan struct{}, m meter, memMB, procs int) string {
 	misses := 0
 	for {
 		start := time.Now()
-		n, mem, err := m.sample(max)
+		n, mem, err := m.sample(stop, max)
 		took := time.Since(start)
 		switch {
 		case err != nil:
@@ -61,8 +70,8 @@ func watch(stop <-chan struct{}, m meter, memMB, procs int) string {
 	}
 }
 
-// rest 是量完要休息多久:量得久就休息久,最多用掉約一成核心。有上限:機器很忙時量一次可能被卡住幾百毫秒,
-// 照比例休息會有好幾秒沒人看著。
+// rest 是量完要休息多久:量得久就休息久,少用一點核心。有上限:機器很忙、或很多 process 共用大量記憶體時,
+// 量一次可能要幾百毫秒以上,照比例休息會有好幾秒沒人看著。
 func rest(took time.Duration) time.Duration {
 	if took <= watchRest/10 {
 		return watchRest

@@ -192,22 +192,6 @@ func (r *runner) Run(ctx context.Context, tr usecase.ToolRun) usecase.RunResult 
 	case limit = <-over:
 	case <-ctx.Done():
 	}
-	// 同時到:有結果就用結果;沒有結果(異常結束)時,超過上限才是原因
-	if limit != "" {
-		select {
-		case o = <-sess:
-			got = true
-		default:
-		}
-	} else if o.err != nil {
-		select {
-		case limit = <-over:
-		default:
-		}
-	}
-	if got && o.err == nil {
-		limit = ""
-	}
 	done()
 	if got && o.err == nil {
 		// 先等它自己結束再殺,不用 Wait 等:回收後才殺群組,群組號碼可能已不屬於這次呼叫

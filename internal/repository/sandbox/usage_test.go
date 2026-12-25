@@ -25,6 +25,8 @@ const (
 	perlHold  = `my $x = "x"; $x x= %d << 20; sleep %d;`
 	perlSplit = `for (1..6) { if (!fork()) { my $x = "x"; $x x= 100 << 20; sleep 15; exit } } sleep 15`
 	perlMany  = `for (1..30) { if (!fork()) { sleep 15; exit } } sleep 15`
+	// 200 MiB 由 6 個 process 共用而且都讀過:逐個加總約 1200
+	perlShare = `my $x = "x"; $x x= 200 << 20; for (1..5) { if (!fork()) { my $s = 0; for (my $i = 0; $i < length $x; $i += 4096) { $s += ord substr($x, $i, 1) } sleep 2; exit } } 1 while wait() > 0`
 	perlZombi = `for (1..30) { exit if !fork() } sleep 15`
 )
 
@@ -107,6 +109,7 @@ func TestSandboxLimits(t *testing.T) {
 		"拆給多個子程式":    {map[string]any{"perl": perlSplit}, 400, 64, usecase.LimitMemory},
 		"太多 process": {map[string]any{"perl": perlMany}, 2048, 16, usecase.LimitProcesses},
 		"殭屍也算":       {map[string]any{"perl": perlZombi}, 2048, 16, usecase.LimitProcesses},
+		"共用的不重複算":    {map[string]any{"perl": perlShare}, 700, 64, ""},
 		"沒超過":        {map[string]any{"perl": fmt.Sprintf(perlHold, 100, 1)}, 600, 16, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -144,7 +147,7 @@ func TestSandboxLimitsLeaderLeftGroup(t *testing.T) {
 
 type meterFunc func() (int, uint64, error)
 
-func (f meterFunc) sample(uint64) (int, uint64, error) { return f() }
+func (f meterFunc) sample(<-chan struct{}, uint64) (int, uint64, error) { return f() }
 
 // 結果先到,寬限期內才超過:結果不變,但不再等。
 func TestSandboxLimitResultFirst(t *testing.T) {
@@ -251,7 +254,7 @@ func TestMeter(t *testing.T) {
 		var log strings.Builder
 		ok := false
 		for i := 0; i < 200 && !ok; i++ {
-			n, mem, err := m.sample(max)
+			n, mem, err := m.sample(nil, max)
 			fmt.Fprintln(&log, n, mem>>20, err)
 			ok = err == nil && n == 2 && mem >= 200<<20 && mem < 260<<20
 			time.Sleep(20 * time.Millisecond)
@@ -263,9 +266,36 @@ func TestMeter(t *testing.T) {
 	_ = c.Process.Kill()
 	m := newMeter(pid)
 	for range 20 {
-		if n, _, err := m.sample(1); err != nil || n < 1 {
+		if n, _, err := m.sample(nil, 1); err != nil || n < 1 {
 			t.Fatalf("殭屍:%d %v", n, err)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// 量測只在子 process 回收之前;Run 返回後就不再量。
+func TestSandboxSamplesBeforeReap(t *testing.T) {
+	ru, _ := newTR(t, nil)
+	r := ru.(*runner)
+	var n, late atomic.Int32
+	r.meter = func(pid int) meter {
+		return meterFunc(func() (int, uint64, error) {
+			n.Add(1)
+			time.Sleep(30 * time.Millisecond) // 比工具久:結束時一定正在量
+			if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+				late.Add(1)
+			}
+			return 1, 0, nil
+		})
+	}
+	for range 5 {
+		if res, _, _ := runTool(context.Background(), r, "ok", entity.EffectsNone, deniedCtx()); res.Failed {
+			t.Fatalf("%+v", res)
+		}
+	}
+	after := n.Load()
+	time.Sleep(100 * time.Millisecond)
+	if late.Load() != 0 || n.Load() != after || after == 0 {
+		t.Fatalf("回收後量了 %d 次,返回後又量了 %d 次", late.Load(), n.Load()-after)
 	}
 }

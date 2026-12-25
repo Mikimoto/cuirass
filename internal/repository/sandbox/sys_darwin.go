@@ -14,6 +14,7 @@ const (
 	procPidInfo    = 2 // callnum
 	procPidRusage  = 9 // callnum;flavor 0:struct rusage_info_v0,96 bytes,第 10 個 uint64 是 phys_footprint
 	procPgrpOnly   = 2 // procListPids 的 type
+	procPidRegion  = 7 // procPidInfo 的 flavor:struct proc_regioninfo,96 bytes
 	procPidTBSD    = 3 // procPidInfo 的 flavor:struct proc_bsdinfo,136 bytes,第二個 uint32 是狀態
 	procStatusZomb = 5 // SZOMB
 )
@@ -55,6 +56,39 @@ func pidDead(pid int) bool {
 	// arg 是 1:殭屍也要查得到
 	_, _, e := syscall.Syscall6(sysProcInfo, procPidInfo, uintptr(pid), procPidTBSD, 1, uintptr(unsafe.Pointer(&info[0])), unsafe.Sizeof(info))
 	return e == syscall.ESRCH || e == 0 && info[1] == procStatusZomb
+}
+
+// regionInfo 是 struct proc_regioninfo。
+type regionInfo struct {
+	_               [4]uint32 // protection、max_protection、inheritance、flags
+	_               uint64    // offset
+	_               [4]uint32 // behavior、user_wired_count、user_tag、pages_resident
+	_               uint32    // pages_sharednow_private
+	swapped         uint32
+	_               uint32 // pages_dirtied
+	refs            uint32
+	_               [2]uint32 // shadow_depth、share_mode
+	private, shared uint32    // 頁數
+	_               [2]uint32 // obj_id、depth
+	addr, size      uint64
+}
+
+// splitFootprint 走過 pid 的每個記憶體區,共用的頁除以共用數。fork 出來的程式讀過上一代的資料時,
+// phys_footprint 會把同一份各算一次。算出來不超過 footprint(檔案對應等不算在內的頁會讓它偏大);讀不到就回 footprint。
+func splitFootprint(pid int, footprint uint64) uint64 {
+	page, sum := uint64(syscall.Getpagesize()), uint64(0)
+	for at, n := uint64(0), 0; ; n++ {
+		var r regionInfo
+		got, _, e := syscall.Syscall6(sysProcInfo, procPidInfo, uintptr(pid), procPidRegion, uintptr(at), uintptr(unsafe.Pointer(&r)), unsafe.Sizeof(r))
+		if e != 0 || got < unsafe.Sizeof(r) || r.addr+r.size <= at {
+			if n == 0 {
+				return footprint
+			}
+			return min(sum, footprint)
+		}
+		sum += (uint64(r.private) + (uint64(r.shared)+uint64(r.swapped))/uint64(max(r.refs, 1))) * page
+		at = r.addr + r.size
+	}
 }
 
 // killLimit 是最多殺多久。通常幾毫秒;機器很忙時實測到 0.8 秒。
