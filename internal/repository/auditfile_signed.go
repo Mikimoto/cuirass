@@ -24,7 +24,7 @@ type auditSigner struct {
 	key   []byte
 	chain string
 	n     uint64 // 已經寫進檔案的最後一個編號
-	torn  bool   // 上一次寫入出錯,檔尾可能是半行
+	torn  bool   // 檔尾可能是半行:剛開檔,或上一次寫入出錯。寫成一筆才清掉
 }
 
 // NewSignedFileAudit 建立寫檔並簽章的稽核,格式見 entity/auditsign.go。
@@ -43,14 +43,15 @@ func NewSignedFileAudit(dir string, key []byte, warn func(string)) (entity.Audit
 func (a *fileAudit) appendSigned(rec auditRecord, end bool) error {
 	f, opened, err := logHandle(a.dir, a.f, os.O_RDWR)
 	a.f = f
+	s := a.sign
+	s.torn = s.torn || opened // 先記下:這一筆在寫入前就失敗的話,下一筆還是要看檔尾
 	if err != nil {
 		return err
 	}
-	s := a.sign
 	rec.limit()
 	rec.Chain, rec.N, rec.End = s.chain, s.n+1, end
 	var buf []byte
-	if opened || s.torn || s.n == 0 {
+	if s.torn || s.n == 0 {
 		tail, empty, err := readTail(f)
 		if len(tail) > 0 && tail[len(tail)-1] != '\n' {
 			buf = append(buf, '\n') // 檔尾是半行:先換行,這一筆才不會黏在後面

@@ -129,7 +129,10 @@ func (a *fileAudit) Close() error {
 	}
 	err := a.f.Close()
 	a.f = nil
-	return errors.Join(end, err)
+	if end != nil {
+		return errors.Join(end, err)
+	}
+	return err
 }
 
 // fail 只在連續失敗的第一次回傳 warn 訊息(呼叫端持鎖)。

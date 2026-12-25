@@ -173,14 +173,24 @@ func TestSignedAuditRestart(t *testing.T) {
 	wantKinds(t, got, "bad-line", "unknown-predecessor")
 }
 
-// 執行中檔案被換成檔尾是半行的檔:重新開檔時先換行,這一筆不會黏上去。
+// 執行中檔案被換成檔尾是半行的檔:重新開檔時先換行,這一筆不會黏上去。開檔後第一筆沒寫成,下一筆也一樣。
 func TestSignedAuditReopenTorn(t *testing.T) {
+	for _, failFirst := range []bool{false, true} {
+		reopenTorn(t, failFirst)
+	}
+}
+
+func reopenTorn(t *testing.T, failFirst bool) {
+	t.Helper()
 	dir := t.TempDir()
 	p := filepath.Join(dir, "audit.log")
 	a := signedSink(t, dir)
 	mustWrite(t, a, 1)
 	os.Rename(p, p+".1")
 	os.WriteFile(p, []byte("half"), 0o600)
+	if failFirst && a.Write(tooLongEvent()) {
+		t.Fatal("太長的紀錄應該寫入失敗")
+	}
 	mustWrite(t, a, 1)
 	mustClose(t, a)
 	got, _ := problems(t, dir, "audit.log.1", "audit.log")
@@ -269,6 +279,15 @@ func TestSignedAuditWriteFailure(t *testing.T) {
 	wantKinds(t, got)
 }
 
+// tooLongEvent 的一行超過 entity.AuditLineMax。
+func tooLongEvent() entity.AuditEvent {
+	many := map[string]any{}
+	for i := range 6000 {
+		many[string(rune('一'+i))] = strings.Repeat("x", 200)
+	}
+	return entity.AuditEvent{Kind: "tool", Args: many}
+}
+
 // Host 來自工具給的網址,可以有好幾 MB:要截短,照樣寫得進去、驗得過。
 func TestSignedAuditLongFields(t *testing.T) {
 	dir := t.TempDir()
@@ -279,11 +298,7 @@ func TestSignedAuditLongFields(t *testing.T) {
 		t.Fatal("寫入失敗")
 	}
 	// 直接呼叫 sink、塞很多個參數:超過一行的上限就寫不進去,不用掉編號
-	many := map[string]any{}
-	for i := range 6000 {
-		many[strings.Repeat("k", i%7)+string(rune('一'+i))] = strings.Repeat("x", 200)
-	}
-	if a.Write(entity.AuditEvent{Kind: "tool", Args: many}) || a.sign.n != 1 {
+	if a.Write(tooLongEvent()) || a.sign.n != 1 {
 		t.Fatal("太長的紀錄應該寫入失敗")
 	}
 	mustClose(t, a)
