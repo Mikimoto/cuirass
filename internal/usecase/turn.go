@@ -289,6 +289,18 @@ func stripMessageLinks(m entity.Message) entity.Message {
 	return m
 }
 
+// ownArgs 複製工具呼叫的參數:provider 可能留著原本的 map,之後再改會改到對話紀錄。
+// 不能複製的留原樣,ExecuteToolCall 會擋下。
+func ownArgs(ps []entity.Part) []entity.Part {
+	ps = slices.Clone(ps)
+	for i, p := range ps {
+		if args, err := entity.CloneJSON(p.Args); err == nil {
+			ps[i].Args = args
+		}
+	}
+	return ps
+}
+
 func (t *turn) emitMessage(m entity.Message, final bool) {
 	t.deps.Emit.Emit(Event{Type: "message", Agent: t.deps.AgentID, Message: &m, Final: final})
 }
@@ -543,6 +555,7 @@ func (t *turn) loop() (string, error) {
 		if err != nil {
 			return "", err
 		}
+		msg.Content = ownArgs(msg.Content)
 
 		// 輸出檢查:text、thinking、toolCall 參數、錯誤訊息都比
 		if t.leaks(msg) {
@@ -573,9 +586,10 @@ func (t *turn) loop() (string, error) {
 					continue
 				}
 				// 訊息先固定在這一刻,規則用到才整理:規則可能留著 ctx,之後在別的 goroutine 呼叫
-				msgs := slices.Concat(t.history, t.added)
+				// 只記切片邊界:之後只會往後加,已有的訊息不會改;沒有規則用到就不必合併
+				history, added := t.history, t.added
 				past := func() ([]entity.PastCall, error) {
-					return entity.PastCalls(msgs, func(name string) entity.Effects { return d.Tools[name].Effects })
+					return entity.PastCalls(slices.Concat(history, added), func(name string) entity.Effects { return d.Tools[name].Effects })
 				}
 				r := ExecuteToolCall(t.ctx, c, ToolExecDeps{
 					AgentID: agent, Turn: d.Turn, Tools: d.Tools, Policy: d.Policy, Budget: d.Budget, Privacy: msg.Privacy,

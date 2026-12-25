@@ -1,6 +1,6 @@
 ---
 id: tool-call-gate
-tests: [TestPastCalls, TestGatePastCalls, TestToolExecNotRun, TestPrepareRequestDropsNotRun, TestRuleSeesPastCalls, TestRulePastCallsAfterRestore, TestRulePastCallsFixed, TestGate, TestGateRulePanicIsBlock, TestBudget, TestExecuteToolCall, TestToolExecPanicIsBlock, TestToolExecArgsCloned, TestToolExecPublicReasonPanicGeneric, TestAgentRestoreBudget, TestRunTurn, TestExtraArgRejectedBySchema, TestToolExecNotInAllowlist]
+tests: [TestPastCalls, TestGatePastCalls, TestToolExecNotRun, TestPrepareRequestDropsNotRun, TestRuleSeesPastCalls, TestRulePastCallsAfterRestore, TestRulePastCallsFixed, TestProviderArgsNotShared, TestGate, TestGateRulePanicIsBlock, TestBudget, TestExecuteToolCall, TestToolExecPanicIsBlock, TestToolExecArgsCloned, TestToolExecPublicReasonPanicGeneric, TestAgentRestoreBudget, TestRunTurn, TestExtraArgRejectedBySchema, TestToolExecNotInAllowlist]
 behaviors: [gate-tool-allowlist, gate-schema-check, gate-rules, gate-rules-past-calls, gate-call-limits]
 ---
 # 每個工具呼叫都先過 schema、允許清單、額度、規則，任何一關擋下就不執行工具
@@ -33,7 +33,7 @@ behaviors: [gate-tool-allowlist, gate-schema-check, gate-rules, gate-rules-past-
   - 算：已經開始執行的呼叫，包括同一批裡排在前面的。開始後失敗、逾時、被中止的也算，結果被丟掉也算。
   - 不算：這一次呼叫；沒開始執行的呼叫（schema、允許清單、額度、規則、同意、稽核擋下，`ToolTimeoutMs` 是 0，執行前就中止，模型回應出錯或中止）。
   - 分不出有沒有執行時算執行過：沙箱的子 process 起不來也算；沒有 `notRun` 標記的舊存檔，裡面每個有結果的呼叫都算（含當時被擋下的）。
-  - 內容固定在這次檢查當下。規則留著 `RuleCtx`，之後或在別的 goroutine 再呼叫 `Calls()`，仍是當時的內容，看不到後來的呼叫。
+  - 內容固定在這次檢查當下。規則留著 `RuleCtx`，之後或在別的 goroutine 再呼叫 `Calls()`，仍是當時的內容，看不到後來的呼叫。模型回應的參數在收到時就複製，provider 之後再改自己的資料也不影響。
   - `Args` 是深複本，改了不影響紀錄；沒有參數時是空 map。舊存檔的呼叫可能沒通過 schema，`Args` 的形狀不保證。
   - `Effects` 是目前註冊的同名工具的宣告；已經沒有這個工具時是空字串，代表不知道。`EffectsNone`、`EffectsNetwork` 不代表沒碰過資料：主機呼叫與 HTTP 回應也是資料來源。
   - 呼叫與結果照順序配對，名稱與 id 都要相同；不只看 id，因為有些 provider 每次回應都從頭編號。對不上時 `Calls()` 回 nil，這次呼叫一律擋下，原因 `規則檢查失敗`，不管規則回什麼、有沒有自己 `recover`。

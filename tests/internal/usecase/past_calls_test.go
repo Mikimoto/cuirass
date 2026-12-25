@@ -182,3 +182,36 @@ func TestTurnGoexitDisposes(t *testing.T) {
 		t.Error("send 不該執行")
 	}
 }
+
+// provider 之後改自己交出來的參數,不影響對話紀錄:規則看到的、送出去的、執行的都是收到當下的內容。
+func TestProviderArgsNotShared(t *testing.T) {
+	mine := map[string]any{"p": "old"}
+	n := 0
+	var seen, sent []any
+	p := &fakeLLM{privacy: entity.Local, stream: func(_ context.Context, req LLMRequest, yield func(LLMEvent) bool) {
+		if n++; n == 3 {
+			sent = append(sent, req.Messages[1].Content[0].Args["p"])
+			yield(doneEv([]entity.Part{textPart("完")}, entity.Local, "stop"))
+			return
+		}
+		args := mine
+		if n == 2 {
+			mine["p"], args = "new", map[string]any{"p": "x"}
+		}
+		yield(doneEv([]entity.Part{{Type: entity.PartToolCall, ID: "a", Name: "read", Args: args}}, entity.Local, "toolUse"))
+	}}
+	a := mustAgent(t, AgentOptions{
+		Providers: []LLMProvider{p}, Tools: []entity.ToolDef{pastTool("read", entity.EffectsFSRead, nil)},
+		Policy: PolicyOptions{Rules: []entity.ToolRule{func(_ string, _ map[string]any, ctx entity.RuleCtx) (string, bool) {
+			for _, c := range ctx.Calls() {
+				seen = append(seen, c.Args["p"])
+			}
+			return "", false
+		}}},
+	})
+	defer a.Dispose()
+	awaitOK(t, promptAsync(a, "一"))
+	if !slices.Equal(seen, []any{"old"}) || !slices.Equal(sent, []any{"old"}) {
+		t.Fatal(seen, sent)
+	}
+}
