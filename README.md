@@ -24,7 +24,7 @@
 - 數字可以核對:加上 `NumberVerifier`,回答裡對不到工具資料的數字會標出來。
 - 出事查得到:設了稽核,工具呼叫、被規則或上限擋下、連線被擋、輸出被攔,都會寫一筆。agent 寫的每筆都有執行編號 `run`(每次 `New` 一個,`Agent.RunID()` 取得)、序號 `seq`、輪次 `turn`(建立時寫的沒有)與 agent 名稱(`AgentOptions.Name`),多個 agent 可以共用一個稽核檔;`seq` 跳號代表有一筆沒寫進去,或還沒寫完。
 
-還沒做的:Linux、macOS 以外的平台沒有沙箱(那裡 `EffectsFS`、`EffectsExec` 一律拒絕註冊,其他工具跟框架在同一個 process 跑);沙箱沒有記憶體與 process 數上限。從舊版升級要改程式,看下方「遷移到沙箱」。細節看「七層對照」。想直接跑看看,跳到下方「最小範例」。
+還沒做的:Linux、macOS 以外的平台沒有沙箱(那裡 `EffectsFS`、`EffectsExec` 一律拒絕註冊,其他工具跟框架在同一個 process 跑);沙箱沒有記憶體與 process 數上限。從 v0.1.x 升級要改程式,看下方「從 v0.1.12 升級到 v0.2.0」;更早的版本再看「遷移到沙箱」。細節看「七層對照」。想直接跑看看,跳到下方「最小範例」。
 
 ## English
 
@@ -55,7 +55,7 @@ Security usually depends on each developer adding it by hand, and one missed or 
 - Traceable: with an audit sink, tool calls, rule or limit blocks, blocked connections, and blocked output are each logged.
 - Sessions can be saved: `Agent.Save` returns an HMAC-SHA512-signed blob (history, budget, masking state); pass it back as `AgentOptions.Session` with the same `SessionKey`. A tampered, truncated, or wrongly keyed blob does not error: history is cleared, the budget is exhausted, and a `session_restore_failed` audit event is attempted (a failing audit sink does not change the outcome). A locked agent (exhausted budget, empty history) can also come from a valid locked blob, so while locked, save to a new location instead of overwriting the original blob.
 
-Not done yet: there is no sandbox outside Linux and macOS (there, `EffectsFS` and `EffectsExec` tools are refused at registration and other tools run in the framework's process); the sandbox has no memory or process-count limit. Upgrading from an earlier version needs code changes: every program with tools must call `cuirass.SandboxMain` at the top of `main`. See 遷移到沙箱 below.
+Not done yet: there is no sandbox outside Linux and macOS (there, `EffectsFS` and `EffectsExec` tools are refused at registration and other tools run in the framework's process); the sandbox has no memory or process-count limit. Upgrading from v0.1.x needs code changes: `Consent` now returns who approved the call, and only `EffectsNetwork` tools can use `tc.HTTP`. See 從 v0.1.12 升級到 v0.2.0 below. When you upgrade from a version without the sandbox, also see 遷移到沙箱: every program with tools must call `cuirass.SandboxMain` at the top of `main`.
 
 **Install**
 
@@ -153,7 +153,7 @@ cuirass.New(cuirass.AgentOptions{
 
 ## 安裝
 
-需要 Go 1.27 以上。依賴只有標準函式庫與 `golang.org/x/text`。
+需要 Go 1.27 以上;請用 1.27.5 以上編譯,之前的 1.27 版標準函式庫 `net/http` 有已知弱點。依賴只有標準函式庫與 `golang.org/x/text`。
 
 ```sh
 go get github.com/Mikimoto/cuirass@vX.Y.Z
@@ -543,7 +543,7 @@ func noLeak(name string, _ map[string]any, ctx cuirass.RuleCtx) (string, bool) {
 - 條件寫成「只准這些」。寫成「不准這些」時,新加的工具很容易漏。
 - 只看類型也可以:`c.Effects` 是 `EffectsFSRead` 就代表讀過檔案。空字串代表工具已經不在了,請當成碰過。`EffectsNone`、`EffectsNetwork` 的工具也可能經主機呼叫或 HTTP 拿到資料。
 - 看 `Args` 時用 `v, ok := c.Args["path"].(string)` 取值:舊存檔的參數可能沒檢查過。比路徑前先 `filepath.Clean`,不然 `/pub/../customers/a` 會混過去。
-- 從 v0.1.12 或更早的版本升級:舊存檔照常還原,但分不出哪些呼叫被擋過,有結果的都算執行過。新存檔只要有呼叫沒執行(被擋下或中止),拿到舊版還原就會鎖死。
+- 從 v0.1.12 或更早的版本升級:舊存檔照常還原,但分不出哪些呼叫被擋過,有結果的都算執行過。新存檔不能拿回舊版還原,會鎖死。
 - 擋不到的:工具自己記住資料、換一個 `Agent` 或不帶存檔重開、使用者自己貼進來的機密。
 
 完整的多工具範例看 `example/codingagent`;用規則、次數上限與稽核管住會動到錢的工具,看 `example/refundagent`。
@@ -744,6 +744,46 @@ v0.1.12 或更早的版本,`tc.HTTP` 不分 `Effects` 都能用。現在只有 `
 
 - 只連網的工具:改標 `EffectsNetwork`。
 - 又讀寫檔案又連網的工具:拆成兩個,或把要一起做的事放進主機呼叫。
+
+## 從 v0.1.12 升級到 v0.2.0
+
+### 一定要改的
+
+1. `Consent` 改回 `cuirass.ConsentAnswer`,要寫明是誰核准的。沒改編譯不過;`OK` 是 `true` 但 `By` 沒填時,工具不執行。
+
+   ```go
+   // 舊
+   Consent: func(ctx context.Context, r cuirass.ConsentRequest) (bool, error) {
+   	return ask(ctx, r), nil
+   },
+   // 新
+   Consent: func(ctx context.Context, r cuirass.ConsentRequest) (cuirass.ConsentAnswer, error) {
+   	return cuirass.ConsentAnswer{OK: ask(ctx, r), By: "alice"}, nil
+   },
+   ```
+
+   `By` 能填什麼看「寫檔與使用者同意」。
+2. 用 `tc.HTTP` 或 `HTTPAuth` 的工具,`Effects` 要標 `EffectsNetwork`。沒改的話,呼叫 `tc.HTTP` 會回錯,設了 `HTTPAuth` 的 `New` 就回錯。又讀寫檔案又連網的工具要拆開,看「遷移到沙箱」第 8 點。
+3. 自己寫的 `AuditSink` 要多存 `AuditEvent` 的 `Run`、`Seq`、`Turn`、`By`。沒改也能編譯,只是紀錄裡沒有這些資料。`NewFileAudit` 已經會寫。
+
+### 升級前先備份存檔
+
+- 舊存檔可以在新版還原。設了新的 `Limits.TokensPerSession` 時,舊存檔沒有 token 用量,當成已用完。
+- 新存檔不能拿回舊版還原(`Save` 與 `Budget` 的都是):舊版會當成壞存檔,額度用完。要退版就得用升級前的備份。
+
+### 不用改,但行為不同
+
+- 文字裡出現 `authorization` 時,那一行和後面兩個有內容的行整行遮掉。工具結果、錯誤訊息與稽核會比以前多遮。
+- provider 的 `MaxTokens` 是 0 或負數時,請求改送 `Limits.MaxOutputTokens`(預設 4096)。
+- token 用量比以前完整:加上 Anthropic 的快取、Google 的思考與工具提示。數字會變大。
+- 超過 64 KiB 的 HTTP 錯誤訊息換成固定文字。
+- hook 用 `runtime.Goexit` 結束一輪時(例如誤用 `t.FailNow`),agent 會停用。
+
+### 新功能
+
+- 規則用 `ctx.Calls()` 看先前執行過的工具,能擋「先讀機密、再往外送」。看「規則看先前的呼叫」。
+- `Limits.TokensPerSession` 限制整個 session 的 token。看「額度存檔與還原」。
+- `AgentOptions.Name` 設定 agent 名稱,多個 agent 可以共用一個稽核檔。
 
 ## 併發與時序契約(寫 hook 前必讀)
 
