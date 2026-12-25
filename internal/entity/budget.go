@@ -130,7 +130,7 @@ type Budget struct {
 	exhausted bool
 	session   int
 	turn      map[string]*TurnState
-	tokens    *int // nil = 不知道
+	tokens    *int // nil = 不知道;含預扣,可能超過 2^53-1,Snapshot 才截
 }
 
 // NewBudget 從 0 開始,或從 restore 還原。restore 不可信:任何壞值(含單輪計數)都讓整個 session 用完,
@@ -215,7 +215,7 @@ func (b *Budget) Spend() bool {
 }
 
 // ReserveTokens 在呼叫模型之前預扣 n 個 token。已到上限、或設了上限卻不知道用了多少(舊存檔、額度用完)時回 false,不扣。
-// reserved 是實際扣到的數字(碰到 2^53-1 會比 n 小),SettleTokens 要還這個數字,不然會連先前的用量一起還掉。
+// reserved 是實際扣到的數字(n 太大會截短),SettleTokens 要還這個數字,不然會連先前的用量一起還掉。
 func (b *Budget) ReserveTokens(n int) (reserved int, ok bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -235,12 +235,13 @@ func (b *Budget) SettleTokens(reserved, actual int) {
 	b.addTokens(actual)
 }
 
-// addTokens 要在鎖裡呼叫,回實際加了多少;加到 2^53-1 就停住(存檔的合法上限),不溢位。
+// addTokens 要在鎖裡呼叫,回實際加了多少;不溢位。
+// 總和不截在 2^53-1:同時有好幾個預扣時,截掉的部分會讓別的呼叫結算後少算。
 func (b *Budget) addTokens(n int) int {
 	if b.tokens == nil {
 		return 0
 	}
-	n = min(max(n, 0), maxSafeInteger-*b.tokens)
+	n = min(max(n, 0), maxSafeInteger, math.MaxInt-*b.tokens)
 	*b.tokens += n
 	return n
 }
@@ -260,7 +261,7 @@ func (b *Budget) Snapshot() BudgetState {
 	defer b.mu.Unlock()
 	st := BudgetState{Session: b.session, Turn: map[string]TurnState{}, Exhausted: b.exhausted}
 	if b.tokens != nil {
-		n := *b.tokens
+		n := min(*b.tokens, maxSafeInteger) // 存檔的合法上限
 		st.Tokens = &n
 	}
 	for agent, t := range b.turn {

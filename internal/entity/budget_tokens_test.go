@@ -65,6 +65,25 @@ func TestBudgetTokens(t *testing.T) {
 			t.Fatalf("預扣 %d:剩 %d", n, tokensOf(t, b))
 		}
 	}
+	// 同時有好幾個預扣、加起來碰到頂時,先結算的用量不能被截掉
+	b = NewBudget(DefaultLimits(), nil)
+	b.SettleTokens(0, 100)
+	r1, _ := b.ReserveTokens(maxSafeInteger)
+	r2, _ := b.ReserveTokens(maxSafeInteger)
+	if tokensOf(t, b) != maxSafeInteger {
+		t.Fatal("讀出來的數字要在存檔的合法範圍內")
+	}
+	b.SettleTokens(r2, 20)
+	if b.SettleTokens(r1, 10); tokensOf(t, b) != 130 {
+		t.Fatal(tokensOf(t, b))
+	}
+	// 一直預扣不還也不溢位
+	for range 3000 {
+		b.ReserveTokens(maxSafeInteger)
+	}
+	if tokensOf(t, b) != maxSafeInteger {
+		t.Fatal(tokensOf(t, b))
+	}
 	if raw, _ := json.Marshal(NewBudget(DefaultLimits(), nil).Snapshot()); !strings.Contains(string(raw), `"tokens":0`) {
 		t.Fatalf("%s", raw)
 	}
