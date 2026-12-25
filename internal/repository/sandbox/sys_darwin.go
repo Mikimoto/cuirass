@@ -77,9 +77,10 @@ type regionInfo struct {
 }
 
 // splitFootprint 走過 pid 的每個記憶體區,共用的頁除以共用數。fork 出來的程式讀過上一代的資料時,
-// phys_footprint 會把同一份各算一次。算出來不超過 footprint(檔案對應等不算在內的頁會讓它偏大);讀不到回 false。
+// phys_footprint 會把同一份各算一次。算出來不超過 footprint(檔案對應等不算在內的頁會讓它偏大);讀不到、或途中結束回 false。
+// 共用數最多算 procs(這次呼叫的 process 數):程式自己把同一份對應很多次,也不能把數字除小。
 // 區太多(maxRegions)或 stop 關閉時不走完,直接回 footprint:只會多算。
-func splitFootprint(stop <-chan struct{}, pid int, footprint uint64) (uint64, bool) {
+func splitFootprint(stop <-chan struct{}, pid, procs int, footprint uint64) (uint64, bool) {
 	page, sum := uint64(syscall.Getpagesize()), uint64(0)
 	for at, n := uint64(0), 0; ; n++ {
 		if n >= maxRegions || stopped(stop) {
@@ -88,9 +89,12 @@ func splitFootprint(stop <-chan struct{}, pid int, footprint uint64) (uint64, bo
 		var r regionInfo
 		got, _, e := syscall.Syscall6(sysProcInfo, procPidInfo, uintptr(pid), procPidRegion, uintptr(at), uintptr(unsafe.Pointer(&r)), unsafe.Sizeof(r))
 		if e != 0 || got < unsafe.Sizeof(r) || r.addr+r.size <= at {
-			return min(sum, footprint), n > 0
+			if n == 0 || pidDead(pid) {
+				return footprint, false
+			}
+			return min(sum, footprint), true
 		}
-		sum += (uint64(r.private) + (uint64(r.shared)+uint64(r.swapped))/uint64(max(r.refs, 1))) * page
+		sum += (uint64(r.private) + (uint64(r.shared)+uint64(r.swapped))/uint64(min(max(int(r.refs), 1), procs))) * page
 		at = r.addr + r.size
 	}
 }

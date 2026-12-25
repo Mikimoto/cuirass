@@ -34,7 +34,7 @@ func (m pidMeter) sample(stop <-chan struct{}, max uint64) (u used, err error) {
 	u.mem = 0
 	top := uint64(0)
 	for i, p := range ids {
-		n, ok := splitFootprint(stop, p, use[i])
+		n, ok := splitFootprint(stop, p, len(ids), use[i])
 		if !ok && pidDead(p) {
 			u.gone += use[i]
 			continue
