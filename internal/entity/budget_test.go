@@ -163,7 +163,7 @@ func TestBudget(t *testing.T) {
 			t.Fatal("應剩一次")
 		}
 		raw, _ := json.Marshal(NewBudget(L, nil).Snapshot())
-		if string(raw) != `{"session":0,"turn":{}}` {
+		if string(raw) != `{"session":0,"turn":{},"tokens":0}` {
 			t.Fatalf("初始 snapshot:%s", raw)
 		}
 	})

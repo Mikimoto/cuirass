@@ -283,7 +283,7 @@ func decodeSessionBudget(raw []byte) (BudgetState, bool) {
 		return BudgetState{}, false
 	}
 	if locked {
-		return BudgetState{Turn: st.Turn, Exhausted: true}, true
+		return BudgetState{Turn: st.Turn, Tokens: st.Tokens, Exhausted: true}, true
 	}
 	return st, true
 }

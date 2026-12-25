@@ -121,8 +121,10 @@ type ToolRule func(name string, args map[string]any, ctx RuleCtx) (reason string
 
 // Limits 是各項額度;PerTool 是 perToolPerTurn。
 type Limits struct {
-	PerTurn              int
-	PerSession           int
+	PerTurn    int
+	PerSession int
+	// TokensPerSession 是一個 session 的 token 上限(輸入加輸出);nil = 不限制,0 = 不准呼叫模型。
+	TokensPerSession     *int
 	PerTool              map[string]int
 	TurnTimeoutMs        int
 	MaxOutputTokens      int

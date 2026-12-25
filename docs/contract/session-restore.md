@@ -42,7 +42,7 @@ behaviors: [session-save-signed, session-restore-fail-closed, session-config-req
 
 ### 合法的鎖死狀態
 
-- 簽章正確、額度的 `session` 剛好是 `null`、其餘欄位（`turn` 的結構與計數）完全合法時，算合法的鎖死狀態：保留紀錄、`MaskSet`、`NumberBook` 與 `turn` 計數，額度維持用完，不寫失敗稽核。
+- 簽章正確、額度的 `session` 剛好是 `null`、其餘欄位（`turn` 的結構與計數、`tokens`）完全合法時，算合法的鎖死狀態：保留紀錄、`MaskSet`、`NumberBook`、`turn` 計數與 `tokens`，額度維持用完，不寫失敗稽核。
 - 這個狀態來自一次還原失敗後 agent 繼續使用並再 `Save`。它會沿著存檔延續，失敗稽核只在第一次還原失敗時出現。
 - 正常用完（`Session` 大於 `PerSession`，`Exhausted` 為 `false`）是合法計數，照原樣還原，之後的工具呼叫照樣被擋。
 

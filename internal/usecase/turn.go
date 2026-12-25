@@ -71,6 +71,7 @@ var (
 	errStopped     = errors.New("本輪已中止")
 	errAskFailed   = errors.New("複核請求失敗")
 	errNoBudget    = errors.New("複核額度已用完")
+	errTokenCap    = errors.New("本次對話 token 已達上限")
 )
 
 // ValidateLeakAllow:允許句(回答可以照抄的提示詞句子)正規化後至少 entity.LeakMin 個字。
@@ -96,6 +97,8 @@ type turn struct {
 	// 所以 RunTurn 返回之後,被放棄的 Ask 不會再扣額度(沒有檢查與 Spend 之間的空窗)。
 	mu     sync.Mutex
 	closed bool
+	// slot:設了 token 上限時一次只送一個呼叫。實際用量可能比預扣多,同時送好幾個就會一起超出。
+	slot chan struct{}
 }
 
 // spend:這輪還沒結束(含 Ask 自己的 ctx)才扣額度。stopped = 已結束,沒扣。
@@ -113,6 +116,63 @@ func (t *turn) spend(ctxs ...context.Context) (ok, stopped bool) {
 	return t.deps.Budget.Spend(), false
 }
 
+// reserveTokens:這輪還沒結束(含 Ask 自己的 ctx)才預扣。規則同 spend。
+func (t *turn) reserveTokens(n int, ctxs ...context.Context) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		return 0, errStopped
+	}
+	for _, c := range ctxs {
+		if c.Err() != nil {
+			return 0, errStopped
+		}
+	}
+	reserved, ok := t.deps.Budget.ReserveTokens(n)
+	if !ok {
+		return 0, errTokenCap
+	}
+	return reserved, nil
+}
+
+// settleTokens 把預扣的換成實際用量;輪已結束就不動(預扣的留著,寧可多算)。
+func (t *turn) settleTokens(reserved, actual int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.closed {
+		t.deps.Budget.SettleTokens(reserved, actual)
+	}
+}
+
+// tokensUsed 是一次呼叫的用量:provider 回報的(大於 0)優先,否則估算。出錯的呼叫,回報的輸出可能只是開頭的數字
+// (Anthropic 先報 1),內容也可能不全,所以輸出至少算 maxOut。
+func tokensUsed(m entity.Message, estIn, maxOut int) int {
+	in, out := estIn, 0
+	if m.Usage != nil {
+		if m.Usage.Input > 0 {
+			in = m.Usage.Input
+		}
+		out = max(0, m.Usage.Output)
+	}
+	if m.StopReason == "error" || m.StopReason == "aborted" {
+		out = max(out, maxOut)
+	} else if out == 0 {
+		out = maxOut
+		if j, err := entity.Stringify(m.Content); err == nil {
+			out = entity.EstimateTokens(string(j))
+		}
+	}
+	return addTokens(in, out)
+}
+
+// addTokens 相加不溢位;兩個都不是負數。
+func addTokens(a, b int) int {
+	if a > math.MaxInt-b {
+		return math.MaxInt
+	}
+	return a + b
+}
+
 // RunTurn 跑一輪。只有設定檢查(ValidateLeakAllow)失敗會回 error,此時不送任何事件;其餘結果都在 TurnResult。
 // ctx 取消或逾時後馬上返回,不等不理會 ctx 的工具、驗證器或 provider。
 func RunTurn(ctx context.Context, history []entity.Message, user entity.Message, deps TurnDeps) (TurnResult, error) {
@@ -123,7 +183,7 @@ func RunTurn(ctx context.Context, history []entity.Message, user entity.Message,
 		deps.Audit = entity.NullAudit()
 	}
 	deps.Audit = turnAudit{deps.Audit, deps.Turn}
-	t := &turn{deps: deps, history: history, user: user, added: []entity.Message{user}}
+	t := &turn{deps: deps, history: history, user: user, added: []entity.Message{user}, slot: make(chan struct{}, 1)}
 	deps.Emit.Emit(Event{Type: "turn_start", Agent: deps.AgentID})
 	tctx, cancel := context.WithTimeoutCause(ctx, deps.TurnTimeout, errTurnTimeout)
 	t.ctx = tctx
@@ -333,12 +393,39 @@ type streamItem struct {
 }
 
 // call 送一次。provider panic 或沒有 done → stopReason error 的訊息。ctx 結束 → errStopped(不等 provider 自己停)。
+// also 是送出前另外要檢查的 ctx:Ask 的 actx 結束時,ctx 可能還沒跟上。
 // PrepareRequest 在呼叫端的 goroutine 跑(用呼叫端給的 MaskSet);只有讀串流在另一個 goroutine。
-func (t *turn) call(ctx context.Context, p LLMProvider, system string, msgs []entity.Message, tools []ToolSpec, forward bool, set *entity.MaskSet) (entity.Message, error) {
+func (t *turn) call(ctx context.Context, p LLMProvider, system string, msgs []entity.Message, tools []ToolSpec, forward bool, set *entity.MaskSet, also ...context.Context) (entity.Message, error) {
+	maxOut := t.deps.Policy.Limits.MaxOutputTokens
+	if n := p.MaxTokens(); n > 0 { // 0 或負數不照送:有些服務把 -1 當不限,MaxOutputTokens 就失效了
+		maxOut = min(maxOut, n)
+	}
 	req, err := PrepareRequest(PrepareInput{
-		Provider: p, System: system, Messages: msgs, Tools: tools, MaxTokens: min(t.deps.Policy.Limits.MaxOutputTokens, p.MaxTokens()),
+		Provider: p, System: system, Messages: msgs, Tools: tools, MaxTokens: maxOut,
 		Rewrite: t.deps.Rewrite, MaskSet: set, Masking: t.deps.Masking, Units: t.deps.Units, Audit: t.deps.Audit,
 	})
+	if err != nil {
+		return entity.Message{}, err
+	}
+	// 先預扣輸入估算加輸出上限;中途結束(下面的 errStopped)拿不到用量,預扣的就不退
+	raw, err := entity.Stringify(struct {
+		System   string
+		Messages []entity.Message
+		Tools    []ToolSpec
+	}{req.System, req.Messages, req.Tools})
+	if err != nil {
+		return entity.Message{}, err
+	}
+	estIn := entity.EstimateTokens(string(raw))
+	if t.deps.Policy.Limits.TokensPerSession != nil {
+		select {
+		case t.slot <- struct{}{}:
+			defer func() { <-t.slot }()
+		case <-ctx.Done():
+			return entity.Message{}, errStopped
+		}
+	}
+	reserved, err := t.reserveTokens(addTokens(estIn, maxOut), append(also, t.ctx, ctx)...)
 	if err != nil {
 		return entity.Message{}, err
 	}
@@ -401,6 +488,7 @@ read:
 			StopReason: "error", ErrorMessage: entity.Redact(errText),
 		}
 	}
+	t.settleTokens(reserved, tokensUsed(m, estIn, maxOut))
 	m.Privacy = p.Privacy()
 	return m, nil
 }
@@ -448,6 +536,10 @@ func (t *turn) loop() (string, error) {
 		p := d.Provider()
 		t.last = p
 		msg, err := t.call(t.ctx, p, system, slices.Concat(t.history, t.added), specs, true, d.MaskSet)
+		if errors.Is(err, errTokenCap) {
+			t.write(entity.AuditEvent{Kind: "cap", Reason: fmt.Sprintf("%v(%d)", errTokenCap, *d.Policy.Limits.TokensPerSession)})
+			return "cap", nil
+		}
 		if err != nil {
 			return "", err
 		}
@@ -603,7 +695,7 @@ func (t *turn) final(p LLMProvider, msg entity.Message) (string, error) {
 				return "", errNoBudget
 			}
 			q := entity.Message{Role: entity.RoleUser, Content: []entity.Part{{Type: entity.PartText, Text: user}}, Privacy: entity.Local, Ts: time.Now().UnixMilli()}
-			m, err := t.call(sctx, p, system, []entity.Message{q}, []ToolSpec{}, false, vs.setCopy()) // 空切片:Apple FM 估 token 時序列化成 "[]" 而不是 "null"
+			m, err := t.call(sctx, p, system, []entity.Message{q}, []ToolSpec{}, false, vs.setCopy(), actx) // 空切片:Apple FM 估 token 時序列化成 "[]" 而不是 "null"
 			if err != nil {
 				return "", err
 			}

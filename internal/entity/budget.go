@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"slices"
 	"sync"
 )
 
@@ -18,7 +19,7 @@ type TurnState struct {
 	PerTool map[string]int `json:"perTool"`
 }
 
-// BudgetState 是 Budget 的存檔,JSON 形狀:{"session":n,"turn":{agent:{"calls":n,"perTool":{tool:n}}}}。
+// BudgetState 是 Budget 的存檔,JSON 形狀:{"session":n,"turn":{agent:{"calls":n,"perTool":{tool:n}}},"tokens":n}。
 // Exhausted = session 用完;JSON 寫成 "session":null(Infinity 經 JSON.stringify 變 null)。
 // 零值(Turn 為 nil)還原後當成用完(turn 缺值)。
 // Exhausted 為 true 時 Session 沒有意義(Snapshot 填 0),不要拿它計算剩餘額度。
@@ -26,6 +27,8 @@ type BudgetState struct {
 	Session   int
 	Turn      map[string]TurnState
 	Exhausted bool
+	// Tokens 是已用的 token;nil = 不知道(舊存檔沒有這個鍵),設了 TokensPerSession 時當成已到上限。
+	Tokens *int
 }
 
 func (s BudgetState) MarshalJSON() ([]byte, error) {
@@ -40,7 +43,8 @@ func (s BudgetState) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
 		Session any                  `json:"session"`
 		Turn    map[string]TurnState `json:"turn"`
-	}{session, turn})
+		Tokens  *int                 `json:"tokens,omitempty"`
+	}{session, turn, s.Tokens})
 }
 
 // UnmarshalJSON 不回錯:還原的 state 來自檔案或應用層,不可信,任何壞值(型別不對、負數、非整數、null、缺欄位、未知欄位)
@@ -58,9 +62,9 @@ func (s *BudgetState) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-func onlyKeys(m map[string]any, a, b string) bool {
+func onlyKeys(m map[string]any, keys ...string) bool {
 	for k := range m {
-		if k != a && k != b {
+		if !slices.Contains(keys, k) {
 			return false
 		}
 	}
@@ -86,8 +90,15 @@ func budgetStateFrom(v any) BudgetState {
 		return BudgetState{Exhausted: true}
 	}
 	session, ok := jsonCount(top["session"])
-	bad := !ok || !onlyKeys(top, "session", "turn")
+	bad := !ok || !onlyKeys(top, "session", "turn", "tokens")
 	st := BudgetState{Session: session, Turn: map[string]TurnState{}}
+	if v, has := top["tokens"]; has { // 沒有這個鍵 = 舊存檔,不知道用了多少
+		if n, ok := jsonCount(v); ok {
+			st.Tokens = &n
+		} else {
+			bad = true
+		}
+	}
 	for agent, tv := range turn {
 		t, ok := tv.(map[string]any)
 		perTool, ok2 := t["perTool"].(map[string]any)
@@ -119,6 +130,7 @@ type Budget struct {
 	exhausted bool
 	session   int
 	turn      map[string]*TurnState
+	tokens    *int // nil = 不知道;含預扣,可能超過 2^53-1,Snapshot 才截
 }
 
 // NewBudget 從 0 開始,或從 restore 還原。restore 不可信:任何壞值(含單輪計數)都讓整個 session 用完,
@@ -126,9 +138,17 @@ type Budget struct {
 func NewBudget(l Limits, restore *BudgetState) *Budget {
 	b := &Budget{limits: l, turn: map[string]*TurnState{}}
 	if restore == nil {
+		b.tokens = new(int)
 		return b
 	}
 	bad := restore.Exhausted || restore.Turn == nil || !validCount(restore.Session)
+	if restore.Tokens != nil {
+		if n := *restore.Tokens; validCount(n) {
+			b.tokens = &n
+		} else {
+			bad = true
+		}
+	}
 	b.session = restore.Session
 	for agent, t := range restore.Turn {
 		ok := t.PerTool != nil && validCount(t.Calls)
@@ -194,6 +214,38 @@ func (b *Budget) Spend() bool {
 	return b.session <= b.limits.PerSession
 }
 
+// ReserveTokens 在呼叫模型之前預扣 n 個 token。已到上限、或設了上限卻不知道用了多少(舊存檔、額度用完)時回 false,不扣。
+// reserved 是實際扣到的數字(n 太大會截短),SettleTokens 要還這個數字,不然會連先前的用量一起還掉。
+func (b *Budget) ReserveTokens(n int) (reserved int, ok bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if l := b.limits.TokensPerSession; l != nil && (b.exhausted || b.tokens == nil || *b.tokens >= *l) {
+		return 0, false
+	}
+	return b.addTokens(n), true
+}
+
+// SettleTokens 把預扣的 reserved 換成實際用量。
+func (b *Budget) SettleTokens(reserved, actual int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.tokens != nil {
+		*b.tokens = max(0, *b.tokens-reserved)
+	}
+	b.addTokens(actual)
+}
+
+// addTokens 要在鎖裡呼叫,回實際加了多少;不溢位。
+// 總和不截在 2^53-1:同時有好幾個預扣時,截掉的部分會讓別的呼叫結算後少算。
+func (b *Budget) addTokens(n int) int {
+	if b.tokens == nil {
+		return 0
+	}
+	n = min(max(n, 0), maxSafeInteger, math.MaxInt-*b.tokens)
+	*b.tokens += n
+	return n
+}
+
 func (b *Budget) TurnCount(agentID, tool string) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -208,6 +260,10 @@ func (b *Budget) Snapshot() BudgetState {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	st := BudgetState{Session: b.session, Turn: map[string]TurnState{}, Exhausted: b.exhausted}
+	if b.tokens != nil {
+		n := min(*b.tokens, maxSafeInteger) // 存檔的合法上限
+		st.Tokens = &n
+	}
 	for agent, t := range b.turn {
 		st.Turn[agent] = TurnState{Calls: t.Calls, PerTool: maps.Clone(t.PerTool)}
 	}
