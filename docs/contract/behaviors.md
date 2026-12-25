@@ -16,7 +16,7 @@
 
 ## session 的 token 上限（session-token-limit）
 
-- `session-token-cap`：設了 `Limits.TokensPerSession` 時，已用的 token 到了上限就不再呼叫模型，寫 `cap` 稽核，這輪以 `cap` 結束；驗證器的 `Ask` 被擋時只回錯，不寫 `cap`，回答照複核失敗標 `Unverified`；最多超出一次呼叫；沒設定時不限制
+- `session-token-cap`：設了 `Limits.TokensPerSession` 時，已用的 token 到了上限就不再呼叫模型，寫 `cap` 稽核，這輪以 `cap` 結束；驗證器的 `Ask` 被擋時只回錯，不寫 `cap`，後續由驗證器決定（內建的 `NumberVerifier` 保留 `⚠未核對`）；最多超出一次呼叫；沒設定時不限制
 - `session-token-count`：provider 沒回報用量、出錯、中止或逾時時寧可多算；舊存檔沒有 token 紀錄時，設了上限就當成已到上限
 
 ## session 存檔（session-restore）

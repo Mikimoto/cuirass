@@ -11,7 +11,7 @@ behaviors: [session-token-cap, session-token-count]
 
 - `Limits.TokensPerSession` 是一個 session 的 token 上限，輸入加輸出一起算。`nil`（預設）= 不限制；`0` = 不准呼叫模型；負數或大於 2^53-1 時 `New` 回錯。
 - 每次呼叫模型之前檢查：已用的 token ≥ 上限就不送出，寫一筆 `Kind == "cap"`、`Reason` 為 `本次對話 token 已達上限(<上限>)` 的稽核，這輪以 `cap` 結束。對話紀錄保留，之後的 `Prompt` 同樣以 `cap` 結束。
-- 驗證器的 `Ask` 也檢查，到上限時回錯，不送出；驗證器照失敗處理（保留 `Unverified` 標記）。這次 `Ask` 已扣的複核次數不退。
+- 驗證器的 `Ask` 也檢查，到上限時回錯，不送出，不寫 `cap` 稽核。內建的 `NumberVerifier` 在文字裡保留 `⚠未核對`，`Message.Unverified` 是 `false`；自訂驗證器把錯誤傳回來時，`Unverified` 才是 `true`（見 `output-number-verify`）。這次 `Ask` 已扣的複核次數不退。
 - 設了上限時，一輪裡的模型呼叫一次只送一個，同時進行的 `Ask` 排隊等前一個結束；排隊時自己的 ctx 就結束的不送出，也不預扣。沒設上限時照舊同時送。
 - 送出前不知道實際用量，所以最後一次呼叫可能超出上限，計數最多超出一次呼叫的用量。中止、逾時的呼叫拿不到實際用量，只算預扣的數字。
 - 換 provider 不重算，本機模型也算。
