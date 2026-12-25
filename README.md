@@ -730,7 +730,7 @@ Policy: cuirass.PolicyOptions{
 
 ### 7. 沙箱做不到的事
 
-- 沒有記憶體上限,也沒有 process 數上限。
+- 記憶體與 process 數沒有硬上限:Linux、macOS 上由父 process 定期量,超過 `Limits.ToolMemoryMB`、`Limits.ToolProcesses` 一段才停得掉。要硬上限,把整個 agent 放進容器或 cgroup。
 - macOS 擋不到 `setsid`、`setpgid`:被執行的程式自己呼叫就能離開 process 群組;工具自己換了群組之後才開的程式也在群組外。這些程式活過這次呼叫(仍在沙箱 profile 裡,`fs`、`exec` 工具開的還能寫 `WriteDirs`)。Linux 用 seccomp 擋住。跑工具的子 process 本身換了群組也一定被殺,逾時與中止不會因此卡住。
 - Linux landlock ABI 低於 6(核心低於 6.12)時,任何工具都能送 signal 給同使用者的其他 process,包括父 process。
 - Linux 上任何工具都能改同使用者擁有的檔的權限位元、時間與延伸屬性,也能把群組改成使用者自己所屬的群組(`chmod`、`chgrp` 等;改擁有者會失敗,capability 已全部丟掉),包括開放範圍外的檔:landlock 不管中繼資料,seccomp 也不擋,因為 `exec` 工具裡的 `cp -p`、`tar x`、`git` 會用到。內容仍讀不到、寫不到,但能把檔改成其他使用者讀得到。

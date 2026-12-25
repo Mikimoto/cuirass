@@ -55,7 +55,7 @@ func TestSplitShared(t *testing.T) {
 	}
 }
 
-// 很深的 fork 鏈、每個都有很多區:一代一代往上找的結果要記住,不然要好幾秒。
+// 很深的 fork 鏈:一代一代往上找的結果要記住,不然要好幾秒。
 func TestSplitSharedDeepChain(t *testing.T) {
 	const procs, places = 4000, 20
 	all, foot := make([]regions, procs), make([]uint64, procs)

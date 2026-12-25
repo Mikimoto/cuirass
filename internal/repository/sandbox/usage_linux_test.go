@@ -188,6 +188,23 @@ func TestMergeShared(t *testing.T) {
 	}
 }
 
+// 一層接一層的 vfork 全都用同一份記憶體:先處理哪一個都只算一份。
+func TestMergeSharedNested(t *testing.T) {
+	for _, mem := range [][3]uint64{{400, 401, 403}, {403, 402, 400}, {400, 400, 400}} { // 差距小的先處理
+		use := map[int]usage{1: {shared: mem[0]}, 2: {shared: mem[1]}, 3: {shared: mem[2]}}
+		mergeShared(use, map[int]stat{1: {}, 2: {ppid: 1}, 3: {ppid: 2}}, nil, map[int]forking{1: {waiting: 1}, 2: {waiting: 1}}, 1)
+		if sum := use[1].shared + use[2].shared + use[3].shared; sum != max(mem[0], mem[1], mem[2]) {
+			t.Errorf("%v:%+v", mem, use)
+		}
+	}
+	// 讀到一半 pid 被重用,上一代的關係繞成一圈:要停得下來,也不能算成 0
+	use := map[int]usage{1: {}, 2: {shared: 400}, 3: {shared: 400}}
+	mergeShared(use, map[int]stat{1: {}, 2: {ppid: 3}, 3: {ppid: 2}}, nil, map[int]forking{2: {waiting: 1}, 3: {waiting: 1}}, 1)
+	if sum := use[2].shared + use[3].shared; sum != 400 {
+		t.Errorf("繞圈:%+v", use)
+	}
+}
+
 // 很多閒置執行緒的程式同時 fork 很多短命小程式:閒著的執行緒不能讓它們少算。
 func TestMergeSharedIdleThreads(t *testing.T) {
 	const mb = 1 << 20

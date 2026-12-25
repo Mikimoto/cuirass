@@ -37,10 +37,11 @@ func canMeasure() error {
 }
 
 // sample 先用便宜的數字(共用的部分會重複算);超過 limit 才用平分共用部分的數字再算一次。
-// 單一 process 自己的數字(top)沒有重複算,一定用了這麼多,所以結果不低於它:剛 fork 的程式分走一份、
+// 結果不低於單一 process 自己的數字(top):剛 fork 的程式分走一份、
 // 量到一半就結束、一直換程式拿著同一塊記憶體時,平分的數字會偏低。
+// 代價是自己把同一塊共享記憶體對應到好幾個位址時,核心每個位址各算一次,會多算。
 func (m *procMeter) sample(stop <-chan struct{}, limit uint64) (total used, err error) {
-	all, err := m.members()
+	all, err := m.members(stop)
 	if err != nil {
 		return total, err
 	}
@@ -49,6 +50,9 @@ func (m *procMeter) sample(stop <-chan struct{}, limit uint64) (total used, err 
 	use := make(map[int]usage, len(all))
 	top := uint64(0)
 	for p := range all {
+		if stopped(stop) {
+			return total, nil
+		}
 		u, err := status(p)
 		// 其他成員量不到,當作剛結束
 		if err != nil && p == m.pid && !m.dead() {
@@ -104,6 +108,7 @@ func (m *procMeter) sample(stop <-chan struct{}, limit uint64) (total used, err 
 //   - 兩邊的數字幾乎一樣。核心先叫醒上一代才換掉子程式的記憶體,這個空檔裡上一代看起來是閒著的。
 //
 // 一條執行緒同時只能 vfork 一個,所以一條最多合併一個,數字最接近的優先。
+// 一層接一層的 vfork 全都用同一份:上一代已經併走了,就併到它併去的那一個。
 func mergeShared(use map[int]usage, all map[int]stat, prev map[int]int, threads map[int]forking, leader int) {
 	type pair struct {
 		pid  int
@@ -118,20 +123,29 @@ func mergeShared(use map[int]usage, all map[int]stat, prev map[int]int, threads 
 		}
 	}
 	slices.SortFunc(same, func(a, b pair) int { return cmp.Compare(a.diff, b.diff) })
+	into := make(map[int]int) // 在等的上一代併走之後去了哪裡
 	for _, s := range same {
 		p, st := s.pid, all[s.pid]
+		to := st.ppid
+		for up, ok := into[to]; ok; up, ok = into[to] {
+			to = up
+		}
+		if to == p { // pid 被重用,繞成一圈
+			continue
+		}
 		switch f := threads[st.ppid]; {
 		case f.waiting > 0 && prev[p] <= maxMerge:
 			f.waiting--
 			threads[st.ppid] = f
+			into[p] = to
 		case f.others > 0 && prev[p] <= maxLate && s.diff <= lateDiff:
 			f.others--
 			threads[st.ppid] = f
 		default:
 			continue
 		}
-		if c, u := use[p], use[st.ppid]; c.shared+c.own > u.shared+u.own {
-			use[st.ppid] = c
+		if c, u := use[p], use[to]; c.shared+c.own > u.shared+u.own {
+			use[to] = c
 		}
 		use[p] = usage{}
 	}
@@ -154,7 +168,8 @@ func forkingThreads(pid int) (f forking) {
 }
 
 // members 是跑工具的子 process 與它群組裡的 process(含殭屍)。/proc 只列 process,不列執行緒。
-func (m *procMeter) members() (map[int]stat, error) {
+// stop 關閉時提早返回,名單不完整。
+func (m *procMeter) members(stop <-chan struct{}) (map[int]stat, error) {
 	names, err := dirNames("/proc")
 	if err != nil {
 		return nil, err
@@ -162,6 +177,9 @@ func (m *procMeter) members() (map[int]stat, error) {
 	self, _ := procStat(m.pid)       // 看不見時由 status 回錯
 	all := map[int]stat{m.pid: self} // 換了群組也算
 	for _, n := range names {
+		if stopped(stop) {
+			break
+		}
 		p, err := strconv.Atoi(n)
 		if err != nil || p == m.pid {
 			continue

@@ -146,6 +146,9 @@ func splitShared(stop <-chan struct{}, all []regions, footprint []uint64) []uint
 	}
 	ppid, objs := make(map[int]int), make(map[holder]uint32)
 	for _, rs := range all {
+		if stopped(stop) {
+			return footprint
+		}
 		ppid[rs.pid] = rs.ppid
 		for _, p := range rs.shared {
 			objs[holder{rs.pid, p.place}] = p.obj
@@ -177,6 +180,9 @@ func splitShared(stop <-chan struct{}, all []regions, footprint []uint64) []uint
 	}
 	out, page := make([]uint64, len(all)), uint64(syscall.Getpagesize())
 	for i, rs := range all {
+		if stopped(stop) {
+			return footprint
+		}
 		sum := rs.own * page
 		for _, p := range rs.shared {
 			sum += p.pages * page / count[groupOf(rs.pid, p)]
