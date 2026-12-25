@@ -24,7 +24,6 @@ type auditSigner struct {
 	key   []byte
 	chain string
 	n     uint64 // 已經寫進檔案的最後一個編號
-	torn  bool   // 檔尾可能是半行:剛開檔,或上一次寫入出錯。寫成一筆才清掉
 }
 
 // NewSignedFileAudit 建立寫檔並簽章的稽核,格式見 entity/auditsign.go。
@@ -41,30 +40,32 @@ func NewSignedFileAudit(dir string, key []byte, warn func(string)) (entity.Audit
 
 // appendSigned 編號、簽章、寫一行(呼叫端持鎖)。檔案內容有沒有被動過不在這裡管,照樣寫。
 func (a *fileAudit) appendSigned(rec auditRecord, end bool) error {
-	f, opened, err := logHandle(a.dir, a.f, os.O_RDWR)
+	f, err := logHandle(a.dir, a.f, os.O_RDWR)
 	a.f = f
-	s := a.sign
-	s.torn = s.torn || opened // 先記下:這一筆在寫入前就失敗的話,下一筆還是要看檔尾
 	if err != nil {
 		return err
 	}
+	s := a.sign
 	rec.limit()
 	rec.Chain, rec.N, rec.End = s.chain, s.n+1, end
 	var buf []byte
-	if s.torn || s.n == 0 {
-		tail, empty, err := readTail(f)
-		if err != nil || len(tail) > 0 && tail[len(tail)-1] != '\n' {
-			buf = append(buf, '\n') // 檔尾是半行,或讀不到:先換行,這一筆才不會黏在後面
-		}
-		if s.n == 0 {
-			switch {
-			case err != nil:
-				rec.After = entity.AuditAfterUnknown
-			case empty:
-				rec.After = entity.AuditAfterNew
-			default:
-				rec.After = entity.LastAuditRef(s.key, tail)
-			}
+	// 每次都看檔尾:半行可能是自己寫到一半的、換過的檔本來就有的,或另一個 sink 留下的
+	size := int64(1)
+	if s.n == 0 {
+		size = auditTailMax // 第一筆還要找上一筆是誰
+	}
+	tail, empty, err := readTail(f, size)
+	if err != nil || len(tail) > 0 && tail[len(tail)-1] != '\n' {
+		buf = append(buf, '\n') // 半行或讀不到:先換行才不會黏上去。多補的空行驗證時略過
+	}
+	if s.n == 0 {
+		switch {
+		case err != nil:
+			rec.After = entity.AuditAfterUnknown
+		case empty:
+			rec.After = entity.AuditAfterNew
+		default:
+			rec.After = entity.LastAuditRef(s.key, tail)
 		}
 	}
 	obj, err := encodeRecord(rec)
@@ -77,25 +78,24 @@ func (a *fileAudit) appendSigned(rec auditRecord, end bool) error {
 	}
 	buf = append(append(buf, line...), '\n')
 	w, err := f.Write(buf)
-	s.wrote(w, len(buf), err)
+	s.wrote(w, len(buf))
 	return err
 }
 
 // wrote 記下寫入結果:total bytes 裡寫了 w 個。只差換行也算寫進去了:驗證時讀得到這一行,編號不能重用。
-func (s *auditSigner) wrote(w, total int, err error) {
+func (s *auditSigner) wrote(w, total int) {
 	if w >= total-1 {
 		s.n++
 	}
-	s.torn = err != nil
 }
 
-// readTail 讀檔尾最多 auditTailMax bytes。
-func readTail(f *os.File) (tail []byte, empty bool, err error) {
+// readTail 讀檔尾最多 size bytes。
+func readTail(f *os.File, size int64) (tail []byte, empty bool, err error) {
 	st, err := f.Stat()
 	if err != nil {
 		return nil, false, err
 	}
-	n := min(st.Size(), auditTailMax)
+	n := min(st.Size(), size)
 	tail = make([]byte, n)
 	got, err := f.ReadAt(tail, st.Size()-n)
 	if err == io.EOF { // 讀的時候被截短

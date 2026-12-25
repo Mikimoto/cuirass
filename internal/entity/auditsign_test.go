@@ -149,7 +149,7 @@ func TestVerifyAuditTamper(t *testing.T) {
 		{"刪一段", func(l []string) []string { return slices.Delete(l, 1, 4) }, []string{"missing@0:2-2 aa 2-4"}},
 		{"刪開頭", func(l []string) []string { return l[2:] }, []string{"missing@0:1-1 aa 1-2"}},
 		{"插假的兩行", func(l []string) []string { return slices.Insert(l, 2, `{"kind":"tool"}`, "x") }, []string{"bad-line@0:3-4"}},
-		{"插空行", func(l []string) []string { return slices.Insert(l, 2, "") }, []string{"bad-line@0:3-3"}},
+		{"插空行", func(l []string) []string { return slices.Insert(l, 2, "", "") }, nil},
 		{"複製一行", func(l []string) []string { return slices.Insert(l, 3, l[1]) }, []string{"out-of-order@0:4-4 aa 2-2"}},
 		{"複製最後一行", func(l []string) []string { return append(l, l[5]) }, []string{"out-of-order@0:7-7 aa 6-6"}},
 		{"對調兩行", func(l []string) []string { l[2], l[3] = l[3], l[2]; return l }, []string{"missing@0:3-3 aa 3-3", "out-of-order@0:4-4 aa 3-3"}},
@@ -209,7 +209,7 @@ func TestVerifyAuditLimits(t *testing.T) {
 		wantProblems(t, verify(t, keys, append([]string{exact(size)}, rest...)), "bad-line@0:1-1", "missing@0:2-2 aa 1-1")
 	}
 	// 一大段壞行併成一筆;問題最多 1000 筆
-	rep := verify(t, keys, slices.Repeat([]string{""}, 5000))
+	rep := verify(t, keys, slices.Repeat([]string{"x"}, 5000))
 	wantProblems(t, rep, "bad-line@0:1-5000")
 	var many []string
 	for range auditMaxProblems + 5 {
@@ -263,7 +263,6 @@ func TestLastAuditRef(t *testing.T) {
 // 對一份已關閉的單一 chain 隨機改:只要內容跟原本不同、還有剩紀錄,就一定有問題。
 func FuzzVerifyAudit(f *testing.F) {
 	orig := chainLines(auditK1, chainA, "new", 6)
-	want := strings.Join(orig, "\n") + "\n"
 	f.Add([]byte{0, 2, 0, 0}, []byte("x"))
 	f.Add([]byte{1, 2, 4, 0, 2, 1, 3, 0}, []byte("\n"))
 	f.Add([]byte{3, 40, 7, 9}, []byte("}"))
@@ -291,7 +290,9 @@ func FuzzVerifyAudit(f *testing.F) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if changed := text != want; changed && len(rep.Problems) == 0 && rep.Records > 0 {
+		// 空行沒有內容,不算改過
+		kept := slices.DeleteFunc(strings.Split(text, "\n"), func(l string) bool { return l == "" })
+		if changed := !slices.Equal(kept, orig); changed && len(rep.Problems) == 0 && rep.Records > 0 {
 			t.Fatalf("改過卻沒有問題:%q", text)
 		} else if !changed && len(rep.Problems) > 0 {
 			t.Fatalf("沒改卻有問題:%q", brief(rep))

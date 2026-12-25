@@ -10,7 +10,7 @@ import (
 	"syscall"
 )
 
-// logHandle 回可以附加到 dir/audit.log 的 handle,之後重用(可能跟錯誤一起回;nil 表示下次重開);opened = 這次重新開過檔。
+// logHandle 回可以附加到 dir/audit.log 的 handle,之後重用(可能跟錯誤一起回;nil 表示下次重開)。
 // mode 是 os.O_WRONLY 或 os.O_RDWR(簽章時要讀檔尾)。
 // 目錄 0700、檔案 0600;mode 會被 umask 削弱、既有目錄或檔案可能權限太寬,故每次寫入都再 chmod(檔案經 handle 改)。
 // 重用 handle:檔案或目錄被改成不可寫、不可進入(例如 exec 工具 chmod 0)也寫得進去。只有確定路徑上已經不是這個檔
@@ -18,7 +18,7 @@ import (
 // 不可進入)不丟 handle:丟了之後若檔案也被改成 0,重開永遠被拒,稽核就永久壞掉。
 // O_NOFOLLOW:audit.log 是 symlink 就開檔失敗(拒寫),不會寫到連結目標。
 // O_NONBLOCK + 只收一般檔案:audit.log 是 FIFO 等特殊檔時立刻拒寫,不會在持鎖時卡住。
-func logHandle(dir string, f *os.File, mode int) (h *os.File, opened bool, err error) {
+func logHandle(dir string, f *os.File, mode int) (*os.File, error) {
 	dirErr := os.MkdirAll(dir, 0o700)
 	if dirErr == nil {
 		dirErr = os.Chmod(dir, 0o700)
@@ -30,18 +30,18 @@ func logHandle(dir string, f *os.File, mode int) (h *os.File, opened bool, err e
 	}
 	if f == nil {
 		if dirErr != nil {
-			return nil, false, dirErr
+			return nil, dirErr
 		}
+		var err error
 		f, err = openLog(p, mode)
 		if errors.Is(err, fs.ErrPermission) && repairMode(dir) {
 			f, err = openLog(p, mode)
 		}
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
-		opened = true
 	}
-	return f, opened, f.Chmod(0o600)
+	return f, f.Chmod(0o600)
 }
 
 func openLog(p string, mode int) (*os.File, error) {

@@ -1,6 +1,6 @@
 ---
 id: audit-log
-tests: [TestExecuteToolCall, TestEgressBlockAuditedViaRoot, TestRunTurn, TestResolveProviderPrivacy, TestCreateProviderLocalOverrideErrors, TestFileAudit, TestAuditFilePerms, TestAuditFileSymlinkRefused, TestAuditFileFiltersArgs, TestAuditFileNonFiniteNumbers, TestAuditFileOptionalFields, TestAuditFileWritesName, TestAuditFileRunFields, TestAuditFileKeepsNames, TestAuditFileWritesBy, TestAuditRunSeq, TestAuditSeqGapOnFailure, TestAuditTurnFollowsCall, TestAuditEveryRecordTagged, TestAuditAbandonedAskKeepsTurn, TestAuditSeqConcurrent, TestAuditTurnNumbering, TestAuditTurnReachesRunner, TestAgentName, TestAuditFileConcurrent, TestAuditFileFIFORefused, TestAuditFileFIFOWithReaderRefused, TestAuditFileWarnReentrant, TestAuditFileNoNofollowRefuses, TestAuditFileSurvivesChmod, TestAuditFileReopensReplaced, TestAuditFileWarnsAgainAfterRecovery, TestAuditFileSurvivesUnreachableDir, TestAuditFileRepairsModeOnOpen, TestAuditFileChmodRace, TestAuditFileRejectsHardlink, TestAuditFileClose, TestSealAuditLine, TestVerifyAuditClean, TestVerifyAuditTamper, TestVerifyAuditPredecessor, TestVerifyAuditKeys, TestVerifyAuditLimits, TestVerifyAuditInput, TestLastAuditRef, FuzzVerifyAudit, TestSignedAuditFile, TestSignedAuditRotation, TestSignedAuditRestart, TestSignedAuditReopenTorn, TestSignedAuditUnreadableTail, TestSignedAuditSharedFile, TestSignedAuditWriteFailure, TestSignedAuditLongFields, TestSignedAuditClose, TestSignedAuditKey, TestSignedAuditViaRoot, TestSandboxToolCannotChmod, TestFilterAuditArgs, TestAgent, TestAgentRegistrationChecks, TestAgentToolDefCopied, TestToolExecAbortBeforeExecute, TestToolExecAuditHaltEvent, TestFSReaderBlocksEscape, TestFSReadAuditDefaultHalt, TestFSReadViaRoot, TestBlockAuditPanicSink, TestPrivacyOverrideAuditPanicSink, TestFSWriterBlocksEscape, TestFSWriterValidity, TestFSWriterAuditsSuccess, TestConsentGrantedRuns, TestConsentDeniedReasons, TestConsentGrantedAuditFailHalts, TestFSWriteAuditHaltsByDefault]
+tests: [TestExecuteToolCall, TestEgressBlockAuditedViaRoot, TestRunTurn, TestResolveProviderPrivacy, TestCreateProviderLocalOverrideErrors, TestFileAudit, TestAuditFilePerms, TestAuditFileSymlinkRefused, TestAuditFileFiltersArgs, TestAuditFileNonFiniteNumbers, TestAuditFileOptionalFields, TestAuditFileWritesName, TestAuditFileRunFields, TestAuditFileKeepsNames, TestAuditFileWritesBy, TestAuditRunSeq, TestAuditSeqGapOnFailure, TestAuditTurnFollowsCall, TestAuditEveryRecordTagged, TestAuditAbandonedAskKeepsTurn, TestAuditSeqConcurrent, TestAuditTurnNumbering, TestAuditTurnReachesRunner, TestAgentName, TestAuditFileConcurrent, TestAuditFileFIFORefused, TestAuditFileFIFOWithReaderRefused, TestAuditFileWarnReentrant, TestAuditFileNoNofollowRefuses, TestAuditFileSurvivesChmod, TestAuditFileReopensReplaced, TestAuditFileWarnsAgainAfterRecovery, TestAuditFileSurvivesUnreachableDir, TestAuditFileRepairsModeOnOpen, TestAuditFileChmodRace, TestAuditFileRejectsHardlink, TestAuditFileClose, TestSealAuditLine, TestVerifyAuditClean, TestVerifyAuditTamper, TestVerifyAuditPredecessor, TestVerifyAuditKeys, TestVerifyAuditLimits, TestVerifyAuditInput, TestLastAuditRef, FuzzVerifyAudit, TestSignedAuditFile, TestSignedAuditRotation, TestSignedAuditRestart, TestSignedAuditReopenTorn, TestSignedAuditUnreadableTail, TestSignedAuditOtherSinkTorn, TestSignedAuditSharedFile, TestSignedAuditWriteFailure, TestSignedAuditLongFields, TestSignedAuditClose, TestSignedAuditKey, TestSignedAuditViaRoot, TestSandboxToolCannotChmod, TestFilterAuditArgs, TestAgent, TestAgentRegistrationChecks, TestAgentToolDefCopied, TestToolExecAbortBeforeExecute, TestToolExecAuditHaltEvent, TestFSReaderBlocksEscape, TestFSReadAuditDefaultHalt, TestFSReadViaRoot, TestBlockAuditPanicSink, TestPrivacyOverrideAuditPanicSink, TestFSWriterBlocksEscape, TestFSWriterValidity, TestFSWriterAuditsSuccess, TestConsentGrantedRuns, TestConsentDeniedReasons, TestConsentGrantedAuditFailHalts, TestFSWriteAuditHaltsByDefault]
 behaviors: [audit-events, audit-correlation, audit-declared-args-only, audit-file-safe, audit-tamper-evident]
 ---
 # 稽核記錄關鍵事件，只記工具宣告的參數，檔案稽核安全落地
@@ -79,7 +79,7 @@ behaviors: [audit-events, audit-correlation, audit-declared-args-only, audit-fil
   - `after`：只在 `n` 是 1 時有。開檔時檔尾最後一筆簽章正確的紀錄，寫成 `chain:n`；空檔寫 `new`；檔尾 64 KiB 內沒有這樣的紀錄或讀不到，寫 `unknown`，照樣寫稽核。
   - `end`：`true` 代表這是 `Close` 寫的最後一筆（`kind` 是 `audit_close`）。`kind` 是呼叫端給的，所以不拿它判斷。
   - `mac`：固定是最後一個欄位，128 個小寫十六進位字元。HMAC-SHA512，輸入是 `cuirass-audit\x00` 加上這一行在 `,"mac":"` 之前的原始位元組。
-- 上一筆寫到一半，或開檔時檔尾沒有換行、讀不到檔尾，下一筆前面先補換行。多個 sink 同時接在半行後面時可能各補一個，多出的空行算 `bad-line`。
+- 每次寫入前看檔尾：最後一個字元不是換行（自己或另一個 sink 寫到一半、上次斷電）或讀不到時，先補換行，這一筆才不會黏在半行上。可能多補出空行。
 - 字串欄位截到 1024 個 UTF-16 code unit（先遮蔽再截）；`args` 裡超過 200 字元的 `json.Number` 換成截短的字串。整行仍超過 1 MiB 算寫入失敗。
 - `Close` 在寫過至少一筆時先寫 `end` 那一筆；寫不進去照樣關檔並回錯。
 - 檔案內容有沒有被動過，寫入端不檢查，照樣寫。
@@ -89,8 +89,8 @@ behaviors: [audit-events, audit-correlation, audit-declared-args-only, audit-fil
 - 依序讀 `files`（舊的在前），回 `AuditReport`：`Records` 是簽章正確的行數，`Chains` 是看到的 `chain`（用第幾把金鑰、最大的 `n`、有沒有正常關閉），`Problems` 是問題。沒給金鑰、任一金鑰短於 32 bytes、沒給檔案、檔案是 nil、讀檔失敗都回錯。
 - 先驗簽章再解析。驗不過的行不看內容。
 - `Problems` 的 `Kind`：
-  - `bad-line`：簽章不符、格式不對、沒有簽章、空行、單行超過 1 MiB。連續的併成一筆（`Line` 到 `LastLine`）。無辜原因：寫到一半斷電、多個 sink 同時接在半行後面多補的空行、啟用簽章前的舊紀錄、少給了金鑰。
-  - `missing`：編號 `From` 到 `To` 不見了，含 `chain` 第一次出現就大於 1，以及 `after` 指到的編號比那個 `chain` 看到的最大值還大。無辜原因：沒把輪替出去的檔一起給、檔案順序給反、`copytruncate` 在複製與截斷之間寫的、另一個 sink 的那一筆黏在半行上變成 `bad-line`。
+  - `bad-line`：簽章不符、格式不對、沒有簽章、單行超過 1 MiB。連續的併成一筆（`Line` 到 `LastLine`）。空行略過，不算問題。無辜原因：寫到一半斷電、啟用簽章前的舊紀錄、少給了金鑰。
+  - `missing`：編號 `From` 到 `To` 不見了，含 `chain` 第一次出現就大於 1，以及 `after` 指到的編號比那個 `chain` 看到的最大值還大。無辜原因：沒把輪替出去的檔一起給、檔案順序給反、`copytruncate` 在複製與截斷之間寫的、兩個 process 剛好同時寫、其中一筆黏在另一個的半行上變成 `bad-line`。
   - `out-of-order`：編號重複或倒退。無辜原因：同一個檔給了兩次、檔案順序給反。
   - `no-predecessor`：`after` 指的 `chain` 不在前面的內容裡。無辜原因：更舊的檔已經刪掉、檔案順序給反。
   - `unknown-predecessor`：`after` 是 `unknown`。無辜原因：從沒有簽章的檔接著寫、換了金鑰、上一筆本身超過 64 KiB。
@@ -102,7 +102,7 @@ behaviors: [audit-events, audit-correlation, audit-declared-args-only, audit-fil
   - 整個 `chain` 被刪，而且後面沒有紀錄的 `after` 指到它：刪掉最後一次執行、多個 sink 共用一個檔時刪掉其中一個的整段、刪掉整個檔。
   - 尾端被截掉：只有 `open-end`，跟還在寫、被強制結束分不出來。重啟之後才去截上一次執行的尾端，會報 `missing`。
   - 執行中換掉檔案、刪掉檔案開頭：報得出 `missing` 或 `no-predecessor`，但跟舊檔依保存期限刪掉一樣。
-  - 對調不同 `chain` 的行、每個 `chain` 內的順序沒變；同一把金鑰簽的另一個稽核目錄整段搬過來；拿掉檔案最後的換行。
+  - 對調不同 `chain` 的行、每個 `chain` 內的順序沒變；同一把金鑰簽的另一個稽核目錄整段搬過來；增減空行、拿掉檔案最後的換行。
   - 要看得出來，就把 `Chains` 定期存到別台機器比對：最大的 `n` 變小、`chain` 不見，就是被刪。
 - 金鑰跟 `SessionKey` 分開，每個稽核目錄一把，放在工具讀不到的地方；macOS 不要放啟動的環境變數（見 `tool-sandbox`）。
 

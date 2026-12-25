@@ -245,6 +245,9 @@ func (v *auditVerifier) file(file int, f io.Reader) error {
 }
 
 func (v *auditVerifier) line(file, no int, line []byte) {
+	if len(line) == 0 { // 沒有內容:寫入端接在半行後面時可能多補一個
+		return
+	}
 	s, ok := openAuditLine(v.keys, line)
 	i, seen := v.index[s.Chain]
 	if !ok || seen && v.rep.Chains[i].Key != s.key {

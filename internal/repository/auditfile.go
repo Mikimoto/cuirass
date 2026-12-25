@@ -104,7 +104,7 @@ func (a *fileAudit) append(e entity.AuditEvent, end bool) error {
 	if err != nil {
 		return err
 	}
-	if a.f, _, err = logHandle(a.dir, a.f, os.O_WRONLY); err != nil {
+	if a.f, err = logHandle(a.dir, a.f, os.O_WRONLY); err != nil {
 		return err
 	}
 	_, err = a.f.Write(line)

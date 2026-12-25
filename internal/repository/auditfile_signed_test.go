@@ -180,7 +180,7 @@ func TestSignedAuditReopenTorn(t *testing.T) {
 	}
 }
 
-// 讀不到檔尾時當成半行:先換行,最多多一個空行,不會黏上去。
+// 讀不到檔尾時當成半行:先換行,多補的空行驗證時略過。
 func TestSignedAuditUnreadableTail(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "audit.log")
@@ -192,11 +192,26 @@ func TestSignedAuditUnreadableTail(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.f.Close()
-	a.f, a.sign.torn = wo, true
+	a.f = wo
 	mustWrite(t, a, 1)
 	mustClose(t, a)
 	got, _ := problems(t, dir, "audit.log")
 	wantKinds(t, got, "bad-line")
+}
+
+// 另一個 sink 在同一個檔留下半行:自己沒有寫入錯誤也要先換行,紀錄與結尾都驗得過。
+func TestSignedAuditOtherSinkTorn(t *testing.T) {
+	dir := t.TempDir()
+	a, other := signedSink(t, dir), signedSink(t, dir)
+	mustWrite(t, a, 1)
+	mustWrite(t, other, 1)
+	other.f.WriteString("half")
+	mustWrite(t, a, 1)
+	other.f.WriteString("half")
+	mustClose(t, a)
+	mustClose(t, other)
+	got, _ := problems(t, dir, "audit.log")
+	wantKinds(t, got, "bad-line", "bad-line")
 }
 
 func reopenTorn(t *testing.T, failFirst bool) {
@@ -263,8 +278,8 @@ func TestSignedAuditWriteFailure(t *testing.T) {
 	}
 	rw := a.f
 	a.f = ro
-	if a.Write(entity.AuditEvent{Kind: "tool"}) || a.sign.n != 2 || !a.sign.torn {
-		t.Fatal("唯讀 handle 應該寫不進去", a.sign.n, a.sign.torn)
+	if a.Write(entity.AuditEvent{Kind: "tool"}) || a.sign.n != 2 {
+		t.Fatal("唯讀 handle 應該寫不進去", a.sign.n)
 	}
 	// 寫到一半:檔尾留下半行
 	rw.WriteString(`{"ts":"half`)
@@ -285,11 +300,11 @@ func TestSignedAuditWriteFailure(t *testing.T) {
 	st, _ := os.Stat(p)
 	os.Truncate(p, st.Size()-1)
 	a.sign.n = 1 // 退回第二筆寫入之前,當成那次只寫了 total-1
-	a.sign.wrote(99, 100, io.ErrShortWrite)
+	a.sign.wrote(99, 100)
 	if a.sign.n != 2 {
 		t.Fatal(a.sign.n)
 	}
-	if a.sign.wrote(98, 100, io.ErrShortWrite); a.sign.n != 2 || !a.sign.torn {
+	if a.sign.wrote(98, 100); a.sign.n != 2 {
 		t.Fatal(a.sign.n)
 	}
 	mustWrite(t, a, 1)
