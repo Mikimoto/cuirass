@@ -23,6 +23,7 @@ import (
 type LimitsOptions struct {
 	PerTurn              *int
 	PerSession           *int
+	TokensPerSession     *int // nil = 不限制(沒有預設值)
 	PerTool              map[string]int
 	TurnTimeoutMs        *int
 	MaxOutputTokens      *int
@@ -254,6 +255,13 @@ func checkLimits(l LimitsOptions) (entity.Limits, error) {
 			return out, err
 		}
 		out.PerTool[k] = n
+	}
+	if l.TokensPerSession != nil {
+		n, err := limit("tokensPerSession", l.TokensPerSession, 0)
+		if err != nil {
+			return out, err
+		}
+		out.TokensPerSession = &n
 	}
 	var err error
 	for _, f := range []struct {

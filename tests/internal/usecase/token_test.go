@@ -1,0 +1,160 @@
+//go:build test
+
+package usecase_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Mikimoto/cuirass/internal/entity"
+	stubp "github.com/Mikimoto/cuirass/internal/repository/providers/stub"
+	. "github.com/Mikimoto/cuirass/internal/usecase"
+)
+
+func usedTokens(t *testing.T, b entity.BudgetState) int {
+	t.Helper()
+	if b.Tokens == nil {
+		t.Fatal("用量應該已知")
+	}
+	return *b.Tokens
+}
+
+func usageEv(content []entity.Part, stop string, u *entity.Usage) LLMEvent {
+	e := doneEv(content, entity.Local, stop)
+	e.Message.Usage = u
+	return e
+}
+
+func tokenCap(n int) func(*entity.Limits) { return func(l *entity.Limits) { l.TokensPerSession = &n } }
+
+func TestTurnTokenCap(t *testing.T) {
+	calls := 0
+	p := &fakeLLM{privacy: entity.Local, stream: func(_ context.Context, _ LLMRequest, yield func(LLMEvent) bool) {
+		calls++
+		yield(usageEv([]entity.Part{{Type: entity.PartToolCall, ID: "c", Name: "t", Args: map[string]any{}}}, "toolUse", &entity.Usage{Input: 40, Output: 10}))
+	}}
+	h := newTurnH(turnOpts{provider: p, limits: tokenCap(100)})
+	h.run(t, nil, userMsg("hi", entity.Local))
+	eqStrs(t, h.rec.ends(), []string{"cap"})
+	if calls != 2 || usedTokens(t, h.deps.Budget.Snapshot()) != 100 {
+		t.Fatal(calls, usedTokens(t, h.deps.Budget.Snapshot()))
+	}
+	if a := h.rec.audit("cap"); a == nil || a.Reason != "本次對話 token 已達上限(100)" {
+		t.Fatalf("%+v", a)
+	}
+	h.run(t, nil, userMsg("再問", entity.Local))
+	if calls != 2 || !slices.Equal(h.rec.ends(), []string{"cap", "cap"}) {
+		t.Fatal("下一輪也不送", calls, h.rec.ends())
+	}
+}
+
+// 各種結局記的用量。
+func TestTurnTokenCharge(t *testing.T) {
+	text := []entity.Part{textPart("好")}
+	run := func(u *entity.Usage, stop string) int {
+		h := newTurnH(turnOpts{provider: &fakeLLM{privacy: entity.Local, stream: func(_ context.Context, _ LLMRequest, yield func(LLMEvent) bool) {
+			if stop != "" {
+				yield(usageEv(text, stop, u))
+			}
+		}}})
+		h.run(t, nil, userMsg("hi", entity.Local))
+		return usedTokens(t, h.deps.Budget.Snapshot())
+	}
+	if n := run(&entity.Usage{Input: 7, Output: 3}, "stop"); n != 10 {
+		t.Error("用回報的值", n)
+	}
+	est := run(nil, "stop")
+	if est < 100 || est >= 4096 { // 安全前言就超過 100
+		t.Error("沒回報用估算", est)
+	}
+	for _, u := range []*entity.Usage{{}, {Input: -5, Output: -5}} {
+		if n := run(u, "stop"); n != est {
+			t.Error("0 與負數當沒回報", n, est)
+		}
+	}
+	if n := run(&entity.Usage{Input: 7}, "stop"); n <= 7 || n > 7+est {
+		t.Error("輸入、輸出分開看", n)
+	}
+	// 出錯:Anthropic 開頭先報 output 1,不能只算 1
+	if n := run(&entity.Usage{Input: 7, Output: 1}, "error"); n != 7+4096 {
+		t.Error("出錯", n)
+	}
+	if n := run(&entity.Usage{Input: 7, Output: 5000}, "error"); n != 5007 {
+		t.Error("出錯但回報更多", n)
+	}
+	if n := run(nil, ""); n < 4096+100 {
+		t.Error("沒有完成訊息", n)
+	}
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	h := newTurnH(turnOpts{timeout: 20 * time.Millisecond, provider: &fakeLLM{privacy: entity.Local, stream: func(context.Context, LLMRequest, func(LLMEvent) bool) {
+		close(started)
+		<-release
+	}}})
+	h.run(t, nil, userMsg("hi", entity.Local))
+	<-started
+	if n := usedTokens(t, h.deps.Budget.Snapshot()); n < 4096+100 {
+		t.Error("逾時的預扣不退", n)
+	}
+}
+
+func TestTurnTokenAsk(t *testing.T) {
+	calls := 0
+	p := &fakeLLM{privacy: entity.Local, stream: func(_ context.Context, _ LLMRequest, yield func(LLMEvent) bool) {
+		calls++
+		yield(usageEv([]entity.Part{textPart("答")}, "stop", &entity.Usage{Input: 5, Output: 5}))
+	}}
+	var errs []error
+	ask := func(ctx context.Context, s string, vc VerifyCtx) (string, error) {
+		for range 2 {
+			_, err := vc.Ask(ctx, "s", "u")
+			errs = append(errs, err)
+		}
+		return s, errors.Join(errs...)
+	}
+	h := newTurnH(turnOpts{provider: p, limits: tokenCap(20), verifiers: []Verifier{ask}})
+	out := h.run(t, nil, userMsg("hi", entity.Local))
+	if calls != 2 || errs[0] != nil || errs[1] == nil || !strings.Contains(errs[1].Error(), "token") {
+		t.Fatal(calls, errs)
+	}
+	if !out.Messages[len(out.Messages)-1].Unverified {
+		t.Fatal("複核被擋要標記")
+	}
+	eqStrs(t, h.rec.ends(), []string{"done"})
+}
+
+func TestAgentTokenLimit(t *testing.T) {
+	mk := func(n int, st *entity.BudgetState) (*Agent, error) {
+		return NewAgent(AgentOptions{Providers: []LLMProvider{stubOf("", "", []stubp.Step{{Text: "好"}, {Text: "好"}}, nil)}, System: sys,
+			Restore: st, Policy: PolicyOptions{Limits: LimitsOptions{TokensPerSession: &n}}}, newClient, newFS, newWrite, InProcessRunnerFactory)
+	}
+	for _, bad := range []int{-1, 1 << 53} {
+		if _, err := mk(bad, nil); err == nil || !strings.Contains(err.Error(), "policy.limits.tokensPerSession 必須是非負整數") {
+			t.Fatal(bad, err)
+		}
+	}
+	a, err := mk(1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := recOf(a)
+	for range 2 {
+		if err := a.Prompt(context.Background(), "一"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eqStrs(t, r.ends(), []string{"done", "cap"})
+	st := a.Budget()
+	if a, err = mk(1, &st); err != nil {
+		t.Fatal(err)
+	}
+	r = recOf(a)
+	_ = a.Prompt(context.Background(), "二")
+	eqStrs(t, r.ends(), []string{"cap"})
+}

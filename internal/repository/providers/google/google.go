@@ -149,8 +149,10 @@ type chunk struct {
 		FinishReason string `json:"finishReason"`
 	} `json:"candidates"`
 	UsageMetadata *struct {
-		PromptTokenCount     float64 `json:"promptTokenCount"`
-		CandidatesTokenCount float64 `json:"candidatesTokenCount"`
+		PromptTokenCount        float64 `json:"promptTokenCount"`
+		CandidatesTokenCount    float64 `json:"candidatesTokenCount"`
+		ToolUsePromptTokenCount float64 `json:"toolUsePromptTokenCount"`
+		ThoughtsTokenCount      float64 `json:"thoughtsTokenCount"`
 	} `json:"usageMetadata"`
 	// Error:HTTP 200 的串流裡也可能回報錯誤。不是物件也不是 null → 解碼失敗 → error(審查 M-f);null 解成 nil,當成沒有錯誤。
 	Error *struct {
@@ -262,7 +264,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 					return false, errors.New(entity.SliceUTF16(p.cfg.RedactError(status+": "+e.Message), 500))
 				}
 				if u := j.UsageMetadata; u != nil {
-					usage = &entity.Usage{Input: int(u.PromptTokenCount), Output: int(u.CandidatesTokenCount)}
+					usage = &entity.Usage{Input: int(u.PromptTokenCount + u.ToolUsePromptTokenCount), Output: int(u.CandidatesTokenCount + u.ThoughtsTokenCount)}
 				}
 				if len(j.Candidates) == 0 {
 					continue

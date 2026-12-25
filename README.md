@@ -754,6 +754,15 @@ agent, err := cuirass.New(cuirass.AgentOptions{ /* … */ Restore: &restored })
 
 還原的狀態不可信:任何壞值(負數、非整數、缺欄位、未知欄位、JSON 語法錯而留下零值)都讓**整個 session 的額度用完**,不會悄悄從 0 開始。
 
+也可以限制整個 session 的 token(輸入加輸出),預設不限制:
+
+```go
+limit := 200_000
+Policy: cuirass.PolicyOptions{Limits: cuirass.LimitsOptions{TokensPerSession: &limit}},
+```
+
+到了上限就不再呼叫模型,這輪以 `cap` 結束,最多超出一次呼叫。已用的量看 `agent.Budget().Tokens`(`nil` = 不知道)。provider 沒回報用量或中途斷掉時用估算,寧可多算。舊版的存檔沒有這個數字,設了上限就當成已用完;新版的存檔不能拿回舊版還原。細節看契約 `docs/contract/session-token-limit.md`。
+
 ## session 存檔與還原
 
 連對話紀錄、遮蔽集合一起存,重啟後接著用:

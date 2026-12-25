@@ -1,0 +1,135 @@
+//go:build test
+
+package entity
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func tokensOf(t *testing.T, b *Budget) int {
+	t.Helper()
+	n := b.Snapshot().Tokens
+	if n == nil {
+		t.Fatal("用量應該已知")
+	}
+	return *n
+}
+
+func TestBudgetTokens(t *testing.T) {
+	limit := func(n int) Limits { return limitsWith(func(l *Limits) { l.TokensPerSession = &n }) }
+	if DefaultLimits().TokensPerSession != nil {
+		t.Fatal("預設不限制")
+	}
+	b := NewBudget(limit(100), nil)
+	if !b.ReserveTokens(90) || tokensOf(t, b) != 90 {
+		t.Fatal("沒到上限要放行並預扣")
+	}
+	b.SettleTokens(90, 99)
+	if !b.ReserveTokens(50) {
+		t.Fatal("99 < 100 還可以再一次")
+	}
+	b.SettleTokens(50, 1)
+	if tokensOf(t, b) != 100 || b.ReserveTokens(1) || tokensOf(t, b) != 100 {
+		t.Fatal("剛好到上限就擋,被擋的不計數")
+	}
+	b.ResetTurn("main")
+	if b.ReserveTokens(0) {
+		t.Fatal("換一輪不重算")
+	}
+	if NewBudget(limit(0), nil).ReserveTokens(0) {
+		t.Fatal("0 = 不准呼叫模型")
+	}
+	// 沒設上限也計數;加到頂就停住,不溢位
+	b = NewBudget(DefaultLimits(), nil)
+	for range 3 {
+		if !b.ReserveTokens(maxSafeInteger) {
+			t.Fatal("沒設上限不擋")
+		}
+	}
+	if tokensOf(t, b) != maxSafeInteger {
+		t.Fatal(tokensOf(t, b))
+	}
+	if raw, _ := json.Marshal(NewBudget(DefaultLimits(), nil).Snapshot()); !strings.Contains(string(raw), `"tokens":0`) {
+		t.Fatalf("%s", raw)
+	}
+}
+
+func TestBudgetTokensRestore(t *testing.T) {
+	five := 5
+	capped := limitsWith(func(l *Limits) { l.TokensPerSession = &five })
+	from := func(js string) *BudgetState {
+		var s BudgetState
+		if err := json.Unmarshal([]byte(js), &s); err != nil {
+			t.Fatal(err)
+		}
+		return &s
+	}
+	if b := NewBudget(capped, from(`{"session":1,"turn":{},"tokens":4}`)); !b.ReserveTokens(1) || tokensOf(t, b) != 5 || b.ReserveTokens(1) {
+		t.Fatal("合法值照用")
+	}
+	// 舊存檔:沒設上限照常用、維持不知道;設了上限就擋
+	old := from(`{"session":1,"turn":{}}`)
+	if old.Exhausted || old.Tokens != nil {
+		t.Fatalf("%+v", old)
+	}
+	b := NewBudget(DefaultLimits(), old)
+	if !b.ReserveTokens(3) || !b.Spend() {
+		t.Fatal("沒設上限時舊存檔照常用")
+	}
+	b.SettleTokens(3, 1)
+	if raw, _ := json.Marshal(b.Snapshot()); strings.Contains(string(raw), "tokens") {
+		t.Fatalf("不知道的用量不能變成數字:%s", raw)
+	}
+	if NewBudget(capped, old).ReserveTokens(1) {
+		t.Fatal("不知道用量又設了上限要擋")
+	}
+	for _, bad := range []string{"null", "-1", "1.5", `"3"`, "9007199254740992", "[]", "true"} {
+		if st := from(`{"session":1,"turn":{},"tokens":` + bad + `}`); !st.Exhausted {
+			t.Errorf("tokens=%s 應該整個用完", bad)
+		}
+	}
+	for _, n := range []int{-1, maxSafeInteger + 1} {
+		b := NewBudget(capped, &BudgetState{Turn: map[string]TurnState{}, Tokens: &n})
+		if s := b.Snapshot(); !s.Exhausted || s.Tokens != nil || b.ReserveTokens(1) {
+			t.Errorf("Tokens=%d:%+v", n, s)
+		}
+	}
+	// 額度用完:設了 token 上限也不呼叫模型;沒設時跟以前一樣不擋
+	locked := &BudgetState{Turn: map[string]TurnState{}, Exhausted: true, Tokens: new(int)}
+	if NewBudget(capped, locked).ReserveTokens(1) || !NewBudget(DefaultLimits(), locked).ReserveTokens(1) {
+		t.Fatal("鎖死狀態")
+	}
+	// 深複製
+	n := 1
+	b = NewBudget(capped, &BudgetState{Turn: map[string]TurnState{}, Tokens: &n})
+	n = 99
+	*b.Snapshot().Tokens = 77
+	if tokensOf(t, b) != 1 {
+		t.Fatal("要複製")
+	}
+}
+
+func TestSessionTokensRoundTrip(t *testing.T) {
+	key := []byte(strings.Repeat("k", SessionKeyMin))
+	seven := 7
+	for name, in := range map[string]BudgetState{
+		"有用量": {Session: 1, Turn: map[string]TurnState{}, Tokens: &seven},
+		"舊存檔": {Session: 1, Turn: map[string]TurnState{}},
+		"鎖死":  {Exhausted: true, Turn: map[string]TurnState{}, Tokens: &seven},
+	} {
+		blob, err := EncodeSession(key, SessionState{Budget: in, Mask: NewMaskSet(), Book: NewNumberBook(DefaultNumberBookMax)})
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		st, why := DecodeSession(key, blob)
+		if why != "" || st.Budget.Exhausted != in.Exhausted || (st.Budget.Tokens == nil) != (in.Tokens == nil) || in.Tokens != nil && *st.Budget.Tokens != 7 {
+			t.Errorf("%s:%s %+v", name, why, st.Budget)
+		}
+	}
+	payload := []byte(`{"messages":[],"budget":{"session":0,"turn":{},"tokens":null},"mask":[],"numbers":[],"data":[]}`)
+	if _, why := DecodeSession(key, sealSession(key, sessionVersion, payload)); why != "content" {
+		t.Fatal(why)
+	}
+}

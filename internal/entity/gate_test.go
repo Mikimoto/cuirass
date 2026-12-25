@@ -228,7 +228,9 @@ func runGateSpec(s gateSpec) ([]any, BudgetState) {
 			steps = append(steps, b.TurnCount(x.Agent, x.Tool))
 		}
 	}
-	return steps, b.Snapshot()
+	snap := b.Snapshot()
+	snap.Tokens = nil // golden 沒有 tokens:TS 版沒有這個計數
+	return steps, snap
 }
 
 func pick[T any](r *rand.Rand, xs ...T) T { return xs[r.IntN(len(xs))] }

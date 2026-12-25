@@ -180,7 +180,7 @@ func (p *Provider) Stream(ctx context.Context, req usecase.LLMRequest) iter.Seq[
 		if appleFM {
 			budget := fmBudget(p.contextWindow, req.MaxTokens)
 			tb, _ := entity.Stringify(req.Tools)
-			fixed := estimateTokens(req.System + string(tb))
+			fixed := entity.EstimateTokens(req.System + string(tb))
 			trimmed, dropped := trimTurns(messages, budget, fixed)
 			messages = shrinkToolResults(trimmed, budget, fixed)
 			if dropped > 0 && !yield(usecase.LLMEvent{Type: usecase.LLMEventNotice, Text: fmt.Sprintf("• 對話太長,已略過最早 %d 輪", dropped)}) {

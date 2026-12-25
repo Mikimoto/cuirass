@@ -13,7 +13,7 @@
 
 ## 之後
 
-5. [ ] **session 的 token 上限**：`Limits` 現在只限次數與單次輸出。參考 AGT `GOV/budget.py:32-125`。
+5. [x] **session 的 token 上限**：`Limits` 現在只限次數與單次輸出。參考 AGT `GOV/budget.py:32-125`。
 6. [ ] **規則看得到先前碰過的資料**：讓規則能擋「先讀機密、再往外送」。參考 AGT `policy-engine/spec/SPECIFICATION.md:252-264`（只看過規格）。
 7. [ ] **稽核防竄改**：雜湊鏈加 HMAC。要先想清楚檔案輪替、多個 agent 共用一個 sink、尾端被截斷，以及金鑰放哪裡。參考 AGT `GOV/audit_backends.py:152-190`、`:429-450`。依賴第 2 項的序號。
 8. [ ] **沙箱的資源上限**：限制工具的記憶體、CPU 與 process 數。`docs/contract/tool-sandbox.md` 已寫明現在不設 rlimit。參考 AGT `agent-governance-python/agent-sandbox/src/agent_sandbox/docker_provider/provider.py:1129-1152`。

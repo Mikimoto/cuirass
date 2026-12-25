@@ -71,6 +71,7 @@ var (
 	errStopped     = errors.New("本輪已中止")
 	errAskFailed   = errors.New("複核請求失敗")
 	errNoBudget    = errors.New("複核額度已用完")
+	errTokenCap    = errors.New("本次對話 token 已達上限")
 )
 
 // ValidateLeakAllow:允許句(回答可以照抄的提示詞句子)正規化後至少 entity.LeakMin 個字。
@@ -111,6 +112,57 @@ func (t *turn) spend(ctxs ...context.Context) (ok, stopped bool) {
 		}
 	}
 	return t.deps.Budget.Spend(), false
+}
+
+// reserveTokens:這輪還沒結束才預扣。規則同 spend。
+func (t *turn) reserveTokens(n int) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		return errStopped
+	}
+	if !t.deps.Budget.ReserveTokens(n) {
+		return errTokenCap
+	}
+	return nil
+}
+
+// settleTokens 把預扣的換成實際用量;輪已結束就不動(預扣的留著,寧可多算)。
+func (t *turn) settleTokens(reserved, actual int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.closed {
+		t.deps.Budget.SettleTokens(reserved, actual)
+	}
+}
+
+// tokensUsed 是一次呼叫的用量:provider 回報的(大於 0)優先,否則估算。出錯的呼叫,回報的輸出可能只是開頭的數字
+// (Anthropic 先報 1),內容也可能不全,所以輸出至少算 maxOut。
+func tokensUsed(m entity.Message, estIn, maxOut int) int {
+	in, out := estIn, 0
+	if m.Usage != nil {
+		if m.Usage.Input > 0 {
+			in = m.Usage.Input
+		}
+		out = max(0, m.Usage.Output)
+	}
+	if m.StopReason == "error" || m.StopReason == "aborted" {
+		out = max(out, maxOut)
+	} else if out == 0 {
+		out = maxOut
+		if j, err := entity.Stringify(m.Content); err == nil {
+			out = entity.EstimateTokens(string(j))
+		}
+	}
+	return addTokens(in, out)
+}
+
+// addTokens 相加不溢位;兩個都不是負數。
+func addTokens(a, b int) int {
+	if a > math.MaxInt-b {
+		return math.MaxInt
+	}
+	return a + b
 }
 
 // RunTurn 跑一輪。只有設定檢查(ValidateLeakAllow)失敗會回 error,此時不送任何事件;其餘結果都在 TurnResult。
@@ -342,6 +394,20 @@ func (t *turn) call(ctx context.Context, p LLMProvider, system string, msgs []en
 	if err != nil {
 		return entity.Message{}, err
 	}
+	// 先預扣輸入估算加輸出上限;中途結束(下面的 errStopped)拿不到用量,預扣的就不退
+	raw, err := entity.Stringify(struct {
+		System   string
+		Messages []entity.Message
+		Tools    []ToolSpec
+	}{req.System, req.Messages, req.Tools})
+	if err != nil {
+		return entity.Message{}, err
+	}
+	estIn := entity.EstimateTokens(string(raw))
+	reserved := addTokens(estIn, req.MaxTokens)
+	if err := t.reserveTokens(reserved); err != nil {
+		return entity.Message{}, err
+	}
 	ch, quit := make(chan streamItem), make(chan struct{})
 	defer close(quit)
 	go func() {
@@ -401,6 +467,7 @@ read:
 			StopReason: "error", ErrorMessage: entity.Redact(errText),
 		}
 	}
+	t.settleTokens(reserved, tokensUsed(m, estIn, req.MaxTokens))
 	m.Privacy = p.Privacy()
 	return m, nil
 }
@@ -448,6 +515,10 @@ func (t *turn) loop() (string, error) {
 		p := d.Provider()
 		t.last = p
 		msg, err := t.call(t.ctx, p, system, slices.Concat(t.history, t.added), specs, true, d.MaskSet)
+		if errors.Is(err, errTokenCap) {
+			t.write(entity.AuditEvent{Kind: "cap", Reason: fmt.Sprintf("%v(%d)", errTokenCap, *d.Policy.Limits.TokensPerSession)})
+			return "cap", nil
+		}
 		if err != nil {
 			return "", err
 		}
