@@ -31,9 +31,9 @@ func allowedNet(rel string) bool {
 	return rel == "internal/repository/http.go" || rel == "internal/repository/sse.go" || strings.HasPrefix(rel, "internal/repository/providers/")
 }
 
-// allowedUnsafe:唯一可以 import unsafe 的檔(landlock、seccomp 的系統呼叫)。其他禁用套件照樣檢查。
+// allowedUnsafe:可以 import unsafe 的檔(Linux 的 landlock、seccomp,macOS 的 proc_info 系統呼叫)。其他禁用套件照樣檢查。
 func allowedUnsafe(rel string) bool {
-	return rel == "internal/repository/sandbox/sys_linux.go"
+	return rel == "internal/repository/sandbox/sys_linux.go" || rel == "internal/repository/sandbox/sys_darwin.go"
 }
 
 // bannedPkg:能開連線的套件。net/url、net/netip 這類純解析的不算。
@@ -134,6 +134,7 @@ var importOnlyFallback = map[string]string{
 	"internal/repository/sandbox/stage1_darwin.go":  "darwin",
 	"internal/repository/sandbox/stage1_linux.go":   "linux",
 	"internal/repository/sandbox/sys_linux.go":      "linux",
+	"internal/repository/sandbox/sys_darwin.go":     "darwin",
 }
 
 // 兩個測試共用一個 importer:標準函式庫只從原始碼型別檢查一次。
@@ -209,7 +210,7 @@ func H(t http.RoundTripper, r *http.Request) { t.RoundTrip(r) }`,
 	if v := fileViolations(fset, "usecase/x.go", byName["field.go"], info); !slices.ContainsFunc(v, func(s string) bool { return strings.Contains(s, "Do") }) {
 		t.Errorf("field.go:%v", v)
 	}
-	// unsafe:只有 sys_linux.go 例外,reflect 不例外
+	// unsafe:只有 sys_linux.go、sys_darwin.go 例外,reflect 不例外
 	uf, err := parser.ParseFile(fset, "u.go", `package p; import ("reflect"; "unsafe"); var _ = unsafe.Sizeof(0); var _ = reflect.TypeOf(0)`, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -224,8 +225,8 @@ func H(t http.RoundTripper, r *http.Request) { t.RoundTrip(r) }`,
 			t.Errorf("sys_linux.go 只放行 unsafe(info nil = %v):%v", info == nil, v)
 		}
 	}
-	if allowedUnsafe("internal/repository/sandbox/lock_linux.go") || allowedNet("internal/repository/sandbox/sys_linux.go") {
-		t.Error("unsafe 例外只給 sys_linux.go,也不放行網路")
+	if allowedUnsafe("internal/repository/sandbox/lock_linux.go") || allowedUnsafe("internal/repository/sandbox/lock_darwin.go") || allowedNet("internal/repository/sandbox/sys_linux.go") {
+		t.Error("unsafe 例外只給 sys_linux.go、sys_darwin.go,也不放行網路")
 	}
 
 	// golang.org/x/net 的 import(只做語法檢查:go.mod 沒有這個依賴)

@@ -22,7 +22,7 @@ behaviors: [audit-events, audit-correlation, audit-declared-args-only, audit-fil
   - 單次工具呼叫超過 `Limits.ToolTimeoutMs`：`tool_timeout`（`Tool`、`Agent`）。與 `timeout`、中止分開，見 `tool-sandbox`。
   - 每次主機呼叫：`host_call`（`Tool`、`Agent`、`Name` 是主機呼叫名稱、`Args` 依工具的 `AuditArgs` 過濾、`Reason` 是 `""`/`error`/`aborted`），見 `host-call`。
   - 沙箱的子 process 起不來：`sandbox_spawn_failed`（`Tool`、`Agent`）。
-  - 沙箱呼叫結束後暫存目錄刪不掉（把裡面的目錄改回 0700 再刪仍失敗）：`sandbox_cleanup_failed`（`Tool`、`Agent`），工具結果不變。
+  - 沙箱呼叫結束後暫存目錄刪不掉（把裡面的目錄改回 0700 再刪仍失敗），或 macOS 上 process 群組殺不乾淨：`sandbox_cleanup_failed`（`Tool`、`Agent`），工具結果不變。
   - 沙箱的子 process 沒送結果就異常結束（含被沙箱擋下後死掉、通訊中斷、訊息壞掉或超過上限）：`sandbox_crash`（`Tool`、`Agent`）。
   - 沒有沙箱的平台在 `New` 時（有工具才寫）：`sandbox_unavailable`，表示工具不在沙箱裡跑。有 `fs`、`exec` 工具時，這筆在建 runner 時就寫，先於 `這個平台沒有沙箱，不支援 fs/exec 工具` 的拒絕，所以建不起來的 agent 也會留下這一筆（記下為何拒）。
   - 最終輸出被攔下：`output_block`。
