@@ -22,7 +22,7 @@
 - 寫檔要使用者同意:宣告 `EffectsFSWrite` 的工具用 `tc.Write` 寫檔,只寫得到 `Policy.WriteDirs` 裡的檔案,而且每次呼叫前都先問你的 `Consent`。`EffectsFS`(直接讀寫檔案)、`EffectsExec`(執行程式)的工具也每次都問。其他工具也可以用 `Policy.Confirm` 標成要問。
 - 機密先遮再送:工具結果先遮掉機密才給模型看;回答照抄系統提示詞時,最後那則訊息整則攔下;送去雲端模型前,可以先遮掉敏感數字。
 - 數字可以核對:加上 `NumberVerifier`,回答裡對不到工具資料的數字會標出來。
-- 出事查得到:設了稽核,工具呼叫、被規則或上限擋下、連線被擋、輸出被攔,都會寫一筆。agent 寫的每筆都有執行編號 `run`(每次 `New` 一個,`Agent.RunID()` 取得)、序號 `seq`、輪次 `turn`(建立時寫的沒有)與 agent 名稱(`AgentOptions.Name`),多個 agent 可以共用一個稽核檔;`seq` 跳號代表有一筆沒寫進去,或還沒寫完。
+- 出事查得到:設了稽核,工具呼叫、被規則或上限擋下、連線被擋、輸出被攔,都會寫一筆。agent 寫的每筆都有執行編號 `run`(每次 `New` 一個,`Agent.RunID()` 取得)、序號 `seq`、輪次 `turn`(建立時寫的沒有)與 agent 名稱(`AgentOptions.Name`),多個 agent 可以共用一個稽核檔;`seq` 跳號代表有一筆沒寫進去,或還沒寫完。用 `NewSignedFileAudit` 寫的稽核檔,被改、被刪中間、被插入都看得出來(見「看得出被改過的稽核檔」)。
 
 還沒做的:Linux、macOS 以外的平台沒有沙箱(那裡 `EffectsFS`、`EffectsExec` 一律拒絕註冊,其他工具跟框架在同一個 process 跑);沙箱沒有記憶體與 process 數上限。從 v0.1.x 升級要改程式,看下方「從 v0.1.12 升級到 v0.2.0」;更早的版本再看「遷移到沙箱」。細節看「七層對照」。想直接跑看看,跳到下方「最小範例」。
 
@@ -859,6 +859,52 @@ agent, err = cuirass.New(cuirass.AgentOptions{ /* … */ Audit: audit, SessionKe
 - 存檔沒有加密,對話原文、要遮蔽的敏感數字、工具資料都是明文,存放位置的權限自己管。同一把金鑰簽的存檔可以互換,不同使用者要用不同金鑰。
 - `Session` 與 `Restore` 只能給一個。細節看契約 `docs/contract/session-restore.md`。
 
+## 看得出被改過的稽核檔
+
+`NewFileAudit` 寫的是一般文字檔,能寫它的人改完不留痕跡。要看得出來,改用 `NewSignedFileAudit`:每行用 HMAC-SHA512 簽章並編號。
+
+```go
+key := loadAuditKey() // 至少 32 bytes,自己保管,別跟 SessionKey 用同一把
+audit, err := cuirass.NewSignedFileAudit(".agent-audit", key, nil)
+if err != nil {
+	return err
+}
+defer audit.(io.Closer).Close() // 沒關的話,之後驗證會多一筆 open-end
+```
+
+事後檢查。有輪替出去的舊檔就一起給,舊的在前:
+
+```go
+f, err := os.Open(".agent-audit/audit.log")
+if err != nil {
+	return err
+}
+defer f.Close()
+rep, err := cuirass.VerifyAudit([][]byte{key}, f)
+if err != nil {
+	return err
+}
+fmt.Println("簽章正確的行數:", rep.Records)
+for _, p := range rep.Problems {
+	fmt.Printf("%s 第 %d 到 %d 行,編號 %d 到 %d\n", p.Kind, p.Line, p.LastLine, p.From, p.To)
+}
+```
+
+| `Kind` | 意思 | 也可能只是 |
+|---|---|---|
+| `bad-line` | 這幾行被改過,或不是框架寫的 | 寫到一半斷電;改用簽章前的舊紀錄;少給了金鑰 |
+| `missing` | 編號 `From` 到 `To` 不見了 | 沒給輪替出去的舊檔;輪替當下掉的 |
+| `out-of-order` | 編號重複或倒退 | 同一個檔給了兩次;順序給反 |
+| `no-predecessor` | 上一次執行的紀錄不在 | 舊檔已經刪掉;順序給反 |
+| `unknown-predecessor` | 開始寫的時候,前面沒有簽章正確的紀錄 | 接在沒簽章的檔後面;換了金鑰 |
+| `open-end` | 沒有正常關閉 | 還在跑;被強制結束;沒呼叫 `Close` |
+
+- `Problems` 是空的,而且 `Records` 大於 0,才算沒看到刪改。
+- **看不出來的**:最後一次執行的紀錄整段被刪、整個檔被刪。只截掉最後幾筆時只有 `open-end`,跟被強制結束一樣。要抓到,就把 `rep.Chains` 定期存到別台機器,下次比對:`Last` 變小或整個 `ID` 不見,就是被刪。
+- **擋不住的**:拿得到金鑰的人。金鑰放在工具讀不到的地方,每個稽核目錄一把;macOS 上別放在啟動的環境變數(見「7. 沙箱做不到的事」)。
+- 換金鑰:用新金鑰建新的 sink,驗證時新舊兩把都給。
+- 很長的欄位會截到 1024 字。其他寫檔規則跟 `NewFileAudit` 一樣。完整規則看契約 `docs/contract/audit-log.md`。
+
 ## 建立時的檢查
 
 `New` 遇到下面任一情況回 `error`,不會帶著壞設定跑:
@@ -889,7 +935,7 @@ agent, err = cuirass.New(cuirass.AgentOptions{ /* … */ Audit: audit, SessionKe
 | L3 工具層 | 封閉 schema;工具結果(含錯誤文字)先遮機密,再包成不可信資料;大小上限;唯讀檔案(`tc.FS`)只能讀 `ReadDirs`;寫檔(`tc.Write`)只能寫 `WriteDirs` | LLM05、LLM01、LLM02、LLM10 |
 | L4 沙箱 | Linux(landlock + seccomp,核心 6.2 以上)、macOS(`sandbox-exec`)上,每次工具呼叫都在鎖住的子 process 裡跑,不分 `Effects`:一律斷網,只讀得到執行所需的系統路徑;`fs`/`exec` 另外能讀寫宣告的資料夾,只有 `exec` 能執行 `Policy.Exec` 的檔案;呼叫結束殺掉整個 process 群組。`tc.HTTP`、`tc.FS`、`tc.Write`、`tc.Host` 由父 process 依宣告代辦。機器不能用沙箱時 `New` 回錯,不退回。其他平台沒有沙箱:`fs`/`exec` 拒絕註冊,寫 `sandbox_unavailable`。限制見「遷移到沙箱」 | LLM06 |
 | L5 狀態層 | `Agent.Save` 存整個 session(HMAC-SHA512 簽章),`AgentOptions.Session` 還原;壞存檔 fail closed | LLM04 |
-| L6 稽核 | 工具呼叫、擋下、出口擋下、讀寫檔擋下、寫檔、同意與拒絕、逾時、工具逾時、主機呼叫、沙箱子 process 起不來或異常結束、沒有沙箱的平台、輸出攔截寫 JSON Lines(0600);只記宣告過的參數 | 可究責 |
+| L6 稽核 | 工具呼叫、擋下、出口擋下、讀寫檔擋下、寫檔、同意與拒絕、逾時、工具逾時、主機呼叫、沙箱子 process 起不來或異常結束、沒有沙箱的平台、輸出攔截寫 JSON Lines(0600);只記宣告過的參數;`NewSignedFileAudit` 每行簽章,`VerifyAudit` 檢查有沒有被改過 | 可究責 |
 | L7 執行範圍 | 可用工具、可連主機、讀檔只能讀 `ReadDirs`、寫檔只能寫 `WriteDirs`、可執行的檔案、主機呼叫、上限都強制;寫檔、`fs`/`exec` 與 `Confirm` 標記的呼叫要使用者同意 | LLM06 |
 
 另外:有設 `Masking` 時,送到 remote provider 前,`local` 輪的敏感數字會依 `Masking` 遮掉(沒設就不遮);回答含系統提示詞會整則攔下。
@@ -914,7 +960,7 @@ agent, err = cuirass.New(cuirass.AgentOptions{ /* … */ Audit: audit, SessionKe
   - 工具對外連線由 `Policy.Hosts` 與 `Rules` 管(工具拿到的參數可能含 local 輪的內容);開發者自己的程式連網,不在保證內。
 - **連線一律由框架建**:公開 API 沒有注入 `http.Client`、`Transport` 的地方(`CreateDeps` 只有 `Audit`;`AgentOptions` 沒有 `Transport`;`StubOptions` 沒有看請求的 hook)。框架的所有對外連線(工具的 `tc.HTTP`、三家 provider)都**不讀** `HTTPS_PROXY` 等環境變數,傳輸也是全新建立,不複製 `http.DefaultTransport`:別的套件改過全域的 `DialContext`、`TLSClientConfig` 或整個換掉,都不影響框架。目前不支援 proxy。
 - **privacy: local 只給 loopback**:provider 設定明填 `Privacy: local` 但 `BaseURL` 不是 loopback(localhost、127.x、::1)時,`CreateProvider` **回錯**(錯誤訊息含 provider 名稱),並寫一筆 `privacy_override` 稽核。local provider 撥號時還會再檢查一次實際連到的 IP:不是 loopback 就拒絕(例如 `localhost` 被解析成外部位址)。`privacy` 明填了 `"local"`、`"remote"` 以外的值(打錯字、大小寫不對、`null`)一律當 remote,也寫一筆 `privacy_override` 稽核。
-- **檔案稽核(`NewFileAudit`)的平台與目錄前提**:開檔用 `O_NOFOLLOW`,`audit.log` 是 symlink 就拒寫。非 unix 平台(Windows)擋不住 symlink,所以**一律拒寫**(`Write` 回 `false`),這些平台上不會有稽核檔。寫入失敗時呼叫 `warn`;`warn` 傳 `nil` 就寫到標準 log(stderr),不會沒聲音。稽核目錄本身是不是 symlink、上層目錄有沒有被換成 symlink **不檢查**:目錄要放在只有執行者可寫的位置,不要放在 `/tmp` 這類共用可寫的地方。第一次寫入之後會一直開著同一個檔;不用了就以 `audit.(io.Closer).Close()` 關掉,之後的 `Write` 回 `false`。`Agent.Dispose` 不會替你關。
+- **檔案稽核(`NewFileAudit`、`NewSignedFileAudit`)的平台與目錄前提**:開檔用 `O_NOFOLLOW`,`audit.log` 是 symlink 就拒寫。非 unix 平台(Windows)擋不住 symlink,所以**一律拒寫**(`Write` 回 `false`),這些平台上不會有稽核檔。寫入失敗時呼叫 `warn`;`warn` 傳 `nil` 就寫到標準 log(stderr),不會沒聲音。稽核目錄本身是不是 symlink、上層目錄有沒有被換成 symlink **不檢查**:目錄要放在只有執行者可寫的位置,不要放在 `/tmp` 這類共用可寫的地方。第一次寫入之後會一直開著同一個檔;不用了就以 `audit.(io.Closer).Close()` 關掉,之後的 `Write` 回 `false`。`Agent.Dispose` 不會替你關。
 - **輸出的連結與圖片**:每則送出的 `message`(包含出錯、中止的半截回答與帶工具呼叫的中間訊息)都會拿掉非 https 連結;markdown 圖片(行內、參考式、HTML `<img>` 等各種寫法)不論協定一律拿掉,因為畫面自動載入圖片時,網址本身就能把資料帶出去。判斷協定前先解開反斜線跳脫與 HTML entity。其他原始 HTML 標籤(`<video>`、`<iframe>`、`style` 等)的 `<` 一律換成 `&lt;`,畫面當文字顯示;程式碼裡的 `<Tag` 也會顯示成 `&lt;Tag`。
 - **JSON 鍵值的機密**:工具結果裡鍵名以 key、token、secret、password、passwd、pwd 結尾(不分大小寫)的字串值會被遮(例如 `"apiKey"`、`"DB_PASSWORD"`);`max_tokens`、`keyboard` 這類鍵不遮。數字值不遮。
 - **`text_delta` 在輸出檢查之前送出**。畫面要用最後的 `message` 事件(`Final: true`)內容取代串流文字:那則可能已被攔下或改寫(例如換成「已攔下」、拿掉不安全連結、加上未核對標記)。

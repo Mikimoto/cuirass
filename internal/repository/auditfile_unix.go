@@ -10,14 +10,15 @@ import (
 	"syscall"
 )
 
-// appendLog 把 line 附加到 dir/audit.log,回之後要重用的 handle(可能跟錯誤一起回;nil 表示下次重開)。
+// logHandle 回可以附加到 dir/audit.log 的 handle,之後重用(可能跟錯誤一起回;nil 表示下次重開);opened = 這次重新開過檔。
+// mode 是 os.O_WRONLY 或 os.O_RDWR(簽章時要讀檔尾)。
 // 目錄 0700、檔案 0600;mode 會被 umask 削弱、既有目錄或檔案可能權限太寬,故每次寫入都再 chmod(檔案經 handle 改)。
 // 重用 handle:檔案或目錄被改成不可寫、不可進入(例如 exec 工具 chmod 0)也寫得進去。只有確定路徑上已經不是這個檔
 // (不存在、換成別的檔、symlink 或特殊檔)才關掉重開(外部輪替後寫進新檔);建目錄或 Lstat 的其他失敗(上層暫時
 // 不可進入)不丟 handle:丟了之後若檔案也被改成 0,重開永遠被拒,稽核就永久壞掉。
 // O_NOFOLLOW:audit.log 是 symlink 就開檔失敗(拒寫),不會寫到連結目標。
 // O_NONBLOCK + 只收一般檔案:audit.log 是 FIFO 等特殊檔時立刻拒寫,不會在持鎖時卡住。
-func appendLog(dir string, f *os.File, line []byte) (*os.File, error) {
+func logHandle(dir string, f *os.File, mode int) (h *os.File, opened bool, err error) {
 	dirErr := os.MkdirAll(dir, 0o700)
 	if dirErr == nil {
 		dirErr = os.Chmod(dir, 0o700)
@@ -29,26 +30,22 @@ func appendLog(dir string, f *os.File, line []byte) (*os.File, error) {
 	}
 	if f == nil {
 		if dirErr != nil {
-			return nil, dirErr
+			return nil, false, dirErr
 		}
-		var err error
-		f, err = openLog(p)
+		f, err = openLog(p, mode)
 		if errors.Is(err, fs.ErrPermission) && repairMode(dir) {
-			f, err = openLog(p)
+			f, err = openLog(p, mode)
 		}
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
+		opened = true
 	}
-	if err := f.Chmod(0o600); err != nil {
-		return f, err
-	}
-	_, err := f.Write(line)
-	return f, err
+	return f, opened, f.Chmod(0o600)
 }
 
-func openLog(p string) (*os.File, error) {
-	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+func openLog(p string, mode int) (*os.File, error) {
+	f, err := os.OpenFile(p, mode|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
 	if err != nil {
 		return nil, err
 	}

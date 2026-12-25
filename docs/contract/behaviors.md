@@ -129,3 +129,4 @@
 - `audit-correlation`：agent 寫的每筆稽核帶執行編號（`run`）、序號（`seq`）、輪次（`turn`，建立時寫的沒有）與 agent 名稱（`AgentOptions.Name`），由框架填，工具改不掉
 - `audit-declared-args-only`：稽核只記工具 `AuditArgs` 列出的原始型別參數，字串先遮再截
 - `audit-file-safe`：`NewFileAudit` 寫 JSON Lines，檔案 0600，symlink、非一般檔案與 hardlink 數不是 1 的檔案拒寫，檔案或目錄被改成不可寫照樣寫得進去，寫入失敗會警告（恢復後再失敗會再警告），可經 `io.Closer` 關閉
+- `audit-tamper-evident`：`NewSignedFileAudit` 每行用 HMAC-SHA512 簽章並編號，`VerifyAudit` 列出被改、被刪、被插入、順序不對的地方；整段執行被刪與尾端被截的限制寫在契約

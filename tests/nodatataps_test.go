@@ -21,6 +21,7 @@ import (
 var allowedCallbacks = map[string]string{
 	"Agent.On.ret#0":             "取消訂閱的函式:不帶資料",
 	"NewFileAudit.ret#0":         "框架建的檔案 AuditSink:開發者再交回 AgentOptions.Audit,寫本機檔案",
+	"NewSignedFileAudit.ret#0":   "同 NewFileAudit,每行另外簽章",
 	"NullAudit.ret#0":            "什麼都不記的 AuditSink",
 	"NumberVerifier.ret#0":       "框架建的 Verifier:開發者放進 AgentOptions.Verifiers,走 VerifyCtx.Ask(送出管線)",
 	"Agent.On.l":                 "listener:開發者在本機看事件",
@@ -36,6 +37,8 @@ var allowedCallbacks = map[string]string{
 	"Masking.HideResult":         "Masking hook:決定隱藏哪些工具結果",
 	"Masking.Snapshot":           "Masking hook:回遮蔽集合",
 	"NumberBook.Context.mask":    "開發者自己 NewNumberBook 建的 book;mask 只看到開發者自己加的資料(框架內部的 book 不經公開 API 外露)",
+	"NewSignedFileAudit.warn":    "同 NewFileAudit.warn",
+	"VerifyAudit.files":          "開發者自己開的稽核檔:框架只讀來驗簽章,不送出",
 	"NewFileAudit.warn":          "NewFileAudit 的 warn:收寫入失敗訊息",
 	"Policy.PublicReason":        "PublicReason:給模型看的阻擋原因",
 	"Policy.Rules":               "ToolRule:工具政策規則",

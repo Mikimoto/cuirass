@@ -5,6 +5,7 @@
 package cuirass
 
 import (
+	"io"
 	"time"
 
 	"github.com/Mikimoto/cuirass/internal/entity"
@@ -56,6 +57,9 @@ type (
 	Usage          = entity.Usage
 	Privacy        = entity.Privacy
 	AuditSink      = entity.AuditSink
+	AuditReport    = entity.AuditReport
+	AuditChain     = entity.AuditChain
+	AuditProblem   = entity.AuditProblem
 	AuditEvent     = entity.AuditEvent
 	BudgetState    = entity.BudgetState
 	TurnState      = entity.TurnState
@@ -206,6 +210,18 @@ func NewStubProvider(o StubOptions) *Provider {
 
 // NewFileAudit 建檔案稽核(JSON Lines,目錄 0700、檔案 0600);warn 收寫入失敗的訊息;nil = 寫到標準 log(stderr)。
 func NewFileAudit(dir string, warn func(string)) AuditSink { return repository.NewFileAudit(dir, warn) }
+
+// NewSignedFileAudit 同 NewFileAudit,另外每行用 key 簽章(HMAC-SHA512)並編號,之後用 VerifyAudit 看得出被改、被刪、被插入。
+// key 至少 32 bytes,會被複製;每個稽核目錄一把,放在工具讀不到的地方。用完要呼叫 Close(經 io.Closer),才分得出正常結束與尾端被截。
+func NewSignedFileAudit(dir string, key []byte, warn func(string)) (AuditSink, error) {
+	return repository.NewSignedFileAudit(dir, key, warn)
+}
+
+// VerifyAudit 檢查 NewSignedFileAudit 寫的檔:files 照時間給,舊的在前;keys 給用過的每一把金鑰。
+// 只在輸入不對或讀檔失敗時回錯,內容的問題在 AuditReport.Problems。看不出來的情況見契約 docs/contract/audit-log.md。
+func VerifyAudit(keys [][]byte, files ...io.Reader) (AuditReport, error) {
+	return entity.VerifyAudit(keys, files)
+}
 
 // NumberVerifier 核對回答裡的數字;timeout ≤ 0 用預設。自訂單位設在 AgentOptions.NumberUnits。
 func NumberVerifier(timeout time.Duration) Verifier {
