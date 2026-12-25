@@ -9,7 +9,7 @@
 1. [x] **機密遮蔽的邊界**：`x_ghp_…`、`AKIA…_old`、`HTTP_AUTHORIZATION: …` 這類前後緊接底線的機密以前會漏。參考 AGT `agent-governance-python/agent-os/src/agent_os/credential_redactor.py:100-103`。
 2. [x] **稽核串得起來**：每筆稽核有執行編號（每次 `New` 一個）、序號與輪次；agent 名稱可設定。參考 AGT `GOV/audit_backends.py:162-177`。
 3. [x] **同意紀錄寫明誰同意**：`Consent` 要回報核准者，寫進 `consent_granted`、`consent_denied`，沒寫就不執行。參考 AGT `GOV/govern.py:749-760`。
-4. [ ] **fuzz 測試**：從機密遮蔽、連結清理、路徑檢查、串流解析開始，現在是 0 個。參考 AGT `agent-governance-python/fuzz/`。
+4. [x] **fuzz 測試**：機密遮蔽、連結清理、檔案路徑、串流解析，用 `mise run fuzz` 跑。參考 AGT `agent-governance-python/fuzz/`。
 
 ## 之後
 
@@ -24,6 +24,7 @@
 - [ ] **`password: 值` 這類寫法**：`password: hunter2`、`db_password = "hunter2"`、`--password hunter2` 現在不遮，只有 `NAME=值` 與 JSON 鍵名有規則。只遮值，不整行遮。
 - [x] **工具 HTTP 錯誤的長度上限**：連到的主機回傳很長又格式錯誤的轉址時，錯誤訊息可達數 MB。超過 64 KiB 換成固定文字，不進遮蔽，做法同 provider 錯誤。
 - [ ] **JSON 包 JSON 時，帳號的字寫成 `\\u0062` 的 email**：只遮到跳脫後面的部分。
+- [ ] **JSON 跳脫後面剛好拼成金鑰開頭**：`\u006A` 後面接 `Iza…`（或 `KIA…`）時，遮蔽會吃掉跳脫的 `A`，JSON 變得解析不了；金鑰沒有外洩。fuzz 測試找到的，極罕見。
 
 ## 不做
 

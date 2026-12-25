@@ -1,6 +1,6 @@
 ---
 id: output-unsafe-links
-tests: [TestStripUnsafeLinks, TestStripUnsafeLinksBypass, TestStripUnsafeLinksPaddedTarget, TestStripUnsafeLinksRawHTML, TestStripUnsafeLinksContainerDef, TestStripUnsafeLinksBareAfterCut, TestStripUnsafeLinksCutWindow, TestRunTurn, TestTurnIntermediateMessageStripsLinks, TestTurnStripsLinksAcrossTextParts]
+tests: [TestStripUnsafeLinks, TestStripUnsafeLinksBypass, TestStripUnsafeLinksPaddedTarget, TestStripUnsafeLinksRawHTML, TestStripUnsafeLinksContainerDef, TestStripUnsafeLinksBareAfterCut, TestStripUnsafeLinksCutWindow, TestRunTurn, TestTurnIntermediateMessageStripsLinks, TestTurnStripsLinksAcrossTextParts, FuzzStripUnsafeLinks]
 behaviors: [output-unsafe-links]
 ---
 # 送出的每則訊息只放行 https 連結，markdown 圖片一律拿掉

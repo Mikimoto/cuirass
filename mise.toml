@@ -15,6 +15,16 @@ run = [
   "scripts/coverage-floor.sh coverage.out",
 ]
 
+[tasks.fuzz]
+description = "隨機輸入測試:每個 Fuzz 測試輪流跑 FUZZTIME(預設 30s);找到的輸入存在該套件的 testdata/fuzz/"
+# -fuzzminimizetime:預設每個有趣的輸入最多花 60 秒縮小,時間會全耗在那裡、幾乎沒在測
+run = '''
+set -e
+grep -rnoE '^func Fuzz[A-Za-z0-9_]+' --include='*_test.go' internal tests | while IFS=: read -r file _ decl; do
+  go test -tags test,cuirass_internal_test -run '^$' -fuzz "^${decl#func }\$" -fuzztime "${FUZZTIME:-30s}" -fuzzminimizetime 20x "./$(dirname "$file")" </dev/null
+done
+'''
+
 [tasks."test:release"]
 description = "在暫存 repo 驗證 release 的檢查(不碰真正的遠端)"
 run = "scripts/release_test.sh"
