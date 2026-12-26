@@ -104,7 +104,8 @@ func (m *procMeter) sample(stop <-chan struct{}, limit uint64) (total used, err 
 // mergeShared:剛開的程式在 execve 之前可能跟上一代用同一份記憶體(vfork、Go 的 os/exec),這時兩邊的平分數字都是整份。
 // 上一代在群組裡、位址範圍(mm)相同的才可能是,execve 之後位址範圍就不同了。
 // 只 fork 不 execve 的也符合這些,所以還要下面其中一個成立,兩個才只算大的那個:
-//   - 上一代有執行緒在等。機器忙的時候會等好一陣子,最多合併 maxMerge 次。
+//   - 上一代有執行緒在不可中斷的等待。機器忙的時候會等好一陣子,最多合併 maxMerge 次。
+//     分不出是在等子程式還是等磁碟:跑工具的子 process 不可 dump,wchan、syscall 都讀不到。等磁碟時會少算。
 //   - 兩邊的數字幾乎一樣。核心先叫醒上一代才換掉子程式的記憶體,這個空檔裡上一代看起來是閒著的。
 //
 // 一條執行緒同時只能 vfork 一個,所以一條最多合併一個,數字最接近的優先。
