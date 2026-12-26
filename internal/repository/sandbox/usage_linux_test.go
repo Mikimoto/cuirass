@@ -97,10 +97,13 @@ func TestSandboxLinuxOOMScore(t *testing.T) {
 	}
 }
 
+// execLoopMB 要大於工具自己用的,小於它的兩倍:重複算一份就會被停。-race 下用得多,上限另外給。
+var execLoopMB = map[string]int{"execloop": 700, "loadexec": 1000}
+
 // 一直開短命程式的正常工具不能被停,邊開邊配置記憶體也一樣。
 func TestSandboxLinuxExecLoop(t *testing.T) {
 	r := lockedRunner(t)
-	for name, mb := range map[string]int{"execloop": 700, "loadexec": 1000} {
+	for name, mb := range execLoopMB {
 		res := r.Run(context.Background(), usecase.ToolRun{Agent: "ag", Def: entity.ToolDef{Name: name, Effects: entity.EffectsExec}, Ctx: deniedCtx(), MemoryMB: mb, Processes: 64})
 		if res.Failed {
 			t.Errorf("%s:%+v", name, res)
