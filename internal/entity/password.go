@@ -20,7 +20,7 @@ const (
 var (
 	// pwKey 的組:1 鍵名結尾、2 鍵名後的引號、3 分隔符號、4 沒有分隔符號時的空白(只有旗標 --password 值 與 SQL 的 PASSWORD '值' 才算)。
 	// ** 是 markdown 粗體,：是全形冒號。
-	pwKey    = regexp.MustCompile(`(?i)(` + pwName + `)(?:(\\*["'` + "`" + `]\]?)?\??(?:\*\*)?` + pwGap + `(:=|=>|[!=]=?=|=|:|：)(?:\*\*)?` + pwGap + `|(` + pwGap + `))`)
+	pwKey    = regexp.MustCompile(`(?i)(` + pwName + `)(?:((?:\\*["'` + "`" + `]){1,2}\]?)?\??(?:\*\*)?` + pwGap + `(:=|=>|[!=]=?=|=|:|：)(?:\*\*)?` + pwGap + `|(` + pwGap + `))`)
 	pwKeyEnd = regexp.MustCompile(`(?i:` + pwName + `)$`)
 	// pwWord:值是型別、關鍵字或說明文字
 	pwWord = regexp.MustCompile(`^(?i:(?:\||^)[&*]?(?:(?:string|int|boolean)[!?]?|str|SecretStr|bool|integer|number|bytes?|any|object|none|null|nil|undefined|true|false|yes|no|required|optional|empty|unset|is|to|or|and|for|with|the|your|flag|option|must|await|new))+$`)
@@ -29,11 +29,18 @@ var (
 	pwRef = regexp.MustCompile(`^(?:[$:@&*]?(?:\w+\.)*(?:(?:\w*_)?(?i:` + pwName + `|pass|pw)|\w*(?:Password|Passwd|Passphrase|Pwd))|` + pwShell +
 		`|[&*!]{0,2}(?:[a-z]|event|self|this|user|account|opts|options|args|params|req|request|config|cfg|conf|settings|process|form|data|props|state|input|values|credentials|creds|` + pwName + `)(?:\??\.[A-Za-z_]+)+|(?:\w+\.)+(?:value|password_hash))$`)
 	// pwTyped:型別後面接預設值(str | None = "值"、Optional[str] = b"值")。第 1 組是值的引號
-	pwTyped = regexp.MustCompile(`^[\w.&*?\[\], |]{1,100}?= *[bfru]?(\\*["'` + "`" + `])`)
+	pwTyped    = regexp.MustCompile(`^[\w.&*?\[\], |]{1,100}?= *[bfru]?(\\*["'` + "`" + `])`)
+	pwTypeName = regexp.MustCompile(`^[A-Za-z_][\w.]*$`)
+	pwDefault  = regexp.MustCompile(`^ *= *[bfru]?(\\*["'` + "`" + `])`)
 	// pwIdent:括號前面可以有的名稱
 	pwIdent = regexp.MustCompile(`^(?:[&*!]{0,2}\$?[A-Za-z_][\w.]*|%[a-z]\b|\$)?`)
 	// pwTemplate:引號裡整段是範本或 shell 變數
 	pwTemplate = regexp.MustCompile(`^(?:\$?\{\{?[^{}]*\}\}?|\$\([^()]*\)|%[a-z]|<[A-Za-z][\w -]*>|` + pwShell + `)$`)
+	// 括號裡的樣子:pwArg 是參數,pwBrace 是範本或結構,pwTag 是標籤,pwGeneric 是泛型(名稱大寫開頭,<br> 是網頁換行)
+	pwArg     = regexp.MustCompile(`^[(\[](?:[A-Za-z_$.]+[(),\[\]]|\\*["'])`)
+	pwBrace   = regexp.MustCompile(`^\{(?:$|[\s{}"'\\]|[\w.]+[}:])`)
+	pwTag     = regexp.MustCompile(`^</?[A-Za-z][^<>]*>`)
+	pwGeneric = regexp.MustCompile(`^[&*]?[A-Z][A-Za-z_.]*<[&A-Za-z][\w&.<>\[\]]*(?:, *[\w&.<>\[\]]+)*>`)
 	// pwPath:pwd 也是目前目錄
 	pwPath  = regexp.MustCompile(`^(?:[/~.]|[A-Za-z]:\\)`)
 	pwMark1 = regexp.MustCompile(`^\[REDACTED(?::[a-z-]+)?\]`)
@@ -85,7 +92,7 @@ func pwJSON(s string, i, end int, emit func(a, v, b int)) {
 		isKey := next < end && s[next] == ':'
 		if under && !isKey {
 			// json-secret 停在值裡跳脫過的引號,剩下的在這裡一起遮
-			if val := s[a:i]; val != "" && !pwDone.MatchString(val) && !pwTemplate.MatchString(val) {
+			if val := s[a:i]; val != "" && !pwDone.MatchString(val) {
 				emit(a, a, i)
 			}
 			under = false
@@ -183,6 +190,12 @@ func (t pwText) quoted(a, open, v int, q byte, slashes int, keyQuoted, isPwd boo
 			return v
 		}
 	}
+	csv := false // CSV 欄位裡的引號寫兩次:""值""
+	if slashes == 0 && v < t.end {
+		if c, w := t.char(v); c == q && v+w < t.end && isAlnum(t.s[v+w]) {
+			v, csv = v+w, true
+		}
+	}
 	end, next, run := t.end, t.end, 0
 	for i := v; i < t.end; {
 		c, w := t.char(i)
@@ -191,7 +204,7 @@ func (t pwText) quoted(a, open, v int, q byte, slashes int, keyQuoted, isPwd boo
 			break
 		}
 		if c == q && (run == slashes || slashes == 0 && run%2 == 0) {
-			if slashes == 0 && i+w < t.end {
+			if slashes == 0 && !csv && i+w < t.end {
 				if c2, w2 := t.char(i + w); c2 == q { // 連續兩個是跳脫(SQL 的 it''s),或三個引號的字串
 					i += w + w2
 					run = 0
@@ -260,6 +273,10 @@ func (t pwText) bare(a, v int, sep string, isPwd bool) int {
 		return t.typed(a, v, sep)
 	}
 	t.emit(a, v, v+len(val))
+	// 沒見過的型別(SecureString = "值"):兩個都遮
+	if m := pwDefault.FindStringSubmatchIndex(t.s[end:t.end]); m != nil && sep == ":" && pwTypeName.MatchString(val) {
+		return t.value(end, end+m[2], "=", true, false)
+	}
 	return end
 }
 
@@ -275,46 +292,48 @@ func (t pwText) typed(a, v int, sep string) int {
 const pwCodeMax = 300
 
 // isCode:值是函式呼叫、取元素、泛型、結構、串列、標籤、範本或格式符號。要整個像程式碼:
-// 括號成對,後面不能緊接別的字(aB(x9Kz、Summer(2024)! 是密碼)。一行寫不完的呼叫,行尾要是開括號或逗號。
+// 括號成對,後面不能緊接別的字(Summer(2024)! 是密碼)。一行寫不完的呼叫,行尾要是開括號或逗號。
+// 名稱有數字時比較像密碼,括號裡要明顯是參數才算(sha256(raw) 算,aB9(xKz2)、hunter2<br> 不算)。
 func (t pwText) isCode(v int) bool {
 	s := t.s[v:min(t.end, v+pwCodeMax)]
 	i := pwIdent.FindStringIndex(s)[1]
+	name, template := s[:i], i == 0 || s[0] == '$' && i == 1
 	if s[0] == '%' && i > 0 {
-		return true
+		return pwCodeEnds(s[i:], true)
 	}
 	if i == len(s) || strings.IndexByte("([{<", s[i]) < 0 || strings.HasPrefix(s[i:], "[REDACTED") {
 		return false
 	}
-	tag := i == 0 && s[0] == '<'
-	if s[i] == '<' && !(i+1 < len(s) && (isAlpha(s[i+1]) || tag && s[i+1] == '/')) {
+	digits := strings.ContainsAny(name, "0123456789")
+	switch {
+	case digits && !pwArg.MatchString(s[i:]),
+		s[i] == '{' && name != "$" && !pwBrace.MatchString(s[i:]),
+		s[i] == '<' && template && !pwTag.MatchString(s[i:]),
+		s[i] == '<' && !template && !pwGeneric.MatchString(s):
 		return false
 	}
 	depth := 0
-	for j := i; j < len(s); j++ {
+	for j := i; j < len(s) && s[j] != '\n'; j++ {
 		switch s[j] {
 		case '(', '[', '{', '<':
 			depth++
 		case ')', ']', '}', '>':
 			depth--
-		case ' ':
-			if s[i] == '<' && !tag && s[j-1] != ',' {
-				return false
-			}
-		case '\n':
-			return false
 		}
 		if depth == 0 {
-			s = s[j+1:]
-			return s == "" || s[0] <= ' ' || strings.IndexByte("\"'`\\,;:.()[]{}<>+|&@/?=", s[0]) >= 0 || strings.HasSuffix(t.s[v:v+j+1], "[]")
+			return s[i:j+1] == "[]" || pwCodeEnds(s[j+1:], template)
 		}
 	}
 	if nl := strings.Index(s, `\n`); t.inJSON && nl >= 0 {
 		s = s[:nl]
 	}
 	s = strings.TrimRight(s, " \t\r")
-	return strings.IndexByte("([{,", s[len(s)-1]) >= 0
+	return !digits && strings.IndexByte("([{,", s[len(s)-1]) >= 0
 }
 
-func isAlpha(c byte) bool { return c != '_' && isWord(rune(c)) && !isDigit(rune(c)) }
+// pwCodeEnds:程式碼後面接得上 s。範本後面還可以是網址的一部分({pw}@host)。
+func pwCodeEnds(s string, template bool) bool {
+	return s == "" || s[0] <= ' ' || strings.IndexByte("\"'`\\,;:.()[]{}<>+|", s[0]) >= 0 || template && strings.IndexByte("@&/?=", s[0]) >= 0
+}
 
 func isAlnum(c byte) bool { return c != '_' && isWord(rune(c)) }

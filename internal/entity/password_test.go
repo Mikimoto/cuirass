@@ -58,6 +58,16 @@ func TestRedactPassword(t *testing.T) {
 		{"password: §", "{abc}Secret9"},
 		{"user: bob | password: § | role = 'admin'", "hunter2"},
 		{"password: §", "New!"},
+		{"password: §)", "Passw0rd(1"},
+		{"password: §", "hunter2("},
+		{"password: §}", "{Secret9!x"},
+		{"password: §", "aB(x)@9z"},
+		{"password: §", "%a!Kz9xQ"},
+		{"password: §]", "hunter2[1"},
+		{"password: §,", "Kx9(vQ2z"},
+		{"password: §", "Winter{x"},
+		{"1,\"password: \"\"§\"\"\",x", "hunter2"},
+		{"\"{\"\"password\"\":\"\"§\"\"}\"", "hunter2"},
 		{"password: str = b'§'", "hunter2"},
 		{"DB_PASSWORD: &str = '§';", "hunter2"},
 		{"let password: String? = '§'", "hunter2"},
@@ -151,6 +161,12 @@ func TestRedactPasswordStructure(t *testing.T) {
 			t.Errorf("%s:\n  得到 %s\n  預期 %s", c[0], got, c[1])
 		}
 	}
+	// 網頁換行與沒見過的型別:多遮一點,密碼不留
+	for _, in := range []string{"Password: hunter2<br>", "<p>Password: hunter2</p>", "Password: changeme<br><br>Thanks changeme2", "password: SecureString = \"hunter2\"", "password: pydantic.SecretStr = \"hunter2\"", `{"passphrase":"${hunter2}"}`} {
+		if got := Redact(in); strings.Contains(got, "hunter2") || strings.Contains(got, "changeme<") {
+			t.Errorf("%q 留下 %q", in, got)
+		}
+	}
 	// 設定金鑰是值的一部分:整個值都不留
 	if got, _ := RedactWith("password: abc-cfgkey-def", SecretReplacer([]string{"cfgkey"})); strings.Contains(got, "abc") || strings.Contains(got, "def") {
 		t.Errorf("留下 %q", got)
@@ -196,7 +212,7 @@ func TestRedactPasswordRandom(t *testing.T) {
 
 func TestRedactPasswordLinear(t *testing.T) {
 	const size = 400_000
-	for _, unit := range []string{"password", "password ", "password=", "password:\"", "password: 'a", "--password ", ")", ",", "]}", "[REDACTED]", "[REDACTED)", "password: str=", "password=f(a", "password=''", "password: a[]", "password=(", "password: Aa ", "password: a|", "password: a[", "password=a[b", "password=(a", "password=a<b ", "password: a.", "password '", "password=f(", "password=<a ", "password: str ", "password=\\", "pwd", "pwd=\"\"", "-", " ", "password\\\\"} {
+	for _, unit := range []string{"password", "password ", "password=", "password:\"", "password: 'a", "--password ", ")", ",", "]}", "[REDACTED]", "[REDACTED)", "password: str=", "password: A<b", "password=\"\"a", "password: a =", "password: {a:", "password=f(a", "password=''", "password: a[]", "password=(", "password: Aa ", "password: a|", "password: a[", "password=a[b", "password=(a", "password=a<b ", "password: a.", "password '", "password=f(", "password=<a ", "password: str ", "password=\\", "pwd", "pwd=\"\"", "-", " ", "password\\\\"} {
 		body := "password: " + strings.Repeat(unit, size/len(unit))
 		b, _ := json.Marshal(body)
 		mark := "password: x[REDACTED:" + strings.Repeat("a", size/2) + strings.Repeat(")", size/2)
