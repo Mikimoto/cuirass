@@ -161,14 +161,19 @@ func (t pwText) char(i int) (byte, int) {
 	}
 }
 
+// skipPrefix 跳過引號前的字串字首,沒有就回傳 v。
+func (t pwText) skipPrefix(v int) int {
+	if pwString.MatchString(t.s[v:t.end]) {
+		for isWord(rune(t.s[v])) {
+			v++
+		}
+	}
+	return v
+}
+
 // value 處理從 v 開始的值,回傳接著從哪裡找。
 func (t pwText) value(a, v int, sep string, keyQuoted, isPwd bool) int {
-	i, slashes := v, 0
-	prefix := pwString.MatchString(t.s[v:t.end])
-	for prefix && isWord(rune(t.s[i])) {
-		i++
-	}
-	prefix = i > v
+	i, slashes := t.skipPrefix(v), 0
 	for i < t.end {
 		c, w := t.char(i)
 		if c == '\\' {
@@ -177,14 +182,18 @@ func (t pwText) value(a, v int, sep string, keyQuoted, isPwd bool) int {
 			continue
 		}
 		if c == '"' || c == '\'' || c == '`' {
+			prefix := isWord(rune(t.s[v]))
 			if prefix && !keyQuoted && t.isPromptEnd(a, i+w, slashes) {
 				break // echo "password: b" 的引號是外層字串的結尾,b 是密碼
 			}
 			next := t.quoted(a, v, i+w, c, slashes, keyQuoted, isPwd)
-			if prefix && next < t.end && isAlnum(t.s[next]) { // b"值"b"值"、u'ab'cd:緊接的字也是值
-				return t.value(next, next, sep, true, false)
+			if !prefix || next == t.end || !isAlnum(t.s[next]) {
+				return next
 			}
-			return next
+			// b"值"b"值"、u'ab'cd:緊接的字也是值。不用遞迴:內容很長時會用完 stack
+			a, v, keyQuoted, isPwd = next, next, true, false
+			i, slashes = t.skipPrefix(v), 0
+			continue
 		}
 		break
 	}

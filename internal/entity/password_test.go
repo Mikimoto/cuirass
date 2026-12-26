@@ -5,6 +5,7 @@ package entity
 import (
 	"encoding/json"
 	"math/rand/v2"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -202,6 +203,14 @@ func TestRedactPasswordGlued(t *testing.T) {
 		if err := json.Unmarshal([]byte(Redact(string(b))), &m); err != nil || m["out"] != want {
 			t.Errorf("JSON %s:\n  得到 %q(%v)\n  預期 %q", b, m["out"], err, want)
 		}
+	}
+}
+
+func TestRedactPasswordGluedStack(t *testing.T) {
+	defer debug.SetMaxStack(debug.SetMaxStack(1 << 20)) // 用遞迴寫會超過 1 MB,整個程式中止
+	in := "password=" + strings.Repeat("b'a'", 100_000)
+	if got := Redact(in); strings.Contains(got, "'a'") {
+		t.Error("後面的值沒有遮")
 	}
 }
 
