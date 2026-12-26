@@ -185,6 +185,26 @@ func TestRedactPasswordKeeps(t *testing.T) {
 	}
 }
 
+// 有字首的引號後面緊接的字也是值的一部分。
+func TestRedactPasswordGlued(t *testing.T) {
+	for in, want := range map[string]string{
+		`password = b"abc"b"!def" x`:  `password = b"` + pwMark + `"b"` + pwMark + `" x`,
+		`password: u'Kq'8x! y`:        `password: u'` + pwMark + `'` + pwMark + ` y`,
+		`--password r"ab"cd ef`:       `--password r"` + pwMark + `"` + pwMark + ` ef`,
+		`password: str = b"ab"r"cd"`:  `password: str = b"` + pwMark + `"r"` + pwMark + `"`,
+		`password = b"ab".decode() x`: `password = b"` + pwMark + `".decode() x`,
+	} {
+		if got := Redact(in); got != want {
+			t.Errorf("%q:\n  得到 %q\n  預期 %q", in, got, want)
+		}
+		b, _ := Stringify(map[string]string{"out": in})
+		var m map[string]string
+		if err := json.Unmarshal([]byte(Redact(string(b))), &m); err != nil || m["out"] != want {
+			t.Errorf("JSON %s:\n  得到 %q(%v)\n  預期 %q", b, m["out"], err, want)
+		}
+	}
+}
+
 func TestRedactPasswordStructure(t *testing.T) {
 	for _, c := range [][2]string{
 		// JSON 字串以提示文字結尾:不能吃掉結構
@@ -258,7 +278,7 @@ func TestRedactPasswordRandom(t *testing.T) {
 
 func TestRedactPasswordLinear(t *testing.T) {
 	const size = 400_000
-	for _, unit := range []string{"password::", "password:", "$password:", "password->", "a.password:", "password=>", "password", "password ", "password=", "password:\"", "password: 'a", "--password ", ")", ",", "]}", "[REDACTED]", "[REDACTED)", "password: str=", "password: A<b", "password=\"\"a", "password: a =", "password: {a:", "password=f(a", "password=''", "password=b'", "password=b' ", "password: str=Rb\"", "password: a[]", "password=(", "password: Aa ", "password: a|", "password: a[", "password=a[b", "password=(a", "password=a<b ", "password: a.", "password '", "password=f(", "password=<a ", "password: str ", "password: str\t", "'s password: ' ", "password=\\", "pwd", "pwd=\"\"", "-", " ", "password\\\\"} {
+	for _, unit := range []string{"password::", "password:", "$password:", "password->", "a.password:", "password=>", "password", "password ", "password=", "password:\"", "password: 'a", "--password ", ")", ",", "]}", "[REDACTED]", "[REDACTED)", "password: str=", "password: A<b", "password=\"\"a", "password: a =", "password: {a:", "password=f(a", "password=''", "password=b'", "b'a'", "password=b'a'b'a'", "password=b'a'", "password=b' ", "password: str=Rb\"", "password: a[]", "password=(", "password: Aa ", "password: a|", "password: a[", "password=a[b", "password=(a", "password=a<b ", "password: a.", "password '", "password=f(", "password=<a ", "password: str ", "password: str\t", "'s password: ' ", "password=\\", "pwd", "pwd=\"\"", "-", " ", "password\\\\"} {
 		body := "password: " + strings.Repeat(unit, size/len(unit))
 		b, _ := json.Marshal(body)
 		mark := "password: x[REDACTED:" + strings.Repeat("a", size/2) + strings.Repeat(")", size/2)

@@ -31,11 +31,11 @@ var (
 	// 或程式常見物件的屬性(e.target.value)。correct.horse 不算:密碼也會用點隔開
 	pwRef = regexp.MustCompile(`^(?:[$:@&*]?(?:\w+(?:\.|->|::))*(?:(?:\w*_)?(?i:` + pwName + `|pass|pw)|\w*(?:Password|Passwd|Passphrase|Pwd))|` + pwShell +
 		`|[&*!]{0,2}(?:[a-z]|event|self|this|user|account|opts|options|args|params|req|request|config|cfg|conf|settings|process|form|data|props|state|input|values|credentials|creds|` + pwName + `)(?:(?:\??\.|->)[A-Za-z_]+)+|(?:\w+\.)+(?:value|password_hash))$`)
-	// pwTyped:型別後面接預設值(str | None = "值"、Optional[str] = b"值")。第 1 組是值的引號
-	pwTyped    = regexp.MustCompile(`^(?:[\w.&*?\[\], |\t]|\\t){1,100}?=` + pwGap + pwPrefix + `(\\*["'` + "`" + `])`)
+	// pwTyped:型別後面接預設值(str | None = "值"、Optional[str] = b"值")。第 1 組從值的字首或引號開始
+	pwTyped    = regexp.MustCompile(`^(?:[\w.&*?\[\], |\t]|\\t){1,100}?=` + pwGap + `(` + pwPrefix + `\\*["'` + "`" + `])`)
 	pwString   = regexp.MustCompile(`^` + pwPrefix + `\\*["'` + "`" + `]`)
 	pwTypeName = regexp.MustCompile(`^[A-Za-z_][\w.]*$`)
-	pwDefault  = regexp.MustCompile(`^` + pwGap + `=` + pwGap + pwPrefix + `(\\*["'` + "`" + `])`)
+	pwDefault  = regexp.MustCompile(`^` + pwGap + `=` + pwGap + `(` + pwPrefix + `\\*["'` + "`" + `])`)
 	// pwIdent:括號前面可以有的名稱
 	pwIdent = regexp.MustCompile(`^(?:[&*!]{0,2}\$?[A-Za-z_](?:[\w.]|->|::)*|%[a-z]\b|\$)?`)
 	// pwTemplate:引號裡整段是範本或 shell 變數
@@ -180,7 +180,11 @@ func (t pwText) value(a, v int, sep string, keyQuoted, isPwd bool) int {
 			if prefix && !keyQuoted && t.isPromptEnd(a, i+w, slashes) {
 				break // echo "password: b" 的引號是外層字串的結尾,b 是密碼
 			}
-			return t.quoted(a, v, i+w, c, slashes, keyQuoted, isPwd)
+			next := t.quoted(a, v, i+w, c, slashes, keyQuoted, isPwd)
+			if prefix && next < t.end && isAlnum(t.s[next]) { // b"值"b"值"、u'ab'cd:緊接的字也是值
+				return t.value(next, next, sep, true, false)
+			}
+			return next
 		}
 		break
 	}
