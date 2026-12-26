@@ -213,6 +213,8 @@ var defaultRedactPatterns = []RedactPattern{
 	// (?:_…)*:token 黏著 token 時,前一個會吃掉後一個的 ghp,剩下的 _… 也要遮
 	NewRedactPattern("github-token", `gh[pousr]_[A-Za-z0-9]{36,}(?:_[A-Za-z0-9]{36,})*`, "[REDACTED:api-key]"),
 	NewRedactPattern("aws-access-key-id", `AKIA[0-9A-Z]{16}`, "[REDACTED:api-key]"),
+	// password: 值。排在最後,只會比上面的規則多遮
+	{Name: "password", Replace: "$1[REDACTED:password]", rule: lookRule{find: findPassword}},
 }
 
 // RedactCount 是純函式:依序套用 patterns 後回傳新字串與命中筆數。nil = 預設規則,再加上整行遮(authLines)。
