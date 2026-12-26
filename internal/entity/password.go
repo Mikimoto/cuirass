@@ -12,6 +12,7 @@ import (
 
 const (
 	pwName  = `password|passwd|passphrase|pwd`
+	pwType  = `[A-Za-z_][\w.]{0,40}(?:\[[\w., |\[\]]{0,60}\])?`
 	pwShell = `\$(?:[A-Z_][A-Z0-9_]*|\d)`
 	// pwGap 是 jsWS 去掉 \n、\r,加上 JSON 跳脫的 tab
 	pwGap = `(?:[\t\v\f \x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}]|\\t)*`
@@ -23,12 +24,17 @@ var (
 	pwKey = regexp.MustCompile(`(?i)(` + pwName + `)(?:(\\*["'` + "`" + `]\]?)?\??(?:\*\*)?` + pwGap + `(:=|=>|[!=]=?=|=|:|：)(?:\*\*)?` + pwGap + `|(` + pwGap + `))`)
 	// pwWord:值是型別、關鍵字或說明文字
 	pwWord = regexp.MustCompile(`^(?i:(?:\||^)[&*]?(?:str|string|SecretStr|bool|boolean|int|integer|number|bytes?|any|object|none|null|nil|undefined|true|false|yes|no|required|optional|empty|unset|is|to|or|and|for|with|the|your|flag|option|must|await|new)[!?]?)+$`)
-	// pwRef:值是另一個放密碼的變數(new_password、newPassword、$DB_PASSWORD、:password)、shell 變數,或一串屬性(e.target.value)
-	pwRef = regexp.MustCompile(`^(?:[$:@&*]?(?:\w+\.)*(?:(?:\w*_)?(?i:` + pwName + `|pass|pw)|\w*(?:Password|Passwd|Passphrase|Pwd))|` + pwShell + `|[&*!]?[A-Za-z_]+(?:\??\.[A-Za-z_]+)+)$`)
-	// pwCode:值的開頭是函式呼叫、取元素、泛型、結構、串列、標籤、範本或格式符號。名稱有數字的不算:aB3(x9 比較像密碼
-	pwCode = regexp.MustCompile(`^(?:[&*]?[A-Za-z_][A-Za-z_.]*[(\[{<]|[(<]|\[(?:[^R]|R[^E]|$)|\$[({]|\{\{|\{[\w.]*\}|%[a-z]\b)`)
-	// pwTyped:有型別的預設值(password: Optional[str] = "值")。第 1 組是值的引號
-	pwTyped = regexp.MustCompile(`^(?:(?i:str|string)\b|[A-Z]\w*)[\w.\[\] |]{0,60}= *(\\*["'` + "`" + `])`)
+	// pwRef:值是另一個放密碼的變數(new_password、newPassword、$DB_PASSWORD、:password)、shell 變數,
+	// 或程式常見物件的屬性(e.target.value)。correct.horse 不算:密碼也會用點隔開
+	pwRef = regexp.MustCompile(`^(?:[$:@&*]?(?:\w+\.)*(?:(?:\w*_)?(?i:` + pwName + `|pass|pw)|\w*(?:Password|Passwd|Passphrase|Pwd))|` + pwShell +
+		`|[&*!]{0,2}(?:[a-z]|event|self|this|user|account|opts|options|args|params|req|request|config|cfg|conf|settings|process|form|data|props|state|input|values|credentials|creds|` + pwName + `)(?:\??\.[A-Za-z_]+)+|(?:\w+\.)+(?:value|password_hash))$`)
+	// pwCode:值的開頭是函式呼叫、取元素、泛型、結構、串列、標籤、範本或格式符號。
+	// 括號裡也要像程式碼才算,aB(x9Kz、Xk<9v 比較像密碼
+	pwCode = regexp.MustCompile(`^(?:[&*!]{0,2}[A-Za-z_][A-Za-z_.]*(?:\((?:$|[\s)"'\\]|[\w.&*]*[(),])|\[(?:["'\\]|[\w., \[]*\])|<[\w&., \[\]<]*>|\{(?:$|[\s}]))` +
+		`|\([\w.&*"' ]*[,)]|<(?:$|/?[A-Za-z][\w -]*[>\s])|\[(?:\]|["'\\]|[\w.]*[a-z0-9_][,\]])|\$[({]|\{\{|\{[\w.]*\}|%[a-z]\b)`)
+	// pwTyped:有型別的預設值(password: Optional[str] = "值")。第 1 組是值的引號。
+	// 型別之間只能是 |:password: Hunter2 user = "bob" 的 Hunter2 不是型別
+	pwTyped = regexp.MustCompile(`^` + pwType + `(?: *\| *` + pwType + `){0,4} *= *(\\*["'` + "`" + `])`)
 	// pwTemplate:引號裡整段是範本或 shell 變數
 	pwTemplate = regexp.MustCompile(`^(?:\$?\{\{?[^{}]*\}\}?|\$\([^()]*\)|%[a-z]|<[A-Za-z][\w -]*>|` + pwShell + `)$`)
 	// pwPath:pwd 也是目前目錄
@@ -138,8 +144,8 @@ func (t pwText) value(a, v int, sep string, keyQuoted, isPwd bool) int {
 		}
 		break
 	}
-	// 比較(password == other)與箭頭函式(password => …):只有引號裡的值才算
-	if v == t.end || strings.HasPrefix(sep, "!") || strings.HasPrefix(sep, "==") || sep == "=>" && !keyQuoted {
+	// 比較(password == other)只有引號裡的值才算
+	if v == t.end || strings.HasPrefix(sep, "!") || strings.HasPrefix(sep, "==") {
 		return v
 	}
 	if m := pwTyped.FindStringSubmatchIndex(t.s[v:t.end]); m != nil && sep == ":" {

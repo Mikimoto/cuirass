@@ -39,6 +39,17 @@ func TestRedactPassword(t *testing.T) {
 		{"ALTER USER bob WITH PASSWORD '§';", "hunter2"},
 		{"connect(password=§)", "admin"},
 		{"password: §", "changeme"},
+		// 自動安全檢查找到的:值像程式碼,但不是
+		{"password: § user = 'bob'", "Hunter2"},
+		{"password: §", "aB(xKz"},
+		{"password: §", "Xk<vq"},
+		{"password: §", "aB[xKz"},
+		{"password: §", "aB{xKz"},
+		{"password: §", "(xKz9"},
+		{"password: §", "<xKz9"},
+		{"password: §", "[xKz9"},
+		{"password => §", "hunter2"},
+		{"password: §", "correct.horse.battery.staple"},
 		{"passphrase: §", "hunter2"},
 		{"MYSQL_PWD: §", "hunter2"},
 		{"**Password:** §", "hunter2"},
@@ -89,7 +100,7 @@ func TestRedactPasswordKeeps(t *testing.T) {
 		"--password string   login password", "--password PASSWORD", "use --password to log in", "add_argument('--password', help='x')",
 		"PWD=/Users/me", "pwd: ~/src", "OLDPWD=/tmp", "pwd := os.Getwd()", "Password: &opts.Password,", "password := []byte(x)", "passwd := Data{",
 		"def f(password=None):", "<label>Password:</label>", "password = (a, b)", `"password": ["This field is required."]`, "password: []byte", "password: Option<String>,", "password: &str,",
-		`mysql --password="$MYSQL_PW" x`, "password=\"$1\"", "password=$1", "setState({ password: e.target.value })", "password = user.password_hash", "password = await getPassword()", "password: new FormControl('')", "password => password.length >= 8", "'password ' + x + 'y'", `<input type="password" name="x">`,
+		`mysql --password="$MYSQL_PW" x`, "password=\"$1\"", "password=$1", "setState({ password: e.target.value })", "password = user.password_hash", "password = await getPassword()", "password: new FormControl('')", "password => password.length >= 8", "password => !password.trim()", "password => {", "password: List[str]", "Password: &Data{}", "password = <T>(x: T)", "password = foo(a, b)", "password = form.fields.value,", "'password ' + x + 'y'", `<input type="password" name="x">`,
 	} {
 		if got, n := RedactCount(in, nil); got != in || n != 0 {
 			t.Errorf("%q 被改成 %q(%d 筆)", in, got, n)
@@ -170,7 +181,7 @@ func TestRedactPasswordRandom(t *testing.T) {
 
 func TestRedactPasswordLinear(t *testing.T) {
 	const size = 400_000
-	for _, unit := range []string{"password", "password ", "password=", "password:\"", "password: 'a", "--password ", ")", ",", "]}", "[REDACTED]", "[REDACTED)", "password=(", "password: Aa ", "password '", "password=f(", "password=<a ", "password: str ", "password=\\", "pwd", "pwd=\"\"", "-", " ", "password\\\\"} {
+	for _, unit := range []string{"password", "password ", "password=", "password:\"", "password: 'a", "--password ", ")", ",", "]}", "[REDACTED]", "[REDACTED)", "password=(", "password: Aa ", "password: a|", "password: a[", "password=a[b", "password=(a", "password=a<b ", "password: a.", "password '", "password=f(", "password=<a ", "password: str ", "password=\\", "pwd", "pwd=\"\"", "-", " ", "password\\\\"} {
 		body := "password: " + strings.Repeat(unit, size/len(unit))
 		b, _ := json.Marshal(body)
 		for _, s := range []string{body, string(b)} {
