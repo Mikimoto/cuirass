@@ -102,7 +102,7 @@ func TestReadRegions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u, err := newMeter(os.Getpid()).sample(nil, 1); err != nil || u.mem < own/2 {
+	if u, err := newMeter(os.Getpid()).sample(nil, 1, 1); err != nil || u.mem < own/2 {
 		t.Fatalf("低於自己的 footprint %d:%+v %v", own, u, err)
 	}
 }

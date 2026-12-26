@@ -40,12 +40,15 @@ func canMeasure() error {
 // 結果不低於單一 process 自己的數字(top):剛 fork 的程式分走一份、
 // 量到一半就結束、一直換程式拿著同一塊記憶體時,平分的數字會偏低。
 // 代價是自己把同一塊共享記憶體對應到好幾個位址時,核心每個位址各算一次,會多算。
-func (m *procMeter) sample(stop <-chan struct{}, limit uint64) (total used, err error) {
+func (m *procMeter) sample(stop <-chan struct{}, limit uint64, maxProcs int) (total used, err error) {
 	all, err := m.members(stop)
 	if err != nil {
 		return total, err
 	}
 	total.procs = len(all)
+	if total.procs > maxProcs {
+		return total, nil
+	}
 	now := make(map[int]int, len(all))
 	use := make(map[int]usage, len(all))
 	top := uint64(0)
