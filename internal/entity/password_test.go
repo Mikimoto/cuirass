@@ -51,6 +51,12 @@ func TestRedactPassword(t *testing.T) {
 		{"password => §", "hunter2"},
 		{"[password] => §", "hunter2"},
 		{"[Password]: §", "hunter2"},
+		{"password: §", "!@#$%^&*"},
+		{"--password §", "!!!!"},
+		{"password: §]", "abc(def"},
+		{"password: str= '§'", "hunter2"},
+		{"password: str='§'", "!x"},
+		{"password: str|None= '§'", "hunter2"},
 		{"config[:password] = '§'", "hunter2"},
 		{"user[password]=§", "hunter2"},
 		{"\"password: §\"", "c2VjcmV0cGE="},
@@ -127,7 +133,7 @@ func TestRedactPasswordKeeps(t *testing.T) {
 		"--password string   login password", "--password PASSWORD", "use --password to log in", "add_argument('--password', help='x')",
 		"PWD=/Users/me", "pwd: ~/src", "OLDPWD=/tmp", "pwd := os.Getwd()", "Password: &opts.Password,", "password := []byte(x)", "passwd := Data{",
 		"def f(password=None):", "<label>Password:</label>", "password = (a, b)", `"password": ["This field is required."]`, "password: []byte", "password: Option<String>,", "password: &str,",
-		`mysql --password="$MYSQL_PW" x`, "password=\"$1\"", "password=$1", "setState({ password: e.target.value })", "password = user.password_hash", "password = await getPassword()", "password: new FormControl('')", "password => password.length >= 8", "password => !password.trim()", "password => {", "$password = md5($_POST['password']);", "password = sha256(raw)", "password = base64.b64encode(x)", "password = generate_password(length=12)", "password = fn(a + b)", "password = params[:password]", "'password' => $this->password,", "$user->password = $request->password;", "password = args->password;", "'password' => bcrypt($request->password),", "password = $request->get('x')", "password: items.map(x => x.y)", "'password' => Hash::make($request->password),", "let password = env::var(\"DB_PASSWORD\")?;", "const char* password = std::getenv(\"P\");", "password = Config::password;", "[forgot password]: https://x/reset", "[password]: /reset", "[password]", "[password] x", "password]", "--password '$password'", "password = foo(\n  a)", "password: Map<string, string>", "url = `u:password={pw}@h`", "password: List[str]", "Password: &Data{}", "password = <T>(x: T)", "password = foo(a, b)", "password = form.fields.value,", "'password ' + x + 'y'", `<input type="password" name="x">`,
+		`mysql --password="$MYSQL_PW" x`, "password=\"$1\"", "password=$1", "setState({ password: e.target.value })", "password = user.password_hash", "password = await getPassword()", "password: new FormControl('')", "password => password.length >= 8", "password => !password.trim()", "password => {", "$password = md5($_POST['password']);", "password = sha256(raw)", "password = base64.b64encode(x)", "password = generate_password(length=12)", "password = fn(a + b)", "password = params[:password]", "'password' => $this->password,", "$user->password = $request->password;", "password = args->password;", "'password' => bcrypt($request->password),", "password = $request->get('x')", "password: items.map(x => x.y)", "'password' => Hash::make($request->password),", "let password = env::var(\"DB_PASSWORD\")?;", "const char* password = std::getenv(\"P\");", "password = Config::password;", "[forgot password]: https://x/reset", "[password]: /reset", "[password]", "[password] x", "password]", "password: <%= ENV['P'] %>", "password: ****", "password=$@ ", "password = re.compile('[^)]+')", "password = f(a > b)", "password = f(\")]\", x)", "--password '$password'", "password = foo(\n  a)", "password: Map<string, string>", "url = `u:password={pw}@h`", "password: List[str]", "Password: &Data{}", "password = <T>(x: T)", "password = foo(a, b)", "password = form.fields.value,", "'password ' + x + 'y'", `<input type="password" name="x">`,
 	} {
 		if got, n := RedactCount(in, nil); got != in || n != 0 {
 			t.Errorf("%q 被改成 %q(%d 筆)", in, got, n)
@@ -216,7 +222,7 @@ func TestRedactPasswordRandom(t *testing.T) {
 
 func TestRedactPasswordLinear(t *testing.T) {
 	const size = 400_000
-	for _, unit := range []string{"password", "password ", "password=", "password:\"", "password: 'a", "--password ", ")", ",", "]}", "[REDACTED]", "[REDACTED)", "password: str=", "password: A<b", "password=\"\"a", "password: a =", "password: {a:", "password=f(a", "password=''", "password: a[]", "password=(", "password: Aa ", "password: a|", "password: a[", "password=a[b", "password=(a", "password=a<b ", "password: a.", "password '", "password=f(", "password=<a ", "password: str ", "password=\\", "pwd", "pwd=\"\"", "-", " ", "password\\\\"} {
+	for _, unit := range []string{"password::", "password:", "$password:", "password->", "a.password:", "password=>", "password", "password ", "password=", "password:\"", "password: 'a", "--password ", ")", ",", "]}", "[REDACTED]", "[REDACTED)", "password: str=", "password: A<b", "password=\"\"a", "password: a =", "password: {a:", "password=f(a", "password=''", "password: a[]", "password=(", "password: Aa ", "password: a|", "password: a[", "password=a[b", "password=(a", "password=a<b ", "password: a.", "password '", "password=f(", "password=<a ", "password: str ", "password=\\", "pwd", "pwd=\"\"", "-", " ", "password\\\\"} {
 		body := "password: " + strings.Repeat(unit, size/len(unit))
 		b, _ := json.Marshal(body)
 		mark := "password: x[REDACTED:" + strings.Repeat("a", size/2) + strings.Repeat(")", size/2)

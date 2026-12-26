@@ -269,18 +269,32 @@ func (t pwText) bare(a, v int, sep string, isPwd bool) int {
 		val = val[:len(val)-1]
 	}
 	hasText := strings.ContainsFunc(val, func(r rune) bool { return r >= 0x80 || r != '_' && isWord(r) })
-	if !hasText || pwDone.MatchString(val) {
+	// 全是符號的密碼(!@#$%^&*)。***、...、$@、<%= 是佔位或程式碼
+	symbols := len(val) >= 3 && strings.ContainsAny(val, "!@#$%^&") && !strings.HasPrefix(val, "<%")
+	if !hasText && !symbols || pwDone.MatchString(val) {
 		return max(end, v)
 	}
-	if pwWord.MatchString(val) || pwRef.MatchString(val) {
+	// 太長的不是變數名。不限長度的話,password::password::… 每個鍵名都要重掃後面整段
+	if end-v <= pwCodeMax && (pwWord.MatchString(val) || pwRef.MatchString(val)) {
 		return t.typed(a, v, sep)
 	}
-	t.emit(a, v, v+len(val))
-	// 沒見過的型別(SecureString = "值"):兩個都遮
-	if m := pwDefault.FindStringSubmatchIndex(t.s[end:t.end]); m != nil && sep == ":" && pwTypeName.MatchString(val) {
-		return t.value(end, end+m[2], "=", true, false)
+	// 型別後面的預設值。str= "值" 只遮值;沒見過的型別(SecureString = "值")兩個都遮
+	name, eq := val, end
+	if n, ok := strings.CutSuffix(val, "="); ok && v+len(val) == end {
+		name, eq = n, end-1
 	}
-	return end
+	known := eq < end && pwWord.MatchString(name)
+	m := pwDefault.FindStringSubmatchIndex(t.s[eq:t.end])
+	if sep != ":" || !known && !(eq == end && pwTypeName.MatchString(name)) && (eq == end || m != nil && m[2] < 2) {
+		m = nil
+	}
+	if m == nil || !known {
+		t.emit(a, v, v+len(val))
+	}
+	if m == nil {
+		return end
+	}
+	return t.value(end, eq+m[2], "=", eq == end, false)
 }
 
 // typed:沒遮的值是型別時,後面的預設值才是密碼。沒有就從 v 接著找:值裡可能還有鍵名(password => password === "值")。
@@ -315,25 +329,47 @@ func (t pwText) isCode(v int) bool {
 		s[i] == '<' && !template && (!pwGeneric.MatchString(s) || len(s) > i+2 && strings.EqualFold(s[i:i+3], "<br")):
 		return false
 	}
-	depth := 0
-	for j := i; j < len(s) && s[j] != '\n'; j++ {
-		switch s[j] {
-		case '(', '[', '{', '<':
-			depth++
-		case ')', ']', '}', '>':
-			if s[j] != '>' || s[j-1] != '-' && s[j-1] != '=' { // -> 與 => 不是括號
-				depth--
+	angle := s[i] == '<' // 只有泛型與標籤的 < > 是括號,f(a > b) 不是
+	var open []byte      // 還沒關的括號,要用哪個字關
+	var str, prev byte   // 字串裡的括號不算
+	for j := v + i; j < v+len(s); {
+		c, w := t.char(j)
+		if c == '\n' {
+			break
+		}
+		j += w
+		switch {
+		case str != 0:
+			if c == '\\' && j < t.end {
+				_, w = t.char(j)
+				j += w
+			} else if c == str {
+				str = 0
+			}
+		case c == '"' || c == '\'' || c == '`':
+			str = c
+		case c == '(':
+			open = append(open, ')')
+		case c == '[' || c == '{':
+			open = append(open, c+2)
+		case c == '<' && angle:
+			open = append(open, '>')
+		case c == ')' || c == ']' || c == '}' || c == '>' && angle && prev != '-' && prev != '=': // -> 與 => 不是括號
+			if c != open[len(open)-1] {
+				return false
+			}
+			if open = open[:len(open)-1]; len(open) == 0 {
+				rest := t.s[min(j, v+len(s)) : v+len(s)]
+				return s[i:len(s)-len(rest)] == "[]" || pwCodeEnds(rest, template)
 			}
 		}
-		if depth == 0 {
-			return s[i:j+1] == "[]" || pwCodeEnds(s[j+1:], template)
-		}
+		prev = c
 	}
 	if nl := strings.Index(s, `\n`); t.inJSON && nl >= 0 {
 		s = s[:nl]
 	}
 	s = strings.TrimRight(s, " \t\r")
-	return !digits && strings.IndexByte("([{,", s[len(s)-1]) >= 0
+	return !digits && str == 0 && strings.IndexByte("([{,", s[len(s)-1]) >= 0
 }
 
 // pwCodeEnds:程式碼後面接得上 s。範本後面還可以是網址的一部分({pw}@host)。
