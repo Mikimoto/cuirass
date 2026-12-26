@@ -32,6 +32,8 @@ type LimitsOptions struct {
 	ConsentTimeoutMs     *int
 	ToolTimeoutMs        *int
 	HostCallsPerTool     *int
+	ToolMemoryMB         *int
+	ToolProcesses        *int
 }
 
 // PolicyOptions 是 entity.Policy 的全選填版。
@@ -282,6 +284,8 @@ func checkLimits(l LimitsOptions) (entity.Limits, error) {
 		{"consentTimeoutMs", l.ConsentTimeoutMs, d.ConsentTimeoutMs, &out.ConsentTimeoutMs},
 		{"toolTimeoutMs", l.ToolTimeoutMs, d.ToolTimeoutMs, &out.ToolTimeoutMs},
 		{"hostCallsPerTool", l.HostCallsPerTool, d.HostCallsPerTool, &out.HostCallsPerTool},
+		{"toolMemoryMB", l.ToolMemoryMB, d.ToolMemoryMB, &out.ToolMemoryMB},
+		{"toolProcesses", l.ToolProcesses, d.ToolProcesses, &out.ToolProcesses},
 	} {
 		if *f.dst, err = limit(f.name, f.v, f.d); err != nil {
 			return out, err

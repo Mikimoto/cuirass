@@ -16,6 +16,8 @@ type ToolRun struct {
 	Def   entity.ToolDef
 	Args  map[string]any // 深複本
 	Ctx   entity.ToolCtx // 已套好閘門
+	// 資源上限,同 entity.Limits 的 ToolMemoryMB、ToolProcesses。只有沙箱 runner 量。
+	MemoryMB, Processes int
 	// Done 撤銷這次呼叫的 tc 代辦;runner 至少呼叫一次;可以重複呼叫,只有第一次有效。
 	// 同一個 process 的 runner 在 Execute 返回或 panic 時、讀 error／panic 值之前呼叫;
 	// 沙箱 runner 在收到結果、子 process 結束或被殺時呼叫(先到者)。
@@ -31,6 +33,27 @@ type RunResult struct {
 	Msg     string
 	// NotRun:沒有開始執行。只有 runTool 會設;runner 回的一律當成執行過。
 	NotRun bool
+	// Limit:超過資源上限被停掉的原因(Limit*);空字串 = 沒有。Msg 與稽核由 usecase 決定,runner 只回原因。
+	Limit string
+}
+
+// RunResult.Limit 的值,也是 tool_limit 稽核的 Reason。
+const (
+	LimitMemory       = "memory"
+	LimitProcesses    = "processes"
+	LimitUnmeasurable = "unmeasurable"
+)
+
+// limited 是超過資源上限的結果。
+func limited(reason string) RunResult {
+	msg := execFailed
+	switch reason {
+	case LimitMemory:
+		msg = "工具用的記憶體超過上限"
+	case LimitProcesses:
+		msg = "工具開的 process 超過上限"
+	}
+	return RunResult{Failed: true, Msg: msg, Limit: reason}
 }
 
 // ToolRunner 執行工具。Run 在 ctx 結束時必須馬上返回(可以不等工具),並能併發呼叫。

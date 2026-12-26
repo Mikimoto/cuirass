@@ -25,10 +25,10 @@ func TestDefaultLimitsGolden(t *testing.T) {
 	}
 }
 
-// 沙箱相關額度的預設值:工具逾時 60 秒、每次工具呼叫最多 32 次主機呼叫。
+// 沙箱相關額度的預設值:工具逾時 60 秒、每次工具呼叫最多 32 次主機呼叫、2048 MiB、256 個 process。
 func TestDefaultLimitsSandbox(t *testing.T) {
-	if l := DefaultLimits(); l.ToolTimeoutMs != 60000 || l.HostCallsPerTool != 32 {
-		t.Fatalf("ToolTimeoutMs=%d HostCallsPerTool=%d", l.ToolTimeoutMs, l.HostCallsPerTool)
+	if l := DefaultLimits(); l.ToolTimeoutMs != 60000 || l.HostCallsPerTool != 32 || l.ToolMemoryMB != 2048 || l.ToolProcesses != 256 {
+		t.Fatalf("%+v", l)
 	}
 }
 

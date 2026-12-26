@@ -832,6 +832,7 @@ func TestAgentLimitsValidation(t *testing.T) {
 			"maxOutputTokens": {MaxOutputTokens: ip(bad)}, "toolResultBytes": {ToolResultBytes: ip(bad)},
 			"maxModelCallsPerTurn": {MaxModelCallsPerTurn: ip(bad)}, "perToolPerTurn.t": {PerTool: map[string]int{"t": bad}},
 			"toolTimeoutMs": {ToolTimeoutMs: ip(bad)}, "hostCallsPerTool": {HostCallsPerTool: ip(bad)},
+			"toolMemoryMB": {ToolMemoryMB: ip(bad)}, "toolProcesses": {ToolProcesses: ip(bad)},
 		}
 		for k, l := range fields {
 			err := mk(l)

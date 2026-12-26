@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"os"
@@ -305,7 +306,7 @@ func newTR(t *testing.T, exec []string) (usecase.ToolRunner, *recAudit) {
 func runTool(ctx context.Context, r usecase.ToolRunner, name string, eff entity.Effects, tc entity.ToolCtx) (usecase.RunResult, int, time.Duration) {
 	var done atomic.Int32
 	start := time.Now()
-	res := r.Run(ctx, usecase.ToolRun{
+	res := r.Run(ctx, usecase.ToolRun{MemoryMB: 4096, Processes: 256,
 		Agent: "ag", Turn: 7, Def: entity.ToolDef{Name: name, Effects: eff}, Args: map[string]any{"q": 1.0}, Ctx: tc,
 		Done: func() { done.Add(1) },
 	})
@@ -314,7 +315,7 @@ func runTool(ctx context.Context, r usecase.ToolRunner, name string, eff entity.
 
 // runWith 帶參數跑一次。
 func runWith(r usecase.ToolRunner, name string, eff entity.Effects, args map[string]any, tc entity.ToolCtx) usecase.RunResult {
-	return r.Run(context.Background(), usecase.ToolRun{Agent: "ag", Def: entity.ToolDef{Name: name, Effects: eff}, Args: args, Ctx: tc, Done: func() {}})
+	return r.Run(context.Background(), usecase.ToolRun{MemoryMB: 4096, Processes: 256, Agent: "ag", Def: entity.ToolDef{Name: name, Effects: eff}, Args: args, Ctx: tc, Done: func() {}})
 }
 
 // content 要求工具有回結果(不是 Failed),回解開的 map:擋住的操作要在結果裡看到錯誤,不能只看子 process 失敗。
@@ -679,7 +680,7 @@ func TestSandboxGraceHonorsAbort(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var canceled time.Time
-	res := r.Run(ctx, usecase.ToolRun{
+	res := r.Run(ctx, usecase.ToolRun{MemoryMB: 4096, Processes: 256,
 		Agent: "ag", Def: entity.ToolDef{Name: "result_hang", Effects: entity.EffectsNone}, Ctx: deniedCtx(),
 		Done: func() { canceled = time.Now(); cancel() }, // Done 在收到結果後、寬限期之前呼叫
 	})
@@ -691,11 +692,41 @@ func TestSandboxGraceHonorsAbort(t *testing.T) {
 	}
 }
 
+type auditFunc func(entity.AuditEvent) bool
+
+func (f auditFunc) Write(e entity.AuditEvent) bool { return f(e) }
+
+// 不能確認群組清空:結果不變,寫一筆稽核;寫的時候子 process 已回收、暫存目錄已刪(稽核卡住也不留下東西)。
+func TestSandboxCleanupAuditLast(t *testing.T) {
+	tmp := realTemp(t)
+	t.Setenv("TMPDIR", tmp)
+	pid := 0
+	var kinds []string
+	ru, err := NewTestRunner(nil, auditFunc(func(e entity.AuditEvent) bool {
+		kinds = append(kinds, e.Kind)
+		if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+			t.Errorf("子 process 還沒回收:%v", err)
+		}
+		if ents, err := os.ReadDir(tmp); err != nil || len(ents) != 0 {
+			t.Errorf("暫存目錄還在:%v %v", ents, err)
+		}
+		return true
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ru.(*runner).killGroup = func(pg int) bool { pid = pg; killGroup(pg); return false }
+	res, _, _ := runTool(context.Background(), ru, "ok", entity.EffectsNone, deniedCtx())
+	if res.Failed || pid == 0 || !slices.Equal(kinds, []string{"sandbox_cleanup_failed"}) {
+		t.Fatalf("結果 = %+v,稽核 = %v", res, kinds)
+	}
+}
+
 // run 請求本身超過 8 MiB:還沒開子 process 就失敗,記 sandbox_spawn_failed,不是 crash。
 func TestSandboxRunTooLarge(t *testing.T) {
 	r, a := newTR(t, nil)
 	var done atomic.Int32
-	res := r.Run(context.Background(), usecase.ToolRun{
+	res := r.Run(context.Background(), usecase.ToolRun{MemoryMB: 4096, Processes: 256,
 		Agent: "ag", Def: entity.ToolDef{Name: "ok", Effects: entity.EffectsNone}, Ctx: deniedCtx(),
 		Args: map[string]any{"s": strings.Repeat("x", maxMsg)}, Done: func() { done.Add(1) },
 	})
@@ -715,7 +746,7 @@ func TestSandboxNilDone(t *testing.T) {
 			t.Fatalf("panic:%v", p)
 		}
 	}()
-	res := r.Run(context.Background(), usecase.ToolRun{Agent: "ag", Def: entity.ToolDef{Name: "ok", Effects: entity.EffectsNone}, Ctx: deniedCtx()})
+	res := r.Run(context.Background(), usecase.ToolRun{MemoryMB: 4096, Processes: 256, Agent: "ag", Def: entity.ToolDef{Name: "ok", Effects: entity.EffectsNone}, Ctx: deniedCtx()})
 	if res.Failed {
 		t.Fatalf("結果 = %+v", res)
 	}
@@ -918,6 +949,19 @@ func TestSandboxOpenTempRejectsFIFO(t *testing.T) {
 			f.Close()
 		}
 		t.Fatal("openTemp 卡在 FIFO 上")
+	}
+}
+
+// 代辦到一半 ctx 結束:已經排在 pipe 裡的下一個請求不執行。
+func TestSandboxServeCanceledSkipsQueued(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	n := 0
+	tc := deniedCtx()
+	tc.FS = func(context.Context, string) (string, error) { n++; cancel(); return "", nil }
+	q := frame(`{"type":"fs","id":1,"body":{"path":"/x"}}`)
+	r := &runner{audit: &recAudit{}}
+	if _, err := r.serve(ctx, io.Discard, bytes.NewReader(slices.Concat(q, q)), nil, nil, tc); !errors.Is(err, context.Canceled) || n != 1 {
+		t.Fatalf("err = %v,執行了 %d 次", err, n)
 	}
 }
 

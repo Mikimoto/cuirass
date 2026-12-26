@@ -36,10 +36,15 @@ type auditRecord struct {
 	Agent  string `json:"agent,omitempty"`
 	Name   string `json:"name,omitempty"`
 	By     string `json:"by,omitempty"`
+	// 只有簽章時才有(entity/auditsign.go);mac 由 entity.SealAuditLine 接在最後
+	Chain string `json:"chain,omitempty"`
+	N     uint64 `json:"n,omitempty"`
+	After string `json:"after,omitempty"`
+	End   bool   `json:"end,omitempty"`
 }
 
 // fileAudit 是 append-only 稽核日誌(JSON Lines)。建立時不碰檔案系統;寫入失敗回 false、永不 panic;
-// 連續失敗只 warn 一次,成功寫入過之後再失敗會再 warn。f 是重用的 handle(見 appendLog),mu 保護。
+// 連續失敗只 warn 一次,成功寫入過之後再失敗會再 warn。f 是重用的 handle(見 logHandle),mu 保護。sign 為 nil 時不簽章。
 type fileAudit struct {
 	dir    string
 	warn   func(string)
@@ -47,6 +52,7 @@ type fileAudit struct {
 	warned bool
 	f      *os.File
 	closed bool
+	sign   *auditSigner
 }
 
 // NewFileAudit 建立寫檔的稽核。warn 為 nil 時寫到標準 log(stderr):稽核寫不進去不能沒有聲音。
@@ -81,28 +87,51 @@ func (a *fileAudit) write(e entity.AuditEvent) (msg string, ok bool) {
 	if a.closed {
 		return a.fail(errors.New("sink 已關閉")), false
 	}
-	line, err := encodeRecord(e)
-	if err == nil {
-		a.f, err = appendLog(a.dir, a.f, line)
-	}
-	if err != nil {
+	if err := a.append(e, false); err != nil {
 		return a.fail(err), false
 	}
 	a.warned = false
 	return "", true
 }
 
+// append 編碼並寫一行(呼叫端持鎖)。end = 這是 Close 寫的最後一筆,只有簽章時用。
+func (a *fileAudit) append(e entity.AuditEvent, end bool) error {
+	rec := newRecord(e)
+	if a.sign != nil {
+		return a.appendSigned(rec, end)
+	}
+	line, err := encodeRecord(rec)
+	if err != nil {
+		return err
+	}
+	if a.f, err = logHandle(a.dir, a.f, os.O_WRONLY); err != nil {
+		return err
+	}
+	_, err = a.f.Write(line)
+	return err
+}
+
 // Close 關掉重用的 handle(實作 io.Closer,呼叫端以型別斷言取得)。之後的 Write 一律失敗並 warn,不重新開檔;
-// 重複呼叫回 nil。Agent.Dispose 不呼叫它:sink 可能被多個 agent 共用,由建立它的呼叫端負責關閉。
+// 有簽章而且寫過時,先寫一筆結尾;寫不進去照樣關檔並回錯。重複呼叫回 nil。Agent.Dispose 不呼叫它:sink 可能被多個 agent 共用,由建立它的呼叫端負責關閉。
 func (a *fileAudit) Close() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.closed = true
-	if a.f == nil {
+	if a.closed {
 		return nil
+	}
+	a.closed = true
+	var end error
+	if a.sign != nil && a.sign.n > 0 {
+		end = a.append(entity.AuditEvent{Kind: "audit_close"}, true)
+	}
+	if a.f == nil {
+		return end
 	}
 	err := a.f.Close()
 	a.f = nil
+	if end != nil {
+		return errors.Join(end, err)
+	}
 	return err
 }
 
@@ -115,7 +144,7 @@ func (a *fileAudit) fail(err error) string {
 	return "audit 寫入失敗:" + entity.OneLine(entity.Redact(err.Error()), 0)
 }
 
-func encodeRecord(e entity.AuditEvent) ([]byte, error) {
+func newRecord(e entity.AuditEvent) auditRecord {
 	rec := auditRecord{
 		Ts:     time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
 		Kind:   cleanName(e.Kind),
@@ -144,6 +173,11 @@ func encodeRecord(e entity.AuditEvent) ([]byte, error) {
 		}
 		rec.Args = args
 	}
+	return rec
+}
+
+// encodeRecord 編成一行 JSON,含結尾的 "\n"。
+func encodeRecord(rec auditRecord) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false) // 與 JSON.stringify 一樣不轉 < > &

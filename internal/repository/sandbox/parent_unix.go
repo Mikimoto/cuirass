@@ -40,6 +40,9 @@ type runner struct {
 	exec     []string // Policy.Exec 原樣:組 PATH
 	execReal []string // Policy.Exec 的真實路徑:給 locker
 	audit    entity.AuditSink
+	meter    func(pid int) meter // 每次呼叫一個;測試會換掉
+	// killGroup 殺群組,回有沒有確認清空;測試會換掉
+	killGroup func(pg int) bool
 
 	mu   sync.Mutex
 	dirs map[string]os.FileInfo // ReadDirs、WriteDirs 每個路徑第一次解析到的目錄身分
@@ -59,7 +62,7 @@ func newRunnerWith(lk locker, exec []string, audit entity.AuditSink) (*runner, e
 			return nil, err
 		}
 	}
-	return &runner{lk: lk, self: self, exec: slices.Clone(exec), execReal: real, audit: audit, dirs: map[string]os.FileInfo{}}, nil
+	return &runner{lk: lk, self: self, exec: slices.Clone(exec), execReal: real, audit: audit, meter: newMeter, killGroup: killGroup, dirs: map[string]os.FileInfo{}}, nil
 }
 
 func (*runner) Sandboxed() bool { return true }
@@ -94,6 +97,12 @@ func (r *runner) Run(ctx context.Context, tr usecase.ToolRun) usecase.RunResult 
 		_ = os.Remove(tmp) // 只解除這個路徑,不跟符號連結
 		return fail("sandbox_spawn_failed")
 	}
+	dirty := false
+	defer func() { // 回收、刪暫存目錄都做完才寫:稽核卡住也不留下東西
+		if dirty {
+			r.record("sandbox_cleanup_failed", tr)
+		}
+	}()
 	defer r.removeTemp(root, tmp, tr) // defer 在子 process 回收(下面的 Wait)之後才跑
 	if tmp, err = filepath.EvalSymlinks(tmp); err != nil {
 		return fail("sandbox_spawn_failed")
@@ -152,48 +161,85 @@ func (r *runner) Run(ctx context.Context, tr usecase.ToolRun) usecase.RunResult 
 		return fail("sandbox_spawn_failed")
 	}
 
-	type outcome struct {
-		res usecase.RunResult
-		err error
-	}
+	stop, watched := make(chan struct{}), make(chan struct{})
+	over := make(chan string, 1)
+	go func() {
+		defer close(watched)
+		if why := watch(stop, r.meter(cmd.Process.Pid), tr.MemoryMB, tr.Processes); why != "" {
+			over <- why
+		}
+	}()
+
+	sctx, cancel := context.WithCancel(ctx) // 代辦用的:超過上限時 ctx 還沒結束,要另外取消
+	defer cancel()
 	sess := make(chan outcome, 1)
 	exited := make(chan struct{}) // fd 4 讀到 EOF:只有子 process 拿著 fd 4(被執行的程式拿不到),所以它已結束
 	go func() {
 		defer close(exited)
-		res, err := r.serve(ctx, p2cW, c2pR, pre, run, tr.Ctx)
+		res, err := r.serve(sctx, p2cW, c2pR, pre, run, tr.Ctx)
 		sess <- outcome{res, err}
 		if err == nil {
 			_, _ = io.Copy(io.Discard, c2pR) // 結果之後的東西不處理,只等 EOF
 		}
 	}()
-	var o outcome
-	got := false
-	select {
-	case o = <-sess:
-		got = true
-	case <-ctx.Done():
-	}
+	o, limit, wait := firstOf(sess, over, ctx.Done())
 	done()
-	if got && o.err == nil {
+	cancel()
+	if wait {
 		// 先等它自己結束再殺,不用 Wait 等:回收後才殺群組,群組號碼可能已不屬於這次呼叫
 		select {
 		case <-exited:
 		case <-time.After(exitGrace):
+		case <-over: // 結果不變,只是不再等
 		case <-ctx.Done(): // 中止不等
 		}
 	}
-	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	close(stop)
 	// 子 process 自己 setpgid 換了群組(macOS 擋不到)時殺群組殺不到它,Wait 會永遠等;直接殺 pid。
-	// 還沒回收,pid 一定還是它。stdout 被逃出的程式拿著時 Wait 最多再等 waitDelay。
+	// 先殺它再殺群組:它換到別的群組還活著的話,能一直往原本的群組塞新的程式。
+	// 還沒回收,pid 與群組號碼一定還是這次的。stdout 被逃出的程式拿著時 Wait 最多再等 waitDelay。
 	_ = cmd.Process.Kill()
+	dirty = !r.killGroup(cmd.Process.Pid)
+	<-watched // 回收之前要停止量測:回收後 pid 與群組號碼可能已經給了別人。先殺再等,量得慢也不拖住中止
 	_ = cmd.Wait()
 	switch {
 	case ctx.Err() != nil: // 中止或逾時:殺掉造成的 EOF 不算 crash
 		return usecase.RunResult{Failed: true, Msg: ctx.Err().Error()}
+	case limit != "":
+		return usecase.RunResult{Failed: true, Msg: failMsg, Limit: limit} // 稽核由 ExecuteToolCall 寫
 	case o.err != nil:
 		return fail("sandbox_crash")
 	}
 	return o.res
+}
+
+type outcome struct {
+	res usecase.RunResult
+	err error
+}
+
+// firstOf 等結果、超過上限或中止。select 有好幾個能選時是隨機的,所以選完再看另一邊:
+// 已經有結果就用結果;沒拿到結果(子 process 出錯)又超過上限,算超過上限。
+// wait 是要不要等子 process 自己結束:有結果而且沒超過上限才等。
+func firstOf(sess <-chan outcome, over <-chan string, done <-chan struct{}) (o outcome, limit string, wait bool) {
+	got := false
+	select {
+	case o = <-sess:
+		got = true
+	case limit = <-over:
+	case <-done:
+		return o, "", false
+	}
+	select {
+	case o = <-sess:
+		got = true
+	case limit = <-over:
+	default:
+	}
+	if got && o.err == nil {
+		return o, "", limit == ""
+	}
+	return o, limit, false
 }
 
 // serve 送出 lock(若有)與 run(已轉好的整則訊息),之後依序代辦子 process 的請求,直到收到結果。
@@ -228,6 +274,10 @@ func (r *runner) serve(ctx context.Context, w io.Writer, rd io.Reader, pre *lock
 		}
 		if m.Type == "result" {
 			return decodeResult(m.Body)
+		}
+		// 已經停止代辦(中止、逾時、超過上限):排在 pipe 裡的請求不執行
+		if err := ctx.Err(); err != nil {
+			return res, err
 		}
 		v, terr, err := handle(ctx, tc, m)
 		if err != nil {

@@ -13,6 +13,8 @@ import (
 // 設 close-on-exec,再 execve 自己進第二段。成功不返回;landlock 與 seccomp 跟著 execve 傳下去,
 // 第二段整個 process(含所有 init 與執行緒)都在鎖裡。
 func lockAndExec(p lockPlan) error {
+	// 機器沒記憶體時核心先殺工具,不先殺 agent;之後開的程式都繼承。鎖住後打不開 /proc,改不回來。寫不進去不算錯
+	_ = os.WriteFile("/proc/self/oom_score_adj", []byte("1000"), 0)
 	runtime.LockOSThread() // 不解開:這條執行緒的鎖要帶進 execve
 	abi, err := landlockABI()
 	if err != nil || abi < 3 {

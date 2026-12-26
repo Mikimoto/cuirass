@@ -735,7 +735,7 @@ func TestSandboxLinuxIPCCloexec(t *testing.T) {
 			// 重開成功的話 read 會卡住等父 process 送資料:限時,卡住就是 Failed(逾時)
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			res := r.Run(ctx, usecase.ToolRun{Agent: "ag", Def: entity.ToolDef{Name: "run", Effects: entity.EffectsExec}, Args: argv(sh, "-c", script), Ctx: deniedCtx(), Done: func() {}})
+			res := r.Run(ctx, usecase.ToolRun{MemoryMB: 4096, Processes: 256, Agent: "ag", Def: entity.ToolDef{Name: "run", Effects: entity.EffectsExec}, Args: argv(sh, "-c", script), Ctx: deniedCtx(), Done: func() {}})
 			if c := content(t, res); !strings.HasPrefix(c["err"].(string), "exit status ") || !strings.Contains(strings.ToLower(c["out"].(string)), why) {
 				t.Errorf("要以非 0 結束、錯誤是 %s:%v", why, c)
 			}

@@ -1,7 +1,7 @@
 ---
 id: audit-log
-tests: [TestExecuteToolCall, TestEgressBlockAuditedViaRoot, TestRunTurn, TestResolveProviderPrivacy, TestCreateProviderLocalOverrideErrors, TestFileAudit, TestAuditFilePerms, TestAuditFileSymlinkRefused, TestAuditFileFiltersArgs, TestAuditFileNonFiniteNumbers, TestAuditFileOptionalFields, TestAuditFileWritesName, TestAuditFileRunFields, TestAuditFileKeepsNames, TestAuditFileWritesBy, TestAuditRunSeq, TestAuditSeqGapOnFailure, TestAuditTurnFollowsCall, TestAuditEveryRecordTagged, TestAuditAbandonedAskKeepsTurn, TestAuditSeqConcurrent, TestAuditTurnNumbering, TestAuditTurnReachesRunner, TestAgentName, TestAuditFileConcurrent, TestAuditFileFIFORefused, TestAuditFileFIFOWithReaderRefused, TestAuditFileWarnReentrant, TestAuditFileNoNofollowRefuses, TestAuditFileSurvivesChmod, TestAuditFileReopensReplaced, TestAuditFileWarnsAgainAfterRecovery, TestAuditFileSurvivesUnreachableDir, TestAuditFileRepairsModeOnOpen, TestAuditFileChmodRace, TestAuditFileRejectsHardlink, TestAuditFileClose, TestSandboxToolCannotChmod, TestFilterAuditArgs, TestAgent, TestAgentRegistrationChecks, TestAgentToolDefCopied, TestToolExecAbortBeforeExecute, TestToolExecAuditHaltEvent, TestFSReaderBlocksEscape, TestFSReadAuditDefaultHalt, TestFSReadViaRoot, TestBlockAuditPanicSink, TestPrivacyOverrideAuditPanicSink, TestFSWriterBlocksEscape, TestFSWriterValidity, TestFSWriterAuditsSuccess, TestConsentGrantedRuns, TestConsentDeniedReasons, TestConsentGrantedAuditFailHalts, TestFSWriteAuditHaltsByDefault]
-behaviors: [audit-events, audit-correlation, audit-declared-args-only, audit-file-safe]
+tests: [TestExecuteToolCall, TestEgressBlockAuditedViaRoot, TestRunTurn, TestResolveProviderPrivacy, TestCreateProviderLocalOverrideErrors, TestFileAudit, TestAuditFilePerms, TestAuditFileSymlinkRefused, TestAuditFileFiltersArgs, TestAuditFileNonFiniteNumbers, TestAuditFileOptionalFields, TestAuditFileWritesName, TestAuditFileRunFields, TestAuditFileKeepsNames, TestAuditFileWritesBy, TestAuditRunSeq, TestAuditSeqGapOnFailure, TestAuditTurnFollowsCall, TestAuditEveryRecordTagged, TestAuditAbandonedAskKeepsTurn, TestAuditSeqConcurrent, TestAuditTurnNumbering, TestAuditTurnReachesRunner, TestAgentName, TestAuditFileConcurrent, TestAuditFileFIFORefused, TestAuditFileFIFOWithReaderRefused, TestAuditFileWarnReentrant, TestAuditFileNoNofollowRefuses, TestAuditFileSurvivesChmod, TestAuditFileReopensReplaced, TestAuditFileWarnsAgainAfterRecovery, TestAuditFileSurvivesUnreachableDir, TestAuditFileRepairsModeOnOpen, TestAuditFileChmodRace, TestAuditFileRejectsHardlink, TestAuditFileClose, TestSealAuditLine, TestVerifyAuditClean, TestVerifyAuditTamper, TestVerifyAuditPredecessor, TestVerifyAuditKeys, TestVerifyAuditLimits, TestVerifyAuditInput, TestLastAuditRef, FuzzVerifyAudit, TestSignedAuditFile, TestSignedAuditRotation, TestSignedAuditRestart, TestSignedAuditReopenTorn, TestSignedAuditUnreadableTail, TestSignedAuditOtherSinkTorn, TestSignedAuditSharedFile, TestSignedAuditWriteFailure, TestSignedAuditLongFields, TestSignedAuditClose, TestSignedAuditKey, TestSignedAuditViaRoot, TestSandboxToolCannotChmod, TestFilterAuditArgs, TestAgent, TestAgentRegistrationChecks, TestAgentToolDefCopied, TestToolExecAbortBeforeExecute, TestToolExecAuditHaltEvent, TestFSReaderBlocksEscape, TestFSReadAuditDefaultHalt, TestFSReadViaRoot, TestBlockAuditPanicSink, TestPrivacyOverrideAuditPanicSink, TestFSWriterBlocksEscape, TestFSWriterValidity, TestFSWriterAuditsSuccess, TestConsentGrantedRuns, TestConsentDeniedReasons, TestConsentGrantedAuditFailHalts, TestFSWriteAuditHaltsByDefault]
+behaviors: [audit-events, audit-correlation, audit-declared-args-only, audit-file-safe, audit-tamper-evident]
 ---
 # 稽核記錄關鍵事件，只記工具宣告的參數，檔案稽核安全落地
 
@@ -20,9 +20,10 @@ behaviors: [audit-events, audit-correlation, audit-declared-args-only, audit-fil
   - `egress_block`、`fs_block`、`fs_write` 的 `Tool` 是發出請求的工具名稱，`Agent` 是執行這個工具的 agent，都由框架在發 `ToolCtx` 時填入，工具改不掉。
   - 一輪逾時：`timeout`（`Reason` 是毫秒數，如 `20ms`），寫在 `turn_end` 之前。
   - 單次工具呼叫超過 `Limits.ToolTimeoutMs`：`tool_timeout`（`Tool`、`Agent`）。與 `timeout`、中止分開，見 `tool-sandbox`。
+  - 單次工具呼叫超過 `Limits.ToolMemoryMB` 或 `Limits.ToolProcesses`：`tool_limit`（`Tool`、`Agent`、`Reason` 是 `memory`、`processes`，或量不到時的 `unmeasurable`；上限是 `0` 而沒執行時也寫），見 `tool-sandbox`。
   - 每次主機呼叫：`host_call`（`Tool`、`Agent`、`Name` 是主機呼叫名稱、`Args` 依工具的 `AuditArgs` 過濾、`Reason` 是 `""`/`error`/`aborted`），見 `host-call`。
   - 沙箱的子 process 起不來：`sandbox_spawn_failed`（`Tool`、`Agent`）。
-  - 沙箱呼叫結束後暫存目錄刪不掉（把裡面的目錄改回 0700 再刪仍失敗）：`sandbox_cleanup_failed`（`Tool`、`Agent`），工具結果不變。
+  - 沙箱呼叫結束後暫存目錄刪不掉（把裡面的目錄改回 0700 再刪仍失敗），或 macOS 上 2 秒內不能確認 process 群組已清空（不代表一定還有活的）：`sandbox_cleanup_failed`（`Tool`、`Agent`），工具結果不變。
   - 沙箱的子 process 沒送結果就異常結束（含被沙箱擋下後死掉、通訊中斷、訊息壞掉或超過上限）：`sandbox_crash`（`Tool`、`Agent`）。
   - 沒有沙箱的平台在 `New` 時（有工具才寫）：`sandbox_unavailable`，表示工具不在沙箱裡跑。有 `fs`、`exec` 工具時，這筆在建 runner 時就寫，先於 `這個平台沒有沙箱，不支援 fs/exec 工具` 的拒絕，所以建不起來的 agent 也會留下這一筆（記下為何拒）。
   - 最終輸出被攔下：`output_block`。
@@ -30,7 +31,7 @@ behaviors: [audit-events, audit-correlation, audit-declared-args-only, audit-fil
   - `halt` 模式下稽核寫不進去、工具被擋：`audit_halt`。
 - 每筆事件由框架填 `Run`、`Seq`、`Turn`、`Agent`，工具改不掉，自己塞進 ctx 的也會被蓋掉：
   - `Run`：執行編號，每次 `New` 隨機產生，16 個小寫十六進位字元，`Agent.RunID()` 取得。還原 session 後是新編號；要跟之前的接起來，由呼叫端把 `RunID` 跟存檔一起記。
-  - `Seq`：同一個 `Run` 裡從 1 開始遞增、不重複。寫入失敗（回 `false` 或 panic）也用掉一個號碼，所以跳號代表那一筆沒寫進去、還沒寫完，或在輪替前的檔案裡。寫入時不上鎖，併發時到達 sink 的順序可能不照 `Seq`，要看順序就依 `Seq` 排序。尾端少掉的紀錄、整個 `Run` 被刪掉、被人改過的稽核檔，從 `Seq` 看不出來。
+  - `Seq`：同一個 `Run` 裡從 1 開始遞增、不重複。寫入失敗（回 `false` 或 panic）也用掉一個號碼，所以跳號代表那一筆沒寫進去、還沒寫完，或在輪替前的檔案裡。寫入時不上鎖，併發時到達 sink 的順序可能不照 `Seq`，要看順序就依 `Seq` 排序。尾端少掉的紀錄、整個 `Run` 被刪掉、被人改過的稽核檔，從 `Seq` 看不出來；要看得出來用簽章的檔案稽核。
   - `Turn`：同一個 `Run` 裡從 1 開始，只算真的開始跑的輪；排隊中被取消或 `Dispose` 擋下的 `Prompt` 不算；輪到之後 `TurnTimeout` hook panic 的那次用掉一個號碼。記的是發出這次呼叫的那一輪，逾時或中止後才寫的紀錄也一樣。
   - `Agent`：`AgentOptions.Name`，空白時是 `main`。名稱要符合 `^[a-zA-Z0-9_-]{1,64}$`，不符時 `New` 回錯。`ConsentRequest`、`HostCallInfo`、事件收到的 agent 也是這個名稱，`BudgetState.Turn` 也以它為鍵：改名後還原，舊名稱的每輪計數會留在 `Budget()` 裡，不影響額度。
   - 例外：`sandbox_unavailable`、`session_restore_failed` 在 `New` 時寫，沒有 `Turn`（0）。`New` 失敗時也可能留下一筆 `sandbox_unavailable`，那個 `Run` 沒有對應的 agent。`privacy_override` 在建立 provider 時寫，還沒有 agent，四個欄位都是空的。
@@ -69,6 +70,43 @@ behaviors: [audit-events, audit-correlation, audit-declared-args-only, audit-fil
 - 回傳的 sink 實作 `io.Closer`：呼叫端以型別斷言 `sink.(io.Closer)` 取得 `Close()`，關掉重用的 handle。`Close` 之後的 `Write` 一律回 `false`，照上面的規則 `warn`（訊息含 `已關閉`），不會重新開檔；重複 `Close` 回 `nil`。`Close` 與 `Write` 用同一把鎖。`Agent.Dispose` 不關 sink：sink 可能被多個 agent 共用，由建立它的呼叫端負責關閉。沒呼叫 `Close` 時，handle 在 sink 被回收時由 runtime 關閉。
 - 稽核目錄本身是不是 symlink、上層目錄有沒有被換掉，不檢查。
 
+簽章的檔案稽核（`NewSignedFileAudit(dir, key, warn)`）
+
+- 寫檔規則與 `NewFileAudit` 相同，另外每行簽章，之後用 `VerifyAudit` 看得出被改、被刪、被插入。只做到看得出來，擋不住刪改。拿得到金鑰、或控制得了 agent process 的人不在防護範圍。`NewFileAudit` 的輸出不變、不簽章。
+- `key` 至少 32 bytes，太短回錯；會被複製。
+- 每行最後多這些欄位，由 sink 填：
+  - `chain`：每個 sink 隨機產生一個，16 個小寫十六進位字元。輪替後重新開檔不換。
+  - `n`：同一個 `chain` 裡從 1 遞增，整行（不含換行）寫進檔案才用掉。寫入失敗不留空號，所以 `n` 跳號代表檔案少了東西；`seq` 跳號而 `n` 連續，代表當時沒寫成功。
+  - `after`：只在 `n` 是 1 時有。開檔時檔尾最後一筆簽章正確的紀錄，寫成 `chain:n`；空檔寫 `new`；檔尾 64 KiB 內沒有這樣的紀錄或讀不到，寫 `unknown`，照樣寫稽核。
+  - `end`：`true` 代表這是 `Close` 寫的最後一筆（`kind` 是 `audit_close`）。`kind` 是呼叫端給的，所以不拿它判斷。
+  - `mac`：固定是最後一個欄位，128 個小寫十六進位字元。HMAC-SHA512，輸入是 `cuirass-audit\x00` 加上這一行在 `,"mac":"` 之前的原始位元組。
+- 每次寫入前看檔尾：最後一個字元不是換行（自己或另一個 sink 寫到一半、上次斷電）或讀不到時，先補換行，這一筆才不會黏在已經有的半行上。看完檔尾到寫入之間，另一個 sink 剛好留下半行，還是會黏上去：這一筆變成 `bad-line`，黏到的是 `Close` 那一筆時還有 `open-end`。多個 agent 共用同一個 sink 就沒有這個問題。可能多補出空行。
+- 字串欄位截到 1024 個 UTF-16 code unit（先遮蔽再截）；`args` 裡超過 200 字元的 `json.Number` 換成截短的字串。整行仍超過 1 MiB 算寫入失敗。
+- `Close` 在寫過至少一筆時先寫 `end` 那一筆；寫不進去照樣關檔並回錯。
+- 檔案內容有沒有被動過，寫入端不檢查，照樣寫。
+
+驗證（`VerifyAudit(keys, files...)`）
+
+- 依序讀 `files`（舊的在前），回 `AuditReport`：`Records` 是簽章正確的行數，`Chains` 是看到的 `chain`（用第幾把金鑰、最大的 `n`、有沒有正常關閉），`Problems` 是問題。沒給金鑰、任一金鑰短於 32 bytes、沒給檔案、檔案是 nil、讀檔失敗都回錯。
+- 先驗簽章再解析。驗不過的行不看內容。
+- `Problems` 的 `Kind`：
+  - `bad-line`：簽章不符、格式不對、沒有簽章、單行超過 1 MiB。連續的併成一筆（`Line` 到 `LastLine`）。空行略過，不算問題。無辜原因：寫到一半斷電、啟用簽章前的舊紀錄、少給了金鑰。
+  - `missing`：編號 `From` 到 `To` 不見了，含 `chain` 第一次出現就大於 1，以及 `after` 指到的編號比那個 `chain` 看到的最大值還大。無辜原因：沒把輪替出去的檔一起給、檔案順序給反、`copytruncate` 在複製與截斷之間寫的、兩個 sink 剛好同時寫、其中一筆黏在另一個的半行上變成 `bad-line`。
+  - `out-of-order`：編號重複或倒退。無辜原因：同一個檔給了兩次、檔案順序給反。
+  - `no-predecessor`：`after` 指的 `chain` 不在前面的內容裡。無辜原因：更舊的檔已經刪掉、檔案順序給反。
+  - `unknown-predecessor`：`after` 是 `unknown`。無辜原因：從沒有簽章的檔接著寫、換了金鑰、上一筆本身超過 64 KiB、檔案裡只有寫到一半的半行。
+  - `open-end`：`chain` 的最後一筆不是 `Close` 寫的，每個 `chain` 報一次。無辜原因：還在寫、process 被強制結束、沒呼叫 `Close`。
+- 一個 `chain` 只認第一行驗過的那把金鑰，其他金鑰簽的同名行是 `bad-line`。
+- 逐行讀，不把整個檔讀進記憶體。`Problems` 最多 1000 筆，超過時 `Truncated` 是 `true`。
+- `Problems` 是空的而且 `Records` 大於 0，才算沒看到刪改。
+- 看不出來的：
+  - 整個 `chain` 被刪，而且後面沒有紀錄的 `after` 指到它：刪掉最後一次執行、多個 sink 共用一個檔時刪掉其中一個的整段、刪掉整個檔。
+  - 尾端被截掉：只有 `open-end`，跟還在寫、被強制結束分不出來。重啟之後才去截上一次執行的尾端，會報 `missing`。
+  - 執行中換掉檔案、刪掉檔案開頭：報得出 `missing` 或 `no-predecessor`，但跟舊檔依保存期限刪掉一樣。
+  - 對調不同 `chain` 的行、每個 `chain` 內的順序沒變（例外：`n` 是 1 的那一筆移到它的 `after` 所指 `chain` 的第一筆之前，會報 `no-predecessor`）；同一把金鑰簽的另一個稽核目錄整段搬過來；增減空行、拿掉檔案最後的換行。
+  - 要看得出來，就把 `Chains` 定期存到別台機器比對：最大的 `n` 變小、`chain` 不見，就是被刪。
+- 金鑰跟 `SessionKey` 分開，每個稽核目錄一把，放在工具讀不到的地方；macOS 不要放啟動的環境變數（見 `tool-sandbox`）。
+
 ## 原因
 
 稽核是事後追責的唯一憑據，所以要記到足以回答「誰在哪一輪呼叫了什麼、什麼被擋了」，又不能自己變成洩漏管道。工具參數常帶使用者資料與機密，預設全不記，只記工具作者明確宣告安全的欄位，且只收簡單型別，避免整個物件被倒進檔案。字串再遮蔽、壓單行、截斷：遮蔽防 key 外流，壓單行防有人塞換行偽造一整條稽核記錄（log injection），截斷防單筆事件過大。寫入端重做一次，是因為 `AuditSink` 的呼叫端不一定先過濾。
@@ -76,3 +114,5 @@ behaviors: [audit-events, audit-correlation, audit-declared-args-only, audit-fil
 稽核寫不進去時要有人知道。具副作用的工具（`fs`、`exec`、寫檔的 `fs-write`）與讀檔工具（`fs-read`，讀檔正是資料外流的管道）預設 `halt`：寧可不執行，也不要做了無法追責的事；唯讀的工具預設 `warn`，不因為磁碟問題讓整個 agent 停擺。`AuditFailure` 打錯字會在建立時回錯，不會悄悄降成 `warn`。
 
 檔案層面，稽核檔是攻擊者想竄改或轉向的目標。`0600` 避免其他使用者讀到，`O_NOFOLLOW` 避免有人把 `audit.log` 換成指向別處的 symlink 而讓我們覆寫或附加到不該碰的檔案。不支援 `O_NOFOLLOW` 的平台寧可拒寫。稽核目錄與上層路徑不檢查，所以目錄要放在只有執行者可寫的位置，不要放 `/tmp` 這類共用可寫處。
+
+簽章用每行各自的 HMAC 加簽進去的編號，不用雜湊鏈：沒有金鑰的人兩種擋得一樣多，但各自簽章時，壞一行不影響下一行的判斷，多個 process 也能寫同一個檔。雜湊鏈多出的好處是另存最後的簽章後，金鑰外洩也改不了舊紀錄；會另存的人，直接把整筆紀錄送到別台機器更有用。每個問題都附無辜原因，因為斷電、刪舊檔與竄改留下的樣子常常一樣，由人判斷。

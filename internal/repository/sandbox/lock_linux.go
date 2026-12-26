@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/Mikimoto/cuirass/internal/entity"
 )
@@ -30,6 +31,12 @@ func newLockerWith(abi func() (int, error), goarch string) (locker, error) {
 		return nil, errLandlockABI
 	}
 	return llLocker{}, nil
+}
+
+// killGroup 殺掉整個群組。Linux 殺一次就夠:fork 會先檢查待處理的 signal,不會漏掉正在 fork 的程式。
+func killGroup(pg int) bool {
+	_ = syscall.Kill(-pg, syscall.SIGKILL)
+	return true
 }
 
 func (llLocker) command(_ string, env []string, plan lockPlan) (*exec.Cmd, *lockPlan, error) {
