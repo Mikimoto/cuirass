@@ -179,11 +179,11 @@ var defaultRedactPatterns = []RedactPattern{
 		rule: newAnchoredRule(`([A-Z0-9_]+[`+jsWS+`]*=[`+jsWS+`]*)(?:'[^']*'|\\?"[^"\\]*\\?"|[^`+jsWS+`"\\]+(?:"[A-Za-z0-9_][^`+jsWS+`"\\]*)*)`,
 			envBefore, isEnvName),
 	},
-	// JSON 鍵值:鍵名(不分大小寫)以 key / token / secret / password / passwd / pwd 結尾,值是字串 → 保留鍵名,只遮值。
+	// JSON 鍵值:鍵名(不分大小寫)以 key / token / secret / password / passwd / passphrase / pwd 結尾,值是字串 → 保留鍵名,只遮值。
 	// 工具結果先 JSON 序列化才遮蔽,{"password":"x"}、{"apiKey":"x"} 這種 env-secret(NAME=值)對不到。
 	// 只認結尾,max_tokens、keyboard 這類鍵不誤遮。引號可帶反斜線:工具回的字串裡又包 JSON 時會再跳脫一次。
 	NewRedactPattern("json-secret",
-		`(?i)(\\?"[A-Za-z0-9_.-]*(?:key|token|secret|password|passwd|pwd)\\?"[ \t]*:[ \t]*\\?")(?:[^"\\]|\\[^"])+`,
+		`(?i)(\\?"[A-Za-z0-9_.-]*(?:key|token|secret|password|passwd|passphrase|pwd)\\?"[ \t]*:[ \t]*\\?")(?:[^"\\]|\\[^"])+`,
 		"$1[REDACTED:json-secret]"),
 	{Name: "auth-header", Replace: "$1[REDACTED:auth-header]", rule: lookRule{find: findAuth}},
 	{

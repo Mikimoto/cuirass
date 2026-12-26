@@ -74,7 +74,7 @@ func TestRedactAuthLine(t *testing.T) {
 		n             int
 	}{
 		{`{"t":12345,"d":"Authorization x","z":"w"}`, "12345", `{"t":[REDACTED],"d":"L","z":"w"}`, 1},
-		{`{"env":"PASSWORD=","m":"Authorization x","z":"w"}`, "none", `{"env":"PASSWORD=[REDACTED:env]m":"L","z":"w"}`, 2},
+		{`{"env":"API_KEY=","m":"Authorization x","z":"w"}`, "none", `{"env":"API_KEY=[REDACTED:env]m":"L","z":"w"}`, 2},
 		{"Authorization: tok12345 x\nb tok12345", "tok12345", "L\nL", 3},
 		{"tok12345\nAuthorization\n", "tok12345", "[REDACTED]\nL\n", 1},
 	} {

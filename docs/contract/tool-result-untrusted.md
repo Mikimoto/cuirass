@@ -12,7 +12,7 @@ behaviors: [tool-result-redact, tool-result-untrusted, tool-result-size-limit]
   - `ToolOutput.Content` 先 JSON 字串化；字串內容也照 JSON 規則處理（含引號與跳脫）。
   - 無法序列化（含序列化時 panic），結果改成 `{"ok":false,"error":"工具結果無法序列化"}`，`IsError` 為 true，原內容不外流。
 - 遮蔽：
-  - 預設規則遮私鑰、`NAME=值` 的環境變數秘密、JSON 鍵名以 key / token / secret / password / passwd / pwd 結尾的字串值、`Authorization` 類標頭、連線字串帳密、JWT、Slack、Anthropic、OpenAI、GitHub、AWS、Gemini 的 token 與 email。
+  - 預設規則遮私鑰、`NAME=值` 的環境變數秘密、JSON 鍵名以 key / token / secret / password / passwd / passphrase / pwd 結尾的字串值、`Authorization` 類標頭、連線字串帳密、JWT、Slack、Anthropic、OpenAI、GitHub、AWS、Gemini 的 token 與 email。
   - 前後緊接底線的機密照樣遮（`x_ghp_…`、`AKIA…_old`、`my_sk-…`、`a@b.com_bak`、`HTTP_AUTHORIZATION: …`）。GitHub、AWS 的 token 前後緊接英數字也遮。`sk-` 前面緊接英數字時不遮（`\n` 這類 JSON 跳脫的字母不算），否則 `task-…`、`disk-…` 這類一般文字會被誤遮。
   - 出現 `authorization`（不分大小寫，不管前後是什麼字）的那一行整行遮，接下來兩個有內容的行也整行遮，換成 `[REDACTED:auth-line]`。憑證的寫法太多，逐一認語法會漏，所以寧可多遮；一般文字提到這個字也會遮。
     - 在哪一行看原文，不受前面的規則或設定金鑰影響。這一層疊在其他規則的結果上，只會多遮，不會讓別的規則遮掉的內容露出來。
@@ -29,11 +29,12 @@ behaviors: [tool-result-redact, tool-result-untrusted, tool-result-size-limit]
     - 關鍵字在 JSONL 的物件或陣列裡，憑證在下一行。
     - 關鍵字寫成 `\u` 跳脫、百分號編碼，或中間插了別的字（終端機顏色碼）。
     - JSON 裡名稱和值不在同一個物件或陣列（`[{"name":"Authorization"},{"value":"…"}]`）、`{"authorization":{"value":"…"}}`、數字的憑證。
-  - 鍵名以 `password`、`passwd`、`passphrase`、`pwd` 結尾（不分大小寫）的 `鍵: 值`、`鍵 = 值`（`:=`、`=>`、`==`、全形冒號也算）與旗標 `--password 值`，值換成 `[REDACTED:password]`，鍵名與引號保留。這條規則最後跑，只會比其他規則多遮；已經被別的規則整個遮掉的值不再換。
-    - 有引號時遮到同一行對應的結尾引號，沒有結尾引號就遮到行尾；沒有引號時遮到空白或引號，結尾的 `,;)}]` 保留。
+  - 鍵名以 `password`、`passwd`、`passphrase`、`pwd` 結尾（不分大小寫）的 `鍵: 值`、`鍵 = 值`（`:=`、全形冒號也算）、旗標 `--password 值` 與 SQL 的 `PASSWORD '值'`，值換成 `[REDACTED:password]`，鍵名與引號保留。這條規則最後跑，只會比其他規則多遮；已經被別的規則整個遮掉的值不再換。
+    - 有引號時遮到同一行對應的結尾引號，沒有結尾引號就遮到行尾；沒有引號時遮到空白或引號，結尾的 `,;:)}]` 保留。比較（`==`、`!=`）與箭頭（`=>`，鍵名沒有引號時）後面的值，有引號才遮。
     - 原文整段或單獨一行（JSONL）是合法 JSON 時，只遮字串裡的內容，遮完仍是合法 JSON。
-    - 值看起來是程式碼時不遮，否則模型看不懂程式：型別與關鍵字（`str`、`null`、`required`）、另一個放密碼的變數（`new_password`、`self.password`、`$DB_PASSWORD`）、函式呼叫與取元素（`os.getenv(…)`）、範本（`${…}`、`{{…}}`、`%s`、`<your password>`）。`pwd` 的值是路徑時不遮。
-    - 已知不遮的寫法：沒有引號、中間有空格的密碼只遮第一段；值在下一行；密碼剛好是上面那些字，或開頭像函式呼叫（`abc(…`）；`"password: " + "值"` 這種提示文字後面才接的值；旗標與值是分開的字串（`["--password", "值"]`）；`mysql -p值`；XML 標籤裡的值。
+    - 值看起來是程式碼時不遮，否則模型看不懂程式：型別與關鍵字（`str`、`null`、`required`）、另一個放密碼的變數（`new_password`、`self.password`）、shell 變數（`$DB_PW`、`$1`）、一串屬性（`e.target.value`）、函式呼叫與取元素（`os.getenv(…)`）、括號或 `<` 開頭的值、範本（`${…}`、`{{…}}`、`%s`、`<your password>`）。`pwd` 的值是路徑時不遮。
+    - 已知不遮的寫法：沒有引號、中間有空格的密碼只遮第一段；值在下一行；密碼剛好是上面那些寫法，例如只有英文字母與點，或開頭像函式呼叫（`abc(…`）；取不到時的預設值（`os.getenv("P") or "值"`、`${P:-值}`）；`"password: " + "值"` 這種提示文字後面才接的值；旗標與值是分開的字串（`["--password", "值"]`）；`mysql -p值`；XML 標籤裡的值；鍵名與值分成兩個欄位（`{"name":"password","value":"值"}`）；鍵名後面還有字（`password1`、`password_confirmation`）；`密碼`、`pass`、`pw` 這類別的鍵名；`.netrc` 的 `password 值`；三個引號的字串。
+    - 會多遮的寫法：單獨一個變數名（`password = token`）、引號裡的說明文字（`password: "必填"`）、冒號後面的一般文字（`invalid password: too short` 遮掉 `too`）。
   - 原文整段或單獨一行（JSONL）是合法 JSON 時，email 前面緊接 JSON 跳脫（`\n`、`\u003c`）只遮 email，跳脫保留，JSON 維持合法；跳脫後面直接接 `@`（`\n@functools.lru_cache`）不算 email。其他文字裡，反斜線後面的字母是帳號的一部分，一起遮（`CORP\bob@corp.com`）。帳號的字寫成 `\u` 跳脫（`\u0061@example.com`）時連跳脫一起遮；`@` 或網域寫成跳脫時不遮。email 後面直接黏著 GitHub token（`bob@corp.comghp_…`）時，兩個都遮。
   - 錯誤也走同一條管線：工具回 error、丟例外或 panic，訊息文字照樣遮蔽，格式是 `{"ok":false,"error":<訊息>}`。
   - 有遮蔽時寫一筆稽核 `redacted`，`Count` 是命中筆數，整行遮每多遮掉一段連續內容也算一筆（同一行裡別的規則命中的另外算；那一段已經被別的規則遮光時不再算）；沒命中不寫。金鑰先換成 `[REDACTED]` 之後規則才遮到的內容也算遮蔽（例如帳號含 `@`、又剛好是金鑰的連線字串，密碼要等帳號換掉後才對得上規則）：原文上的規則沒命中、只有這種遮蔽時，`Count` 是多遮掉的段數，照樣寫稽核。

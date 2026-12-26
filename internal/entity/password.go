@@ -11,23 +11,26 @@ import (
 // 這條規則排在最後,只會比其他規則多遮。程式碼裡的型別、變數、函式呼叫不是密碼,留著模型才看得懂。
 
 const (
-	pwName = `password|passwd|passphrase|pwd`
+	pwName  = `password|passwd|passphrase|pwd`
+	pwShell = `\$(?:[A-Z_][A-Z0-9_]*|\d)`
 	// pwGap 是 jsWS 去掉 \n、\r,加上 JSON 跳脫的 tab
 	pwGap = `(?:[\t\v\f \x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}]|\\t)*`
 )
 
 var (
-	// pwKey 的組:1 鍵名結尾、2 鍵名後的引號、3 分隔符號、4 沒有分隔符號時的空白(只有 --password 這種旗標才算)。
+	// pwKey 的組:1 鍵名結尾、2 鍵名後的引號、3 分隔符號、4 沒有分隔符號時的空白(只有旗標 --password 值 與 SQL 的 PASSWORD '值' 才算)。
 	// ** 是 markdown 粗體,：是全形冒號。
 	pwKey = regexp.MustCompile(`(?i)(` + pwName + `)(?:(\\*["'` + "`" + `]\]?)?\??(?:\*\*)?` + pwGap + `(:=|=>|[!=]=?=|=|:|：)(?:\*\*)?` + pwGap + `|(` + pwGap + `))`)
 	// pwWord:值是型別、關鍵字或說明文字
-	pwWord = regexp.MustCompile(`^(?i:(?:\||^)(?:str|string|bool|boolean|int|integer|number|bytes?|any|object|none|null|nil|undefined|true|false|yes|no|required|optional|empty|unset|is|to|or|and|for|with|the|your|flag|option|must))+$`)
-	// pwRef:值是另一個放密碼的變數(new_password、newPassword、self.password、$DB_PASSWORD、:password)
-	pwRef = regexp.MustCompile(`^[$:@&*]?(?:\w+\.)*(?:(?:\w*_)?(?i:` + pwName + `|pass|pw)|\w*(?:Password|Passwd|Passphrase|Pwd))$`)
-	// pwCode:值的開頭是函式呼叫、取元素、結構、範本或格式符號。名稱有數字的不算:aB3(x9 比較像密碼
-	pwCode = regexp.MustCompile(`^(?:[&*]?(?:\[\])?[A-Za-z_][A-Za-z_.]*[(\[{]|\$[({]|\{\{|\{[\w.]*\}|<[A-Za-z][\w -]*>|%[a-z]\b)`)
-	// pwTemplate:引號裡整段是範本
-	pwTemplate = regexp.MustCompile(`^(?:\$?\{\{?[^{}]*\}\}?|\$\([^()]*\)|%[a-z]|<[A-Za-z][\w -]*>)$`)
+	pwWord = regexp.MustCompile(`^(?i:(?:\||^)[&*]?(?:str|string|SecretStr|bool|boolean|int|integer|number|bytes?|any|object|none|null|nil|undefined|true|false|yes|no|required|optional|empty|unset|is|to|or|and|for|with|the|your|flag|option|must|await|new)[!?]?)+$`)
+	// pwRef:值是另一個放密碼的變數(new_password、newPassword、$DB_PASSWORD、:password)、shell 變數,或一串屬性(e.target.value)
+	pwRef = regexp.MustCompile(`^(?:[$:@&*]?(?:\w+\.)*(?:(?:\w*_)?(?i:` + pwName + `|pass|pw)|\w*(?:Password|Passwd|Passphrase|Pwd))|` + pwShell + `|[&*!]?[A-Za-z_]+(?:\??\.[A-Za-z_]+)+)$`)
+	// pwCode:值的開頭是函式呼叫、取元素、泛型、結構、串列、標籤、範本或格式符號。名稱有數字的不算:aB3(x9 比較像密碼
+	pwCode = regexp.MustCompile(`^(?:[&*]?[A-Za-z_][A-Za-z_.]*[(\[{<]|[(<]|\[(?:[^R]|R[^E]|$)|\$[({]|\{\{|\{[\w.]*\}|%[a-z]\b)`)
+	// pwTyped:有型別的預設值(password: Optional[str] = "值")。第 1 組是值的引號
+	pwTyped = regexp.MustCompile(`^(?:(?i:str|string)\b|[A-Z]\w*)[\w.\[\] |]{0,60}= *(\\*["'` + "`" + `])`)
+	// pwTemplate:引號裡整段是範本或 shell 變數
+	pwTemplate = regexp.MustCompile(`^(?:\$?\{\{?[^{}]*\}\}?|\$\([^()]*\)|%[a-z]|<[A-Za-z][\w -]*>|` + pwShell + `)$`)
 	// pwPath:pwd 也是目前目錄
 	pwPath = regexp.MustCompile(`^(?:[/~.]|[A-Za-z]:\\)`)
 	pwDone = regexp.MustCompile(`^(?:\[REDACTED(?::[a-z-]+)?\])+$`)
@@ -88,7 +91,7 @@ func (t pwText) scan() {
 		switch {
 		case m[6] >= 0:
 			i = t.value(a, v, t.s[i+m[6]:i+m[7]], m[4] >= 0, isPwd)
-		case m[8] < m[9] && t.isFlag(a):
+		case m[8] < m[9] && (v < t.end && t.s[v] == '\'' || t.isFlag(a)):
 			i = t.value(a, v, "", false, isPwd)
 		default:
 			i = v
@@ -135,10 +138,14 @@ func (t pwText) value(a, v int, sep string, keyQuoted, isPwd bool) int {
 		}
 		break
 	}
-	if v == t.end || sep != "" && sep[0] == '!' || strings.HasPrefix(sep, "==") {
+	// 比較(password == other)與箭頭函式(password => …):只有引號裡的值才算
+	if v == t.end || strings.HasPrefix(sep, "!") || strings.HasPrefix(sep, "==") || sep == "=>" && !keyQuoted {
 		return v
 	}
-	return t.bare(a, v, sep, isPwd)
+	if m := pwTyped.FindStringSubmatchIndex(t.s[v:t.end]); m != nil && sep == ":" {
+		return t.value(a, v+m[2], "=", true, isPwd)
+	}
+	return t.bare(a, v, isPwd)
 }
 
 // quoted 處理引號裡的值,v 是引號之後。開頭的引號前有 slashes 個反斜線,結尾的也要一樣多;更多的是值裡跳脫過的引號。
@@ -185,7 +192,7 @@ func (t pwText) quoted(a, open, v int, q byte, slashes int, keyQuoted, isPwd boo
 }
 
 // bare 處理沒有引號的值:到空白或引號為止。引號後面緊接英數字時是值的一部分(ab"cd)。
-func (t pwText) bare(a, v int, sep string, isPwd bool) int {
+func (t pwText) bare(a, v int, isPwd bool) int {
 	if pwCode.MatchString(t.s[v:t.end]) || isPwd && pwPath.MatchString(t.s[v:t.end]) {
 		return v + 1
 	}
@@ -205,24 +212,15 @@ func (t pwText) bare(a, v int, sep string, isPwd bool) int {
 		}
 	}
 	val := t.s[v:end]
-	for val != "" && strings.IndexByte(",;)}]", val[len(val)-1]) >= 0 {
-		if i := strings.LastIndex(val, "[REDACTED"); i >= 0 && pwDone.MatchString(val[i:]) {
+	mark := strings.LastIndex(val, "[REDACTED")
+	for val != "" && strings.IndexByte(",;:)}]", val[len(val)-1]) >= 0 {
+		if mark >= 0 && pwDone.MatchString(val[mark:]) { // 標記的 ] 不是標點
 			break
 		}
 		val = val[:len(val)-1]
 	}
-	word := pwWord.MatchString(val)
-	if word && sep != "=" { // password: str = "值"
-		i := end
-		for i < t.end && t.s[i] == ' ' {
-			i++
-		}
-		if strings.HasPrefix(t.s[i:t.end], "= ") {
-			return t.value(a, min(i+2, t.end), "=", false, isPwd)
-		}
-	}
 	hasText := strings.ContainsFunc(val, func(r rune) bool { return r >= 0x80 || r != '_' && isWord(r) })
-	if hasText && !word && !pwRef.MatchString(val) && !pwDone.MatchString(val) {
+	if hasText && !pwWord.MatchString(val) && !pwRef.MatchString(val) && !pwDone.MatchString(val) {
 		t.emit(a, v, v+len(val))
 	}
 	return max(end, v+1)
