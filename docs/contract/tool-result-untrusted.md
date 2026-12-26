@@ -1,6 +1,6 @@
 ---
 id: tool-result-untrusted
-tests: [TestRedactWithKeyFirstCount, TestRedactDetailsFallbackKeepsKeyRules, TestRedactDetailsFallbackLiteralKey, TestExecuteToolCall, TestToolExecPanicIsBlock, TestToolExecIsErrorSkipsCollect, TestToolExecContentMarshalPanic, TestToolExecRedactBeforeTruncate, TestTruncateBytes, TestRedact, TestRedactTokenBoundary, TestRedactEmailJSONByOriginal, TestRedactAuthLine, TestRedactAuthLineLong, TestRedactAuthLineRandom, TestRedactAuthLineLinear, TestRedactAuthHeader, TestRedactAuthHeaderAmbiguousQuotes, TestRedactAuthHeaderJSONL, TestRedactAuthHeaderRandom, TestRedactAuthHeaderLinear, TestFindAuthOrder, TestRedactCount, TestJSONSecret, TestUntrusted, FuzzRedact]
+tests: [TestRedactWithKeyFirstCount, TestRedactDetailsFallbackKeepsKeyRules, TestRedactDetailsFallbackLiteralKey, TestExecuteToolCall, TestToolExecPanicIsBlock, TestToolExecIsErrorSkipsCollect, TestToolExecContentMarshalPanic, TestToolExecRedactBeforeTruncate, TestTruncateBytes, TestRedact, TestRedactTokenBoundary, TestRedactEmailJSONByOriginal, TestRedactAuthLine, TestRedactAuthLineLong, TestRedactAuthLineRandom, TestRedactAuthLineLinear, TestRedactAuthHeader, TestRedactAuthHeaderAmbiguousQuotes, TestRedactAuthHeaderJSONL, TestRedactAuthHeaderRandom, TestRedactAuthHeaderLinear, TestFindAuthOrder, TestRedactCount, TestJSONSecret, TestRedactPassword, TestRedactPasswordKeeps, TestRedactPasswordStructure, TestRedactPasswordRandom, TestRedactPasswordLinear, TestUntrusted, FuzzRedact]
 behaviors: [tool-result-redact, tool-result-untrusted, tool-result-size-limit]
 ---
 # 工具結果先遮機密、再截斷、最後包成不可信資料區塊才進模型
@@ -29,6 +29,11 @@ behaviors: [tool-result-redact, tool-result-untrusted, tool-result-size-limit]
     - 關鍵字在 JSONL 的物件或陣列裡，憑證在下一行。
     - 關鍵字寫成 `\u` 跳脫、百分號編碼，或中間插了別的字（終端機顏色碼）。
     - JSON 裡名稱和值不在同一個物件或陣列（`[{"name":"Authorization"},{"value":"…"}]`）、`{"authorization":{"value":"…"}}`、數字的憑證。
+  - 鍵名以 `password`、`passwd`、`passphrase`、`pwd` 結尾（不分大小寫）的 `鍵: 值`、`鍵 = 值`（`:=`、`=>`、`==`、全形冒號也算）與旗標 `--password 值`，值換成 `[REDACTED:password]`，鍵名與引號保留。這條規則最後跑，只會比其他規則多遮；已經被別的規則整個遮掉的值不再換。
+    - 有引號時遮到同一行對應的結尾引號，沒有結尾引號就遮到行尾；沒有引號時遮到空白或引號，結尾的 `,;)}]` 保留。
+    - 原文整段或單獨一行（JSONL）是合法 JSON 時，只遮字串裡的內容，遮完仍是合法 JSON。
+    - 值看起來是程式碼時不遮，否則模型看不懂程式：型別與關鍵字（`str`、`null`、`required`）、另一個放密碼的變數（`new_password`、`self.password`、`$DB_PASSWORD`）、函式呼叫與取元素（`os.getenv(…)`）、範本（`${…}`、`{{…}}`、`%s`、`<your password>`）。`pwd` 的值是路徑時不遮。
+    - 已知不遮的寫法：沒有引號、中間有空格的密碼只遮第一段；值在下一行；密碼剛好是上面那些字，或開頭像函式呼叫（`abc(…`）；`"password: " + "值"` 這種提示文字後面才接的值；旗標與值是分開的字串（`["--password", "值"]`）；`mysql -p值`；XML 標籤裡的值。
   - 原文整段或單獨一行（JSONL）是合法 JSON 時，email 前面緊接 JSON 跳脫（`\n`、`\u003c`）只遮 email，跳脫保留，JSON 維持合法；跳脫後面直接接 `@`（`\n@functools.lru_cache`）不算 email。其他文字裡，反斜線後面的字母是帳號的一部分，一起遮（`CORP\bob@corp.com`）。帳號的字寫成 `\u` 跳脫（`\u0061@example.com`）時連跳脫一起遮；`@` 或網域寫成跳脫時不遮。email 後面直接黏著 GitHub token（`bob@corp.comghp_…`）時，兩個都遮。
   - 錯誤也走同一條管線：工具回 error、丟例外或 panic，訊息文字照樣遮蔽，格式是 `{"ok":false,"error":<訊息>}`。
   - 有遮蔽時寫一筆稽核 `redacted`，`Count` 是命中筆數，整行遮每多遮掉一段連續內容也算一筆（同一行裡別的規則命中的另外算；那一段已經被別的規則遮光時不再算）；沒命中不寫。金鑰先換成 `[REDACTED]` 之後規則才遮到的內容也算遮蔽（例如帳號含 `@`、又剛好是金鑰的連線字串，密碼要等帳號換掉後才對得上規則）：原文上的規則沒命中、只有這種遮蔽時，`Count` 是多遮掉的段數，照樣寫稽核。
