@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -29,9 +30,9 @@ var (
 	pwRef = regexp.MustCompile(`^(?:[$:@&*]?(?:\w+(?:\.|->|::))*(?:(?:\w*_)?(?i:` + pwName + `|pass|pw)|\w*(?:Password|Passwd|Passphrase|Pwd))|` + pwShell +
 		`|[&*!]{0,2}(?:[a-z]|event|self|this|user|account|opts|options|args|params|req|request|config|cfg|conf|settings|process|form|data|props|state|input|values|credentials|creds|` + pwName + `)(?:(?:\??\.|->)[A-Za-z_]+)+|(?:\w+\.)+(?:value|password_hash))$`)
 	// pwTyped:型別後面接預設值(str | None = "值"、Optional[str] = b"值")。第 1 組是值的引號
-	pwTyped    = regexp.MustCompile(`^[\w.&*?\[\], |]{1,100}?= *[bfru]?(\\*["'` + "`" + `])`)
+	pwTyped    = regexp.MustCompile(`^(?:[\w.&*?\[\], |\t]|\\t){1,100}?=` + pwGap + `[bfru]?(\\*["'` + "`" + `])`)
 	pwTypeName = regexp.MustCompile(`^[A-Za-z_][\w.]*$`)
-	pwDefault  = regexp.MustCompile(`^ *= *[bfru]?(\\*["'` + "`" + `])`)
+	pwDefault  = regexp.MustCompile(`^` + pwGap + `=` + pwGap + `[bfru]?(\\*["'` + "`" + `])`)
 	// pwIdent:括號前面可以有的名稱
 	pwIdent = regexp.MustCompile(`^(?:[&*!]{0,2}\$?[A-Za-z_](?:[\w.]|->|::)*|%[a-z]\b|\$)?`)
 	// pwTemplate:引號裡整段是範本或 shell 變數
@@ -179,6 +180,30 @@ func (t pwText) value(a, v int, sep string, keyQuoted, isPwd bool) int {
 	return t.bare(a, v, sep, isPwd)
 }
 
+// inPrompt:s[open] 的引號是提示文字的結尾(getpass("Password: ")),鍵名前面有一個沒配對的引號。只往前看 200 bytes。
+// 前面反斜線數量不同的是另一層引號;緊接在字後面的(User's)是撇號,不是開頭,f'…' 這種字首除外。
+func (t pwText) inPrompt(a, open int) bool {
+	before := t.s[max(t.start, a-200):a]
+	level := open - len(strings.TrimRight(t.s[:open], `\`))
+	in := false
+	for k := range len(before) {
+		if before[k] != t.s[open] {
+			continue
+		}
+		p := strings.TrimRight(before[:k], `\`)
+		if k-len(p) != level {
+			continue
+		}
+		rest := strings.TrimRightFunc(p, func(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) })
+		word := p[len(rest):]
+		if t.inJSON && word != "" && strings.HasSuffix(rest, `\`) {
+			word = word[1:] // \n 這種跳脫的字母
+		}
+		in = !in && (len(word) <= 2 && strings.Trim(word, "bfruBFRU") == "")
+	}
+	return in
+}
+
 // quoted 處理引號裡的值,v 是引號之後。開頭的引號前有 slashes 個反斜線,結尾的也要一樣多;更多的是值裡跳脫過的引號。
 func (t pwText) quoted(a, open, v int, q byte, slashes int, keyQuoted, isPwd bool) int {
 	closer := v == t.end
@@ -186,12 +211,8 @@ func (t pwText) quoted(a, open, v int, q byte, slashes int, keyQuoted, isPwd boo
 		c, _ := t.char(v)
 		closer = strings.IndexByte(" \t\r\n),;+]}>", c) >= 0
 	}
-	// getpass("Password: ") 的引號是提示文字的結尾:鍵名前面有一個沒配對的引號。只往前看 200 bytes
-	if closer && !keyQuoted {
-		before := t.s[max(t.start, a-200):a]
-		if strings.Count(before, string(q))%2 == 1 {
-			return v
-		}
+	if closer && !keyQuoted && t.inPrompt(a, v-1) {
+		return v
 	}
 	csv := false // CSV 欄位裡的引號寫兩次:""值""
 	if slashes == 0 && v < t.end {
@@ -352,14 +373,15 @@ func (t pwText) isCode(v int) bool {
 				return false
 			}
 			if open = open[:len(open)-1]; len(open) == 0 {
-				rest := t.s[min(j, v+len(s)) : v+len(s)]
-				return s[i:len(s)-len(rest)] == "[]" || pwCodeEnds(rest, template)
+				return t.s[v+i:j] == "[]" || pwCodeEnds(t.s[j:t.end], template)
 			}
 		}
 		prev = c
 	}
 	if nl := strings.Index(s, `\n`); t.inJSON && nl >= 0 {
 		s = s[:nl]
+	} else if v+len(s) < t.end {
+		return false // 只看到一半,不知道行尾是什麼
 	}
 	s = strings.TrimRight(s, " \t\r")
 	return !digits && strings.IndexByte("([{,", s[len(s)-1]) >= 0

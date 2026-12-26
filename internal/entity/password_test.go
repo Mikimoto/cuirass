@@ -89,6 +89,22 @@ func TestRedactPassword(t *testing.T) {
 		{"**Password**: `§`", "hunter2"},
 		{"password：§", "hunter2"},
 		{"https://h/login?password=§", "a&user=b"},
+		// 型別與預設值之間是 tab
+		{"password: str =\t\"§\"", "hunter2"},
+		{"password: str\t= \"§\"", "hunter2"},
+		{"password: str\t|\tNone\t=\t'§'", "hunter2"},
+		{"password: str=\t'§'", "hunter2"},
+		// 前面的撇號、外層字串的引號不是提示文字的開頭
+		{"User's password: '§'", ")hunter2"},
+		{"User's password: '§'", " hunter2"},
+		{"the users' password: '§'", " hunter2"},
+		{"José's password: '§'", ")hunter2"},
+		{`cmd := "password = \"§\""`, " )hunter2"},
+		{`cmd = 'User\'s password: \'§\''`, ")hunter2"},
+		// 看程式碼的範圍剛好切在括號後面:範圍的結尾不是值的結尾
+		{"password: §", strings.Repeat("a", 298) + "()hunter2"},
+		{"password: §", strings.Repeat("a", 299) + "(hunter2"},
+		{"password: §", strings.Repeat("a", 298) + "[,hunter2"},
 		// 旗標
 		{"mytool --password § --user bob", "hunter2"},
 		{"mytool --password=§", "hunter2"},
@@ -129,7 +145,7 @@ func TestRedactPasswordKeeps(t *testing.T) {
 		"password = os.getenv('DB_PW')", "password: process.env.DB_PASSWORD", "password = os.environ['X']", "password=password", "self.password = new_password",
 		"password: ${DB_PASSWORD}", "password: {{ .Values.db }}", "password: ${{ secrets.X }}", "password = \"${var.x}\"", "password=$DB_PASSWORD", "password = :password", "password = ?",
 		`f"password={pw}"`, `"password: %s"`, "password: <your password>", "password: ********", "password: \"\"", "password:", "password: |",
-		`getpass("Password: ")`, `print("password: " + x, "y")`, `print("password:", x, "y")`, "using password: YES", "if password != confirm:", "if password == nil {",
+		`getpass("Password: ")`, "getpass('Password: ')", "getpass(f'Password: ')", "x\n'Password: ')", `bash -c "getpass(\"Password: \")"`, "password = " + strings.Repeat("a", 298) + "()", "password: str\t= None", `print("password: " + x, "y")`, `print("password:", x, "y")`, "using password: YES", "if password != confirm:", "if password == nil {",
 		"--password string   login password", "--password PASSWORD", "use --password to log in", "add_argument('--password', help='x')",
 		"PWD=/Users/me", "pwd: ~/src", "OLDPWD=/tmp", "pwd := os.Getwd()", "Password: &opts.Password,", "password := []byte(x)", "passwd := Data{",
 		"def f(password=None):", "<label>Password:</label>", "password = (a, b)", `"password": ["This field is required."]`, "password: []byte", "password: Option<String>,", "password: &str,",
@@ -222,7 +238,7 @@ func TestRedactPasswordRandom(t *testing.T) {
 
 func TestRedactPasswordLinear(t *testing.T) {
 	const size = 400_000
-	for _, unit := range []string{"password::", "password:", "$password:", "password->", "a.password:", "password=>", "password", "password ", "password=", "password:\"", "password: 'a", "--password ", ")", ",", "]}", "[REDACTED]", "[REDACTED)", "password: str=", "password: A<b", "password=\"\"a", "password: a =", "password: {a:", "password=f(a", "password=''", "password: a[]", "password=(", "password: Aa ", "password: a|", "password: a[", "password=a[b", "password=(a", "password=a<b ", "password: a.", "password '", "password=f(", "password=<a ", "password: str ", "password=\\", "pwd", "pwd=\"\"", "-", " ", "password\\\\"} {
+	for _, unit := range []string{"password::", "password:", "$password:", "password->", "a.password:", "password=>", "password", "password ", "password=", "password:\"", "password: 'a", "--password ", ")", ",", "]}", "[REDACTED]", "[REDACTED)", "password: str=", "password: A<b", "password=\"\"a", "password: a =", "password: {a:", "password=f(a", "password=''", "password: a[]", "password=(", "password: Aa ", "password: a|", "password: a[", "password=a[b", "password=(a", "password=a<b ", "password: a.", "password '", "password=f(", "password=<a ", "password: str ", "password: str\t", "'s password: ' ", "password=\\", "pwd", "pwd=\"\"", "-", " ", "password\\\\"} {
 		body := "password: " + strings.Repeat(unit, size/len(unit))
 		b, _ := json.Marshal(body)
 		mark := "password: x[REDACTED:" + strings.Repeat("a", size/2) + strings.Repeat(")", size/2)
