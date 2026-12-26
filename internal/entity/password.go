@@ -26,14 +26,14 @@ var (
 	pwWord = regexp.MustCompile(`^(?i:(?:\||^)[&*]?(?:(?:string|int|boolean)[!?]?|str|SecretStr|bool|integer|number|bytes?|any|object|none|null|nil|undefined|true|false|yes|no|required|optional|empty|unset|is|to|or|and|for|with|the|your|flag|option|must|await|new))+$`)
 	// pwRef:值是另一個放密碼的變數(new_password、newPassword、$DB_PASSWORD、:password)、shell 變數,
 	// 或程式常見物件的屬性(e.target.value)。correct.horse 不算:密碼也會用點隔開
-	pwRef = regexp.MustCompile(`^(?:[$:@&*]?(?:\w+(?:\.|->))*(?:(?:\w*_)?(?i:` + pwName + `|pass|pw)|\w*(?:Password|Passwd|Passphrase|Pwd))|` + pwShell +
+	pwRef = regexp.MustCompile(`^(?:[$:@&*]?(?:\w+(?:\.|->|::))*(?:(?:\w*_)?(?i:` + pwName + `|pass|pw)|\w*(?:Password|Passwd|Passphrase|Pwd))|` + pwShell +
 		`|[&*!]{0,2}(?:[a-z]|event|self|this|user|account|opts|options|args|params|req|request|config|cfg|conf|settings|process|form|data|props|state|input|values|credentials|creds|` + pwName + `)(?:(?:\??\.|->)[A-Za-z_]+)+|(?:\w+\.)+(?:value|password_hash))$`)
 	// pwTyped:型別後面接預設值(str | None = "值"、Optional[str] = b"值")。第 1 組是值的引號
 	pwTyped    = regexp.MustCompile(`^[\w.&*?\[\], |]{1,100}?= *[bfru]?(\\*["'` + "`" + `])`)
 	pwTypeName = regexp.MustCompile(`^[A-Za-z_][\w.]*$`)
 	pwDefault  = regexp.MustCompile(`^ *= *[bfru]?(\\*["'` + "`" + `])`)
 	// pwIdent:括號前面可以有的名稱
-	pwIdent = regexp.MustCompile(`^(?:[&*!]{0,2}\$?[A-Za-z_](?:[\w.]|->)*|%[a-z]\b|\$)?`)
+	pwIdent = regexp.MustCompile(`^(?:[&*!]{0,2}\$?[A-Za-z_](?:[\w.]|->|::)*|%[a-z]\b|\$)?`)
 	// pwTemplate:引號裡整段是範本或 shell 變數
 	pwTemplate = regexp.MustCompile(`^(?:\$?\{\{?[^{}]*\}\}?|\$\([^()]*\)|%[a-z]|<[A-Za-z][\w -]*>|` + pwShell + `)$`)
 	// 括號裡的樣子:pwArg 是參數,pwBrace 是範本或結構,pwTag 是標籤,pwGeneric 是泛型(名稱大寫開頭,<br> 是網頁換行)
@@ -120,6 +120,8 @@ func (t pwText) scan() {
 		a, v := i+m[0], i+m[1]
 		isPwd := m[3]-m[2] == len("pwd")
 		switch {
+		case m[4] >= 0 && t.s[i+m[4]] == ']' && t.s[i+m[6]:i+m[7]] != "=>":
+			i = v // [forgot password]: 網址 是 markdown 連結;PHP 印出的陣列才是 [password] => 值
 		case m[6] >= 0:
 			i = t.value(a, v, t.s[i+m[6]:i+m[7]], m[4] >= 0, isPwd)
 		case m[8] < m[9] && (v < t.end && t.s[v] == '\'' || t.isFlag(a)):
@@ -309,7 +311,7 @@ func (t pwText) isCode(v int) bool {
 	case digits && !pwArg.MatchString(s[i:]),
 		s[i] == '{' && name != "$" && !pwBrace.MatchString(s[i:]),
 		s[i] == '<' && template && !pwTag.MatchString(s[i:]),
-		s[i] == '<' && !template && (!pwGeneric.MatchString(s) || strings.HasPrefix(s[i:], "<br")):
+		s[i] == '<' && !template && (!pwGeneric.MatchString(s) || len(s) > i+2 && strings.EqualFold(s[i:i+3], "<br")):
 		return false
 	}
 	depth := 0
@@ -335,6 +337,9 @@ func (t pwText) isCode(v int) bool {
 
 // pwCodeEnds:程式碼後面接得上 s。範本後面還可以是網址的一部分({pw}@host)。
 func pwCodeEnds(s string, template bool) bool {
+	if len(s) > 1 && s[0] == '?' && strings.IndexByte(";.,)", s[1]) >= 0 {
+		return true // Rust 的 f()?;
+	}
 	return s == "" || s[0] <= ' ' || strings.IndexByte("\"'`\\,;:.()[]{}<>+|", s[0]) >= 0 || template && strings.IndexByte("@&/?=", s[0]) >= 0
 }
 
