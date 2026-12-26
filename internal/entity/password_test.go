@@ -101,6 +101,10 @@ func TestRedactPassword(t *testing.T) {
 		{"José's password: '§'", ")hunter2"},
 		{`cmd := "password = \"§\""`, " )hunter2"},
 		{`cmd = 'User\'s password: \'§\''`, ")hunter2"},
+		{`path = "C:\\Users\\"; password = "§"`, " hunter2"},
+		{`{dir: "C:\\temp\\", password: "§"}`, ")hunter2"},
+		{`sep = '\\'; password = '§' x`, ")hunter2"},
+		{`cmd := "p = \"C:\\\\\"; password = \"§\""`, ")hunter2"},
 		// 看程式碼的範圍剛好切在括號後面:範圍的結尾不是值的結尾
 		{"password: §", strings.Repeat("a", 298) + "()hunter2"},
 		{"password: §", strings.Repeat("a", 299) + "(hunter2"},
@@ -145,7 +149,7 @@ func TestRedactPasswordKeeps(t *testing.T) {
 		"password = os.getenv('DB_PW')", "password: process.env.DB_PASSWORD", "password = os.environ['X']", "password=password", "self.password = new_password",
 		"password: ${DB_PASSWORD}", "password: {{ .Values.db }}", "password: ${{ secrets.X }}", "password = \"${var.x}\"", "password=$DB_PASSWORD", "password = :password", "password = ?",
 		`f"password={pw}"`, `"password: %s"`, "password: <your password>", "password: ********", "password: \"\"", "password:", "password: |",
-		`getpass("Password: ")`, "getpass('Password: ')", "getpass(f'Password: ')", "x\n'Password: ')", `bash -c "getpass(\"Password: \")"`, "password = " + strings.Repeat("a", 298) + "()", "password: str\t= None", `print("password: " + x, "y")`, `print("password:", x, "y")`, "using password: YES", "if password != confirm:", "if password == nil {",
+		`getpass("Password: ")`, "getpass('Password: ')", "getpass(f'Password: ')", "x\n'Password: ')", `path = "C:\\"; pw = getpass("Password: ")`, `sep = '\\'; pw = input('Password: ')`, `wprintf(L"Password: ");`, `read -sp"Password: " pw`, `bash -c "getpass(\"Password: \")"`, "password = " + strings.Repeat("a", 298) + "()", "password: str\t= None", `print("password: " + x, "y")`, `print("password:", x, "y")`, "using password: YES", "if password != confirm:", "if password == nil {",
 		"--password string   login password", "--password PASSWORD", "use --password to log in", "add_argument('--password', help='x')",
 		"PWD=/Users/me", "pwd: ~/src", "OLDPWD=/tmp", "pwd := os.Getwd()", "Password: &opts.Password,", "password := []byte(x)", "passwd := Data{",
 		"def f(password=None):", "<label>Password:</label>", "password = (a, b)", `"password": ["This field is required."]`, "password: []byte", "password: Option<String>,", "password: &str,",
@@ -199,7 +203,7 @@ func TestRedactPasswordStructure(t *testing.T) {
 	}
 }
 
-// 隨機拼湊:只會比其他規則多遮、合法 JSON 仍合法、再遮一次不變。
+// 隨機拼湊:只會比其他規則多遮、合法 JSON 仍合法。
 func TestRedactPasswordRandom(t *testing.T) {
 	r := rand.New(rand.NewPCG(7, 8))
 	parts := []string{"password", "PASSWORD", "db_pwd", "--password", ": ", "=", " = ", ":=", "==", "=>", " ", "\t", "\n", "\r\n", `"`, "'", "`", `\`, `\"`, `\\`, `\n`, `\t`, `\u0061`, ",", ")", "]", "}", "{", "[", "(", "$", "%s", "str", "a", "x9", "中", "\u3000", "\xff", "**", "a@corp.com", "[REDACTED]", "KEY=", "u://a:b@c", "-----BEGIN PRIVATE KEY-----"}

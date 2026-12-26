@@ -181,27 +181,36 @@ func (t pwText) value(a, v int, sep string, keyQuoted, isPwd bool) int {
 }
 
 // inPrompt:s[open] 的引號是提示文字的結尾(getpass("Password: ")),鍵名前面有一個沒配對的引號。只往前看 200 bytes。
-// 前面反斜線數量不同的是另一層引號;緊接在字後面的(User's)是撇號,不是開頭,f'…' 這種字首除外。
-func (t pwText) inPrompt(a, open int) bool {
+// slashes 是這個引號前的反斜線數,數量不同的是另一層引號。緊接在字後面的 '(User's)是撇號,不是開頭,f'…' 這種字首除外。
+func (t pwText) inPrompt(a, open, slashes int) bool {
 	before := t.s[max(t.start, a-200):a]
-	level := open - len(strings.TrimRight(t.s[:open], `\`))
 	in := false
 	for k := range len(before) {
 		if before[k] != t.s[open] {
 			continue
 		}
 		p := strings.TrimRight(before[:k], `\`)
-		if k-len(p) != level {
+		run := k - len(p)
+		if t.inJSON {
+			run /= 2
+		}
+		if in { // 結尾的引號前可以有成對的反斜線("C:\\")
+			in = run < slashes || (run-slashes)%(2*slashes+2) != 0
 			continue
 		}
-		rest := strings.TrimRightFunc(p, func(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) })
-		word := p[len(rest):]
-		if t.inJSON && word != "" && strings.HasSuffix(rest, `\`) {
-			word = word[1:] // \n 這種跳脫的字母
-		}
-		in = !in && (len(word) <= 2 && strings.Trim(word, "bfruBFRU") == "")
+		in = run == slashes && (before[k] != '\'' || !t.afterWord(p))
 	}
 	return in
+}
+
+// afterWord:p 的結尾是一個字,而且不是字串的字首(f、rb)。
+func (t pwText) afterWord(p string) bool {
+	rest := strings.TrimRightFunc(p, func(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) })
+	word := p[len(rest):]
+	if t.inJSON && word != "" && strings.HasSuffix(rest, `\`) {
+		word = word[1:] // \n 這種跳脫的字母
+	}
+	return len(word) > 2 || strings.Trim(word, "bfruBFRU") != ""
 }
 
 // quoted 處理引號裡的值,v 是引號之後。開頭的引號前有 slashes 個反斜線,結尾的也要一樣多;更多的是值裡跳脫過的引號。
@@ -211,7 +220,7 @@ func (t pwText) quoted(a, open, v int, q byte, slashes int, keyQuoted, isPwd boo
 		c, _ := t.char(v)
 		closer = strings.IndexByte(" \t\r\n),;+]}>", c) >= 0
 	}
-	if closer && !keyQuoted && t.inPrompt(a, v-1) {
+	if closer && !keyQuoted && t.inPrompt(a, v-1, slashes) {
 		return v
 	}
 	csv := false // CSV 欄位裡的引號寫兩次:""值""
