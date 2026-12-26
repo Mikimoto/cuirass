@@ -49,6 +49,19 @@ func TestRedactPassword(t *testing.T) {
 		{"password: §", "<xKz9"},
 		{"password: §", "[xKz9"},
 		{"password => §", "hunter2"},
+		{"\"password: §\"", "c2VjcmV0cGE="},
+		{"password => password === '§'", "x1"},
+		{"password: §", "Summer(2024)!"},
+		{"password: §", "aB[x9]Kz!7"},
+		{"password: §", "Xk<v9>Qz"},
+		{"password: §", "(abc)Xyz9!"},
+		{"password: §", "{abc}Secret9"},
+		{"user: bob | password: § | role = 'admin'", "hunter2"},
+		{"password: §", "New!"},
+		{"password: str = b'§'", "hunter2"},
+		{"DB_PASSWORD: &str = '§';", "hunter2"},
+		{"let password: String? = '§'", "hunter2"},
+		{"ALTER USER bob PASSWORD '§';", "it''s"},
 		{"password: §", "correct.horse.battery.staple"},
 		{"passphrase: §", "hunter2"},
 		{"MYSQL_PWD: §", "hunter2"},
@@ -100,7 +113,7 @@ func TestRedactPasswordKeeps(t *testing.T) {
 		"--password string   login password", "--password PASSWORD", "use --password to log in", "add_argument('--password', help='x')",
 		"PWD=/Users/me", "pwd: ~/src", "OLDPWD=/tmp", "pwd := os.Getwd()", "Password: &opts.Password,", "password := []byte(x)", "passwd := Data{",
 		"def f(password=None):", "<label>Password:</label>", "password = (a, b)", `"password": ["This field is required."]`, "password: []byte", "password: Option<String>,", "password: &str,",
-		`mysql --password="$MYSQL_PW" x`, "password=\"$1\"", "password=$1", "setState({ password: e.target.value })", "password = user.password_hash", "password = await getPassword()", "password: new FormControl('')", "password => password.length >= 8", "password => !password.trim()", "password => {", "password: List[str]", "Password: &Data{}", "password = <T>(x: T)", "password = foo(a, b)", "password = form.fields.value,", "'password ' + x + 'y'", `<input type="password" name="x">`,
+		`mysql --password="$MYSQL_PW" x`, "password=\"$1\"", "password=$1", "setState({ password: e.target.value })", "password = user.password_hash", "password = await getPassword()", "password: new FormControl('')", "password => password.length >= 8", "password => !password.trim()", "password => {", "$password = md5($_POST['password']);", "password = sha256(raw)", "password = base64.b64encode(x)", "password = generate_password(length=12)", "password = fn(a + b)", "password = params[:password]", "--password '$password'", "password = foo(\n  a)", "password: Map<string, string>", "url = `u:password={pw}@h`", "password: List[str]", "Password: &Data{}", "password = <T>(x: T)", "password = foo(a, b)", "password = form.fields.value,", "'password ' + x + 'y'", `<input type="password" name="x">`,
 	} {
 		if got, n := RedactCount(in, nil); got != in || n != 0 {
 			t.Errorf("%q 被改成 %q(%d 筆)", in, got, n)
@@ -123,7 +136,9 @@ func TestRedactPasswordStructure(t *testing.T) {
 		{`{"a":"password: x","b":"c"}`, `{"a":"password: ` + pwMark + `","b":"c"}`},
 		{`{"a":"password: x\nuser: \"bob\""}`, `{"a":"password: ` + pwMark + `\nuser: \"bob\""}`},
 		{`{"a":"password: \u4e2dx"}`, `{"a":"password: ` + pwMark + `"}`},
-		{`{"ssh_passphrase":"x y"}`, `{"ssh_passphrase":"[REDACTED:json-secret]"}`},
+		{`{"ssh_passphrase" : "x y","n":["a"]}`, `{"ssh_passphrase" : "` + pwMark + `","n":["a"]}`},
+		{`{"password":"ab\"cd ef","b":"c"}`, `{"password":"` + pwMark + `","b":"c"}`},
+		{`{"passphrase":{"a":"b"},"passphrase":["c"],"passphrase":null,"d":"e"}`, `{"passphrase":{"a":"b"},"passphrase":["c"],"passphrase":null,"d":"e"}`},
 		{`{"password":12345}`, `{"password":12345}`},
 		// JSON 包 JSON 包 JSON
 		{`{"a":"{\"b\":\"{\\\"password\\\":\\\"x\\\",\\\"c\\\":1}\"}"}`, `{"a":"{\"b\":\"{\\\"password\\\":\\\"` + pwMark + `\\\",\\\"c\\\":1}\"}"}`},
@@ -181,10 +196,11 @@ func TestRedactPasswordRandom(t *testing.T) {
 
 func TestRedactPasswordLinear(t *testing.T) {
 	const size = 400_000
-	for _, unit := range []string{"password", "password ", "password=", "password:\"", "password: 'a", "--password ", ")", ",", "]}", "[REDACTED]", "[REDACTED)", "password=(", "password: Aa ", "password: a|", "password: a[", "password=a[b", "password=(a", "password=a<b ", "password: a.", "password '", "password=f(", "password=<a ", "password: str ", "password=\\", "pwd", "pwd=\"\"", "-", " ", "password\\\\"} {
+	for _, unit := range []string{"password", "password ", "password=", "password:\"", "password: 'a", "--password ", ")", ",", "]}", "[REDACTED]", "[REDACTED)", "password: str=", "password=f(a", "password=''", "password: a[]", "password=(", "password: Aa ", "password: a|", "password: a[", "password=a[b", "password=(a", "password=a<b ", "password: a.", "password '", "password=f(", "password=<a ", "password: str ", "password=\\", "pwd", "pwd=\"\"", "-", " ", "password\\\\"} {
 		body := "password: " + strings.Repeat(unit, size/len(unit))
 		b, _ := json.Marshal(body)
-		for _, s := range []string{body, string(b)} {
+		mark := "password: x[REDACTED:" + strings.Repeat("a", size/2) + strings.Repeat(")", size/2)
+		for _, s := range []string{body, string(b), mark} {
 			start := time.Now()
 			Redact(s)
 			if d := time.Since(start); d > 5*time.Second {
