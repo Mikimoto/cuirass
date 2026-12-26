@@ -20,20 +20,20 @@ const (
 var (
 	// pwKey 的組:1 鍵名結尾、2 鍵名後的引號、3 分隔符號、4 沒有分隔符號時的空白(只有旗標 --password 值 與 SQL 的 PASSWORD '值' 才算)。
 	// ** 是 markdown 粗體,：是全形冒號。
-	pwKey    = regexp.MustCompile(`(?i)(` + pwName + `)(?:((?:\\*["'` + "`" + `]){1,2}\]?)?\??(?:\*\*)?` + pwGap + `(:=|=>|[!=]=?=|=|:|：)(?:\*\*)?` + pwGap + `|(` + pwGap + `))`)
+	pwKey    = regexp.MustCompile(`(?i)(` + pwName + `)(?:((?:\\*["'` + "`" + `]){1,2}\]?|\])?\??(?:\*\*)?` + pwGap + `(:=|=>|[!=]=?=|=|:|：)(?:\*\*)?` + pwGap + `|(` + pwGap + `))`)
 	pwKeyEnd = regexp.MustCompile(`(?i:` + pwName + `)$`)
 	// pwWord:值是型別、關鍵字或說明文字
 	pwWord = regexp.MustCompile(`^(?i:(?:\||^)[&*]?(?:(?:string|int|boolean)[!?]?|str|SecretStr|bool|integer|number|bytes?|any|object|none|null|nil|undefined|true|false|yes|no|required|optional|empty|unset|is|to|or|and|for|with|the|your|flag|option|must|await|new))+$`)
 	// pwRef:值是另一個放密碼的變數(new_password、newPassword、$DB_PASSWORD、:password)、shell 變數,
 	// 或程式常見物件的屬性(e.target.value)。correct.horse 不算:密碼也會用點隔開
-	pwRef = regexp.MustCompile(`^(?:[$:@&*]?(?:\w+\.)*(?:(?:\w*_)?(?i:` + pwName + `|pass|pw)|\w*(?:Password|Passwd|Passphrase|Pwd))|` + pwShell +
-		`|[&*!]{0,2}(?:[a-z]|event|self|this|user|account|opts|options|args|params|req|request|config|cfg|conf|settings|process|form|data|props|state|input|values|credentials|creds|` + pwName + `)(?:\??\.[A-Za-z_]+)+|(?:\w+\.)+(?:value|password_hash))$`)
+	pwRef = regexp.MustCompile(`^(?:[$:@&*]?(?:\w+(?:\.|->))*(?:(?:\w*_)?(?i:` + pwName + `|pass|pw)|\w*(?:Password|Passwd|Passphrase|Pwd))|` + pwShell +
+		`|[&*!]{0,2}(?:[a-z]|event|self|this|user|account|opts|options|args|params|req|request|config|cfg|conf|settings|process|form|data|props|state|input|values|credentials|creds|` + pwName + `)(?:(?:\??\.|->)[A-Za-z_]+)+|(?:\w+\.)+(?:value|password_hash))$`)
 	// pwTyped:型別後面接預設值(str | None = "值"、Optional[str] = b"值")。第 1 組是值的引號
 	pwTyped    = regexp.MustCompile(`^[\w.&*?\[\], |]{1,100}?= *[bfru]?(\\*["'` + "`" + `])`)
 	pwTypeName = regexp.MustCompile(`^[A-Za-z_][\w.]*$`)
 	pwDefault  = regexp.MustCompile(`^ *= *[bfru]?(\\*["'` + "`" + `])`)
 	// pwIdent:括號前面可以有的名稱
-	pwIdent = regexp.MustCompile(`^(?:[&*!]{0,2}\$?[A-Za-z_][\w.]*|%[a-z]\b|\$)?`)
+	pwIdent = regexp.MustCompile(`^(?:[&*!]{0,2}\$?[A-Za-z_](?:[\w.]|->)*|%[a-z]\b|\$)?`)
 	// pwTemplate:引號裡整段是範本或 shell 變數
 	pwTemplate = regexp.MustCompile(`^(?:\$?\{\{?[^{}]*\}\}?|\$\([^()]*\)|%[a-z]|<[A-Za-z][\w -]*>|` + pwShell + `)$`)
 	// 括號裡的樣子:pwArg 是參數,pwBrace 是範本或結構,pwTag 是標籤,pwGeneric 是泛型(名稱大寫開頭,<br> 是網頁換行)
@@ -309,7 +309,7 @@ func (t pwText) isCode(v int) bool {
 	case digits && !pwArg.MatchString(s[i:]),
 		s[i] == '{' && name != "$" && !pwBrace.MatchString(s[i:]),
 		s[i] == '<' && template && !pwTag.MatchString(s[i:]),
-		s[i] == '<' && !template && !pwGeneric.MatchString(s):
+		s[i] == '<' && !template && (!pwGeneric.MatchString(s) || strings.HasPrefix(s[i:], "<br")):
 		return false
 	}
 	depth := 0
@@ -318,7 +318,9 @@ func (t pwText) isCode(v int) bool {
 		case '(', '[', '{', '<':
 			depth++
 		case ')', ']', '}', '>':
-			depth--
+			if s[j] != '>' || s[j-1] != '-' && s[j-1] != '=' { // -> 與 => 不是括號
+				depth--
+			}
 		}
 		if depth == 0 {
 			return s[i:j+1] == "[]" || pwCodeEnds(s[j+1:], template)

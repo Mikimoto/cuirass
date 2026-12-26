@@ -49,6 +49,7 @@ func TestRedactPassword(t *testing.T) {
 		{"password: §", "<xKz9"},
 		{"password: §", "[xKz9"},
 		{"password => §", "hunter2"},
+		{"[password] => §", "hunter2"},
 		{"\"password: §\"", "c2VjcmV0cGE="},
 		{"password => password === '§'", "x1"},
 		{"password: §", "Summer(2024)!"},
@@ -123,7 +124,7 @@ func TestRedactPasswordKeeps(t *testing.T) {
 		"--password string   login password", "--password PASSWORD", "use --password to log in", "add_argument('--password', help='x')",
 		"PWD=/Users/me", "pwd: ~/src", "OLDPWD=/tmp", "pwd := os.Getwd()", "Password: &opts.Password,", "password := []byte(x)", "passwd := Data{",
 		"def f(password=None):", "<label>Password:</label>", "password = (a, b)", `"password": ["This field is required."]`, "password: []byte", "password: Option<String>,", "password: &str,",
-		`mysql --password="$MYSQL_PW" x`, "password=\"$1\"", "password=$1", "setState({ password: e.target.value })", "password = user.password_hash", "password = await getPassword()", "password: new FormControl('')", "password => password.length >= 8", "password => !password.trim()", "password => {", "$password = md5($_POST['password']);", "password = sha256(raw)", "password = base64.b64encode(x)", "password = generate_password(length=12)", "password = fn(a + b)", "password = params[:password]", "--password '$password'", "password = foo(\n  a)", "password: Map<string, string>", "url = `u:password={pw}@h`", "password: List[str]", "Password: &Data{}", "password = <T>(x: T)", "password = foo(a, b)", "password = form.fields.value,", "'password ' + x + 'y'", `<input type="password" name="x">`,
+		`mysql --password="$MYSQL_PW" x`, "password=\"$1\"", "password=$1", "setState({ password: e.target.value })", "password = user.password_hash", "password = await getPassword()", "password: new FormControl('')", "password => password.length >= 8", "password => !password.trim()", "password => {", "$password = md5($_POST['password']);", "password = sha256(raw)", "password = base64.b64encode(x)", "password = generate_password(length=12)", "password = fn(a + b)", "password = params[:password]", "'password' => $this->password,", "$user->password = $request->password;", "password = args->password;", "'password' => bcrypt($request->password),", "password = $request->get('x')", "password: items.map(x => x.y)", "--password '$password'", "password = foo(\n  a)", "password: Map<string, string>", "url = `u:password={pw}@h`", "password: List[str]", "Password: &Data{}", "password = <T>(x: T)", "password = foo(a, b)", "password = form.fields.value,", "'password ' + x + 'y'", `<input type="password" name="x">`,
 	} {
 		if got, n := RedactCount(in, nil); got != in || n != 0 {
 			t.Errorf("%q 被改成 %q(%d 筆)", in, got, n)
@@ -162,7 +163,7 @@ func TestRedactPasswordStructure(t *testing.T) {
 		}
 	}
 	// 網頁換行與沒見過的型別:多遮一點,密碼不留
-	for _, in := range []string{"Password: hunter2<br>", "<p>Password: hunter2</p>", "Password: changeme<br><br>Thanks changeme2", "password: SecureString = \"hunter2\"", "password: pydantic.SecretStr = \"hunter2\"", `{"passphrase":"${hunter2}"}`} {
+	for _, in := range []string{"Password: hunter2<br>", "<p>Password: hunter2</p>", "Password: changeme<br><br>Thanks changeme2", "Password: XYchangeme<br>", "password: SecureString = \"hunter2\"", "password: pydantic.SecretStr = \"hunter2\"", `{"passphrase":"${hunter2}"}`} {
 		if got := Redact(in); strings.Contains(got, "hunter2") || strings.Contains(got, "changeme<") {
 			t.Errorf("%q 留下 %q", in, got)
 		}
