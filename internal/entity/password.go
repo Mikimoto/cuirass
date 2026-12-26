@@ -269,8 +269,8 @@ func (t pwText) bare(a, v int, sep string, isPwd bool) int {
 		val = val[:len(val)-1]
 	}
 	hasText := strings.ContainsFunc(val, func(r rune) bool { return r >= 0x80 || r != '_' && isWord(r) })
-	// 全是符號的密碼(!@#$%^&*)。***、...、$@、<%= 是佔位或程式碼
-	symbols := len(val) >= 3 && strings.ContainsAny(val, "!@#$%^&") && !strings.HasPrefix(val, "<%")
+	// 全是符號的密碼(!@#$%^&*)。***、...、###、$@、<%=、{%- 是佔位或範本
+	symbols := len(val) >= 3 && strings.ContainsAny(val, "!@$%^&") && val[0] != '<' && val[0] != '{'
 	if !hasText && !symbols || pwDone.MatchString(val) {
 		return max(end, v)
 	}
@@ -329,9 +329,9 @@ func (t pwText) isCode(v int) bool {
 		s[i] == '<' && !template && (!pwGeneric.MatchString(s) || len(s) > i+2 && strings.EqualFold(s[i:i+3], "<br")):
 		return false
 	}
-	angle := s[i] == '<' // 只有泛型與標籤的 < > 是括號,f(a > b) 不是
-	var open []byte      // 還沒關的括號,要用哪個字關
-	var str, prev byte   // 字串裡的括號不算
+	// 字串裡的括號也算:aws.String("h]6E") 的括號對不上,當成密碼遮掉
+	var open []byte // 還沒關的括號,要用哪個字關
+	var prev byte
 	for j := v + i; j < v+len(s); {
 		c, w := t.char(j)
 		if c == '\n' {
@@ -339,22 +339,15 @@ func (t pwText) isCode(v int) bool {
 		}
 		j += w
 		switch {
-		case str != 0:
-			if c == '\\' && j < t.end {
-				_, w = t.char(j)
-				j += w
-			} else if c == str {
-				str = 0
-			}
-		case c == '"' || c == '\'' || c == '`':
-			str = c
+		case (c == '<' || c == '>') && prev == ' ' && s[i] != '<', c == '>' && (prev == '-' || prev == '='):
+			// 比較(a > b)、-> 與 => 不是括號
 		case c == '(':
 			open = append(open, ')')
 		case c == '[' || c == '{':
 			open = append(open, c+2)
-		case c == '<' && angle:
+		case c == '<':
 			open = append(open, '>')
-		case c == ')' || c == ']' || c == '}' || c == '>' && angle && prev != '-' && prev != '=': // -> 與 => 不是括號
+		case c == ')' || c == ']' || c == '}' || c == '>':
 			if c != open[len(open)-1] {
 				return false
 			}
@@ -369,7 +362,7 @@ func (t pwText) isCode(v int) bool {
 		s = s[:nl]
 	}
 	s = strings.TrimRight(s, " \t\r")
-	return !digits && str == 0 && strings.IndexByte("([{,", s[len(s)-1]) >= 0
+	return !digits && strings.IndexByte("([{,", s[len(s)-1]) >= 0
 }
 
 // pwCodeEnds:程式碼後面接得上 s。範本後面還可以是網址的一部分({pw}@host)。
