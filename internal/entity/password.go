@@ -16,6 +16,8 @@ const (
 	pwShell = `\$(?:[A-Z_][A-Z0-9_]*|\d)`
 	// pwGap 是 jsWS 去掉 \n、\r,加上 JSON 跳脫的 tab
 	pwGap = `(?:[\t\v\f \x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}]|\\t)*`
+	// pwPrefix 是 Python 字串的字首(b"值"、Rb"值")
+	pwPrefix = `(?i:[bfru]|[bf]r|r[bf])?`
 )
 
 var (
@@ -30,9 +32,10 @@ var (
 	pwRef = regexp.MustCompile(`^(?:[$:@&*]?(?:\w+(?:\.|->|::))*(?:(?:\w*_)?(?i:` + pwName + `|pass|pw)|\w*(?:Password|Passwd|Passphrase|Pwd))|` + pwShell +
 		`|[&*!]{0,2}(?:[a-z]|event|self|this|user|account|opts|options|args|params|req|request|config|cfg|conf|settings|process|form|data|props|state|input|values|credentials|creds|` + pwName + `)(?:(?:\??\.|->)[A-Za-z_]+)+|(?:\w+\.)+(?:value|password_hash))$`)
 	// pwTyped:型別後面接預設值(str | None = "值"、Optional[str] = b"值")。第 1 組是值的引號
-	pwTyped    = regexp.MustCompile(`^(?:[\w.&*?\[\], |\t]|\\t){1,100}?=` + pwGap + `[bfru]?(\\*["'` + "`" + `])`)
+	pwTyped    = regexp.MustCompile(`^(?:[\w.&*?\[\], |\t]|\\t){1,100}?=` + pwGap + pwPrefix + `(\\*["'` + "`" + `])`)
+	pwString   = regexp.MustCompile(`^` + pwPrefix + `\\*["'` + "`" + `]`)
 	pwTypeName = regexp.MustCompile(`^[A-Za-z_][\w.]*$`)
-	pwDefault  = regexp.MustCompile(`^` + pwGap + `=` + pwGap + `[bfru]?(\\*["'` + "`" + `])`)
+	pwDefault  = regexp.MustCompile(`^` + pwGap + `=` + pwGap + pwPrefix + `(\\*["'` + "`" + `])`)
 	// pwIdent:括號前面可以有的名稱
 	pwIdent = regexp.MustCompile(`^(?:[&*!]{0,2}\$?[A-Za-z_](?:[\w.]|->|::)*|%[a-z]\b|\$)?`)
 	// pwTemplate:引號裡整段是範本或 shell 變數
@@ -161,6 +164,11 @@ func (t pwText) char(i int) (byte, int) {
 // value 處理從 v 開始的值,回傳接著從哪裡找。
 func (t pwText) value(a, v int, sep string, keyQuoted, isPwd bool) int {
 	i, slashes := v, 0
+	prefix := pwString.MatchString(t.s[v:t.end])
+	for prefix && isWord(rune(t.s[i])) {
+		i++
+	}
+	prefix = i > v
 	for i < t.end {
 		c, w := t.char(i)
 		if c == '\\' {
@@ -169,6 +177,9 @@ func (t pwText) value(a, v int, sep string, keyQuoted, isPwd bool) int {
 			continue
 		}
 		if c == '"' || c == '\'' || c == '`' {
+			if prefix && !keyQuoted && t.isPromptEnd(a, i+w, slashes) {
+				break // echo "password: b" 的引號是外層字串的結尾,b 是密碼
+			}
 			return t.quoted(a, v, i+w, c, slashes, keyQuoted, isPwd)
 		}
 		break
@@ -178,6 +189,16 @@ func (t pwText) value(a, v int, sep string, keyQuoted, isPwd bool) int {
 		return v
 	}
 	return t.bare(a, v, sep, isPwd)
+}
+
+// isPromptEnd:v 前面的引號是提示文字的結尾,後面接的是空白、標點或結束。
+func (t pwText) isPromptEnd(a, v, slashes int) bool {
+	if v < t.end {
+		if c, _ := t.char(v); strings.IndexByte(" \t\r\n),;+]}>", c) < 0 {
+			return false
+		}
+	}
+	return t.inPrompt(a, v-1, slashes)
 }
 
 // inPrompt:s[open] 的引號是提示文字的結尾(getpass("Password: ")),鍵名前面有一個沒配對的引號。只往前看 200 bytes。
@@ -215,12 +236,7 @@ func (t pwText) afterWord(p string) bool {
 
 // quoted 處理引號裡的值,v 是引號之後。開頭的引號前有 slashes 個反斜線,結尾的也要一樣多;更多的是值裡跳脫過的引號。
 func (t pwText) quoted(a, open, v int, q byte, slashes int, keyQuoted, isPwd bool) int {
-	closer := v == t.end
-	if !closer {
-		c, _ := t.char(v)
-		closer = strings.IndexByte(" \t\r\n),;+]}>", c) >= 0
-	}
-	if closer && !keyQuoted && t.inPrompt(a, v-1, slashes) {
+	if !keyQuoted && t.isPromptEnd(a, v, slashes) {
 		return v
 	}
 	csv := false // CSV 欄位裡的引號寫兩次:""值""

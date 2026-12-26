@@ -109,6 +109,22 @@ func TestRedactPassword(t *testing.T) {
 		{"password: §", strings.Repeat("a", 298) + "()hunter2"},
 		{"password: §", strings.Repeat("a", 299) + "(hunter2"},
 		{"password: §", strings.Repeat("a", 298) + "[,hunter2"},
+		// Python 字串的字首,大小寫都算
+		{"password: str = R\"§\"", "hunter2"},
+		{"password: bytes = rb\"§\"", "hunter2"},
+		{"password: str|None= Rb'§'", "hunter2"},
+		{"password = b\"§\"", "!hunter2"},
+		{"password = b\"§\"", "hunter2"},
+		{"password = bR'§' x", " hunter2"},
+		{"password=F'§')", ")hunter2"},
+		{"password = b\"§\"", `""hunter2""`},
+		{"if password == b\"§\":", "hunter2"},
+		{"if password != Rb'§':", "hunter2"},
+		{"{b'password': b'§'}", "!hunter2"},
+		{`cmd = "password = b\"§\""`, "!hunter2"},
+		// 引號是外層字串的結尾,b、rb 是密碼本身
+		{`echo "password: §" x`, "b"},
+		{`echo "password: §", x`, "rb"},
 		// 旗標
 		{"mytool --password § --user bob", "hunter2"},
 		{"mytool --password=§", "hunter2"},
@@ -149,7 +165,7 @@ func TestRedactPasswordKeeps(t *testing.T) {
 		"password = os.getenv('DB_PW')", "password: process.env.DB_PASSWORD", "password = os.environ['X']", "password=password", "self.password = new_password",
 		"password: ${DB_PASSWORD}", "password: {{ .Values.db }}", "password: ${{ secrets.X }}", "password = \"${var.x}\"", "password=$DB_PASSWORD", "password = :password", "password = ?",
 		`f"password={pw}"`, `"password: %s"`, "password: <your password>", "password: ********", "password: \"\"", "password:", "password: |",
-		`getpass("Password: ")`, "getpass('Password: ')", "getpass(f'Password: ')", "x\n'Password: ')", `path = "C:\\"; pw = getpass("Password: ")`, `sep = '\\'; pw = input('Password: ')`, `wprintf(L"Password: ");`, `read -sp"Password: " pw`, `bash -c "getpass(\"Password: \")"`, "password = " + strings.Repeat("a", 298) + "()", "password: str\t= None", `print("password: " + x, "y")`, `print("password:", x, "y")`, "using password: YES", "if password != confirm:", "if password == nil {",
+		`getpass("Password: ")`, "getpass('Password: ')", "getpass(f'Password: ')", "x\n'Password: ')", `path = "C:\\"; pw = getpass("Password: ")`, `sep = '\\'; pw = input('Password: ')`, `wprintf(L"Password: ");`, `read -sp"Password: " pw`, `bash -c "getpass(\"Password: \")"`, "password = " + strings.Repeat("a", 298) + "()", "password: str\t= None", `password = b""`, `password = f"{pw}"`, `password = b"[REDACTED]"`, `print("password: " + x, "y")`, `print("password:", x, "y")`, "using password: YES", "if password != confirm:", "if password == nil {",
 		"--password string   login password", "--password PASSWORD", "use --password to log in", "add_argument('--password', help='x')",
 		"PWD=/Users/me", "pwd: ~/src", "OLDPWD=/tmp", "pwd := os.Getwd()", "Password: &opts.Password,", "password := []byte(x)", "passwd := Data{",
 		"def f(password=None):", "<label>Password:</label>", "password = (a, b)", `"password": ["This field is required."]`, "password: []byte", "password: Option<String>,", "password: &str,",
@@ -242,7 +258,7 @@ func TestRedactPasswordRandom(t *testing.T) {
 
 func TestRedactPasswordLinear(t *testing.T) {
 	const size = 400_000
-	for _, unit := range []string{"password::", "password:", "$password:", "password->", "a.password:", "password=>", "password", "password ", "password=", "password:\"", "password: 'a", "--password ", ")", ",", "]}", "[REDACTED]", "[REDACTED)", "password: str=", "password: A<b", "password=\"\"a", "password: a =", "password: {a:", "password=f(a", "password=''", "password: a[]", "password=(", "password: Aa ", "password: a|", "password: a[", "password=a[b", "password=(a", "password=a<b ", "password: a.", "password '", "password=f(", "password=<a ", "password: str ", "password: str\t", "'s password: ' ", "password=\\", "pwd", "pwd=\"\"", "-", " ", "password\\\\"} {
+	for _, unit := range []string{"password::", "password:", "$password:", "password->", "a.password:", "password=>", "password", "password ", "password=", "password:\"", "password: 'a", "--password ", ")", ",", "]}", "[REDACTED]", "[REDACTED)", "password: str=", "password: A<b", "password=\"\"a", "password: a =", "password: {a:", "password=f(a", "password=''", "password=b'", "password=b' ", "password: str=Rb\"", "password: a[]", "password=(", "password: Aa ", "password: a|", "password: a[", "password=a[b", "password=(a", "password=a<b ", "password: a.", "password '", "password=f(", "password=<a ", "password: str ", "password: str\t", "'s password: ' ", "password=\\", "pwd", "pwd=\"\"", "-", " ", "password\\\\"} {
 		body := "password: " + strings.Repeat(unit, size/len(unit))
 		b, _ := json.Marshal(body)
 		mark := "password: x[REDACTED:" + strings.Repeat("a", size/2) + strings.Repeat(")", size/2)
