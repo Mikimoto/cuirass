@@ -43,6 +43,7 @@ var (
 	pwGeneric = regexp.MustCompile(`^[&*]?[A-Z][A-Za-z_.]*<[&A-Za-z][\w&.<>\[\]]*(?:, *[\w&.<>\[\]]+)*>`)
 	// pwPath:pwd 也是目前目錄
 	pwPath  = regexp.MustCompile(`^(?:[/~.]|[A-Za-z]:\\)`)
+	pwLink  = regexp.MustCompile(`^<?(?:https?://|/)`)
 	pwMark1 = regexp.MustCompile(`^\[REDACTED(?::[a-z-]+)?\]`)
 	pwDone  = regexp.MustCompile(`^(?:\[REDACTED(?::[a-z-]+)?\])+$`)
 )
@@ -120,8 +121,8 @@ func (t pwText) scan() {
 		a, v := i+m[0], i+m[1]
 		isPwd := m[3]-m[2] == len("pwd")
 		switch {
-		case m[4] >= 0 && t.s[i+m[4]] == ']' && t.s[i+m[6]:i+m[7]] != "=>":
-			i = v // [forgot password]: 網址 是 markdown 連結;PHP 印出的陣列才是 [password] => 值
+		case m[6] >= 0 && m[4] >= 0 && t.s[i+m[4]] == ']' && t.s[i+m[6]] == ':' && pwLink.MatchString(t.s[v:t.end]):
+			i = v // markdown 連結:[forgot password]: 網址
 		case m[6] >= 0:
 			i = t.value(a, v, t.s[i+m[6]:i+m[7]], m[4] >= 0, isPwd)
 		case m[8] < m[9] && (v < t.end && t.s[v] == '\'' || t.isFlag(a)):

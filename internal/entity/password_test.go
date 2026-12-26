@@ -50,6 +50,9 @@ func TestRedactPassword(t *testing.T) {
 		{"password: §", "[xKz9"},
 		{"password => §", "hunter2"},
 		{"[password] => §", "hunter2"},
+		{"[Password]: §", "hunter2"},
+		{"config[:password] = '§'", "hunter2"},
+		{"user[password]=§", "hunter2"},
 		{"\"password: §\"", "c2VjcmV0cGE="},
 		{"password => password === '§'", "x1"},
 		{"password: §", "Summer(2024)!"},
@@ -124,7 +127,7 @@ func TestRedactPasswordKeeps(t *testing.T) {
 		"--password string   login password", "--password PASSWORD", "use --password to log in", "add_argument('--password', help='x')",
 		"PWD=/Users/me", "pwd: ~/src", "OLDPWD=/tmp", "pwd := os.Getwd()", "Password: &opts.Password,", "password := []byte(x)", "passwd := Data{",
 		"def f(password=None):", "<label>Password:</label>", "password = (a, b)", `"password": ["This field is required."]`, "password: []byte", "password: Option<String>,", "password: &str,",
-		`mysql --password="$MYSQL_PW" x`, "password=\"$1\"", "password=$1", "setState({ password: e.target.value })", "password = user.password_hash", "password = await getPassword()", "password: new FormControl('')", "password => password.length >= 8", "password => !password.trim()", "password => {", "$password = md5($_POST['password']);", "password = sha256(raw)", "password = base64.b64encode(x)", "password = generate_password(length=12)", "password = fn(a + b)", "password = params[:password]", "'password' => $this->password,", "$user->password = $request->password;", "password = args->password;", "'password' => bcrypt($request->password),", "password = $request->get('x')", "password: items.map(x => x.y)", "'password' => Hash::make($request->password),", "let password = env::var(\"DB_PASSWORD\")?;", "const char* password = std::getenv(\"P\");", "password = Config::password;", "[forgot password]: https://x/reset", "--password '$password'", "password = foo(\n  a)", "password: Map<string, string>", "url = `u:password={pw}@h`", "password: List[str]", "Password: &Data{}", "password = <T>(x: T)", "password = foo(a, b)", "password = form.fields.value,", "'password ' + x + 'y'", `<input type="password" name="x">`,
+		`mysql --password="$MYSQL_PW" x`, "password=\"$1\"", "password=$1", "setState({ password: e.target.value })", "password = user.password_hash", "password = await getPassword()", "password: new FormControl('')", "password => password.length >= 8", "password => !password.trim()", "password => {", "$password = md5($_POST['password']);", "password = sha256(raw)", "password = base64.b64encode(x)", "password = generate_password(length=12)", "password = fn(a + b)", "password = params[:password]", "'password' => $this->password,", "$user->password = $request->password;", "password = args->password;", "'password' => bcrypt($request->password),", "password = $request->get('x')", "password: items.map(x => x.y)", "'password' => Hash::make($request->password),", "let password = env::var(\"DB_PASSWORD\")?;", "const char* password = std::getenv(\"P\");", "password = Config::password;", "[forgot password]: https://x/reset", "[password]: /reset", "[password]", "[password] x", "password]", "--password '$password'", "password = foo(\n  a)", "password: Map<string, string>", "url = `u:password={pw}@h`", "password: List[str]", "Password: &Data{}", "password = <T>(x: T)", "password = foo(a, b)", "password = form.fields.value,", "'password ' + x + 'y'", `<input type="password" name="x">`,
 	} {
 		if got, n := RedactCount(in, nil); got != in || n != 0 {
 			t.Errorf("%q 被改成 %q(%d 筆)", in, got, n)
