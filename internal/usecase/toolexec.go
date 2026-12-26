@@ -202,6 +202,19 @@ func runTool(ctx context.Context, deps ToolExecDeps, def entity.ToolDef, args ma
 		}
 		return RunResult{Failed: true, Msg: toolTimeout, NotRun: true}, true
 	}
+	// 資源上限是 0 也是不准執行,沒有沙箱時一樣
+	zero := ""
+	switch 0 {
+	case deps.Policy.Limits.ToolMemoryMB:
+		zero = LimitMemory
+	case deps.Policy.Limits.ToolProcesses:
+		zero = LimitProcesses
+	}
+	if zero != "" {
+		res = limited(zero)
+		res.NotRun = true
+		return res, false
+	}
 	if def.Effects != entity.EffectsNetwork {
 		http = deniedHTTP
 	}
@@ -239,16 +252,21 @@ func runTool(ctx context.Context, deps ToolExecDeps, def entity.ToolDef, args ma
 	if runner == nil {
 		runner = InProcessRunner()
 	}
+	// 主機呼叫不用 runner 給的 ctx,所以撤銷時一起取消:runner 之後可能還要花一段時間清理
+	hctx, stopHost := context.WithCancel(tctx)
+	defer stopHost()
 	res = runner.Run(tctx, ToolRun{Agent: agent, Turn: deps.Turn, Def: def, Args: execArgs, Ctx: entity.ToolCtx{
-		HTTP: http, FS: fs, Write: write, Host: hostFunc(tctx, deps, def, args),
+		HTTP: http, FS: fs, Write: write, Host: hostFunc(hctx, deps, def, args),
 		ReadDirs: slices.Clone(deps.Policy.ReadDirs), WriteDirs: slices.Clone(deps.Policy.WriteDirs),
-	}, Done: revoke})
+	}, Done: func() { revoke(); stopHost() }, MemoryMB: deps.Policy.Limits.ToolMemoryMB, Processes: deps.Policy.Limits.ToolProcesses})
 	res.NotRun = false // 交給 runner 就算執行過,runner 自己說沒有也不算
 	switch {
 	case ctx.Err() != nil:
 		return RunResult{Failed: true, Msg: abortedText}, false
 	case tctx.Err() != nil:
 		return RunResult{Failed: true, Msg: toolTimeout}, true
+	case res.Limit != "":
+		return limited(res.Limit), false
 	}
 	return res, false
 }
@@ -361,6 +379,9 @@ func ExecuteToolCall(ctx context.Context, call entity.Part, deps ToolExecDeps) (
 	notRun = out.NotRun
 	if timedOut {
 		write(entity.AuditEvent{Kind: "tool_timeout", Tool: name, Agent: agent})
+	}
+	if out.Limit != "" {
+		write(entity.AuditEvent{Kind: "tool_limit", Tool: name, Reason: out.Limit, Agent: agent})
 	}
 	j, isError, rawDetails := out.Content, out.IsError, out.Details // runner 已序列化 Content、JSON 正規化 Details
 	if out.Failed {

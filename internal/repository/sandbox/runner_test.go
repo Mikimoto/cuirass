@@ -56,6 +56,13 @@ func TestPolicyExecValidation(t *testing.T) {
 	if err != want || r != nil {
 		t.Fatal(r, err)
 	}
+	// 量不到資源(例如 /proc 掛了 hidepid):不建
+	probeUsage = func() error { return errors.New("x") }
+	r, err = NewRunner(nil, nil)
+	probeUsage = canMeasure
+	if err == nil || err.Error() != "這台機器不能用沙箱:量不到工具用的資源" || r != nil {
+		t.Fatal(r, err)
+	}
 	// 正式工廠:這台機器(macOS 本機、Linux 容器)能上鎖
 	r, err = NewRunner(nil, nil)
 	if err != nil || r == nil || !r.Sandboxed() {

@@ -150,6 +150,11 @@ type Limits struct {
 	ToolTimeoutMs int
 	// HostCallsPerTool 是單次工具呼叫內主機呼叫的次數上限。
 	HostCallsPerTool int
+	// ToolMemoryMB 是一次工具呼叫(整個 process 群組)的記憶體上限,單位 MiB。定期量,會超過一段才停。
+	// 沒有沙箱的平台不量;0 在所有平台都是不准執行。
+	ToolMemoryMB int
+	// ToolProcesses 是一次工具呼叫同時的 process 數上限,含跑工具的那個;規則同 ToolMemoryMB。
+	ToolProcesses int
 }
 
 // DefaultLimits 回預設額度的複本。回傳值的 PerTool 是 nil(等同 {}):直接寫入會 panic,要先 make。
@@ -165,6 +170,8 @@ var defaultLimits = Limits{
 	ConsentTimeoutMs:     120_000,
 	ToolTimeoutMs:        60_000,
 	HostCallsPerTool:     32,
+	ToolMemoryMB:         2048,
+	ToolProcesses:        256,
 }
 
 type Policy struct {

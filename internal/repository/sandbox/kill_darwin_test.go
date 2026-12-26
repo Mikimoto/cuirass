@@ -15,8 +15,6 @@ import (
 	"github.com/Mikimoto/cuirass/internal/usecase"
 )
 
-const perl = "/usr/bin/perl"
-
 // forkChain:8 條鏈,每個 process 開一個子代就結束,群組裡隨時有正在 fork 的程式。總數固定,4 秒後自己結束。
 const forkChain = `my $end = time + 4; for (2..8) { last if fork() == 0 } while (time < $end) { exit if fork() } exit`
 
@@ -66,7 +64,7 @@ func TestSandboxDarwinKillsForkChain(t *testing.T) {
 					}
 					return v, err
 				}
-				res := r.Run(ctx, usecase.ToolRun{Agent: "ag", Args: map[string]any{"end": end}, Ctx: tc,
+				res := r.Run(ctx, usecase.ToolRun{MemoryMB: 4096, Processes: 256, Agent: "ag", Args: map[string]any{"end": end}, Ctx: tc,
 					Def: entity.ToolDef{Name: "forkchain", Effects: entity.EffectsExec}})
 				if res.Failed != (end != "ok") {
 					t.Errorf("結果 = %+v", res)
