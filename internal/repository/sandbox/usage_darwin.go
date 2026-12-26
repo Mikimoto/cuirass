@@ -9,13 +9,16 @@ func newMeter(pid int) meter { return pidMeter{pid} }
 func canMeasure() error { return measureSelf() }
 
 // sample 先加總 phys_footprint;超過 limit 才用平分共用頁的數字再算一次。
-func (m pidMeter) sample(stop <-chan struct{}, limit uint64) (u used, err error) {
+func (m pidMeter) sample(stop <-chan struct{}, limit uint64, maxProcs int) (u used, err error) {
 	ids, err := groupPids(m.pid)
 	if err != nil {
 		return u, err
 	}
 	if !slices.Contains(ids, m.pid) {
 		ids = append(ids, m.pid) // 換了群組也算
+	}
+	if u.procs = len(ids); u.procs > maxProcs {
+		return u, nil
 	}
 	use := make([]uint64, len(ids))
 	for i, p := range ids {
@@ -27,7 +30,6 @@ func (m pidMeter) sample(stop <-chan struct{}, limit uint64) (u used, err error)
 		use[i] = n
 		u.mem += n
 	}
-	u.procs = len(ids)
 	if u.mem <= limit {
 		return u, nil
 	}

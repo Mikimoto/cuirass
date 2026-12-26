@@ -147,7 +147,7 @@ func TestSandboxLimitsLeaderLeftGroup(t *testing.T) {
 
 type meterFunc func() (int, uint64, error)
 
-func (f meterFunc) sample(<-chan struct{}, uint64) (used, error) {
+func (f meterFunc) sample(<-chan struct{}, uint64, int) (used, error) {
 	n, mem, err := f()
 	return used{procs: n, mem: mem}, err
 }
@@ -306,7 +306,7 @@ func TestMeter(t *testing.T) {
 		var log strings.Builder
 		ok := false
 		for i := 0; i < 200 && !ok; i++ {
-			u, err := m.sample(nil, max)
+			u, err := m.sample(nil, max, 2)
 			n, mem := u.procs, u.mem
 			fmt.Fprintln(&log, n, mem>>20, err)
 			ok = err == nil && n == 2 && mem >= 200<<20 && mem < 260<<20
@@ -316,10 +316,14 @@ func TestMeter(t *testing.T) {
 			t.Errorf("%s:量不到 200 MiB、2 個 process:%s", name, log.String())
 		}
 	}
+	// process 數超過上限:馬上回,不量記憶體
+	if u, err := newMeter(pid).sample(nil, 1, 1); err != nil || u.procs != 2 || u.mem != 0 {
+		t.Errorf("process 超過上限:%+v %v", u, err)
+	}
 	_ = c.Process.Kill()
 	m := newMeter(pid)
 	for range 20 {
-		if u, err := m.sample(nil, 1); err != nil || u.procs < 1 {
+		if u, err := m.sample(nil, 1, 2); err != nil || u.procs < 1 {
 			t.Fatalf("殭屍:%+v %v", u, err)
 		}
 		time.Sleep(5 * time.Millisecond)

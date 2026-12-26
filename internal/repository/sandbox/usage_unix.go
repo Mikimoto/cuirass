@@ -4,6 +4,7 @@ package sandbox
 
 import (
 	"errors"
+	"math"
 	"os"
 	"time"
 
@@ -25,14 +26,15 @@ type used struct {
 // meter 量一次工具呼叫用的資源:跑工具的子 process 加上它的 process 群組。
 type meter interface {
 	// sample 量一次。max 是記憶體上限:沒超過時可以回粗估(共用的部分重複算)。
+	// process 數超過 maxProcs 就只回 process 數,不量記憶體:反正要停掉,早點停。
 	// stop 關閉時可以提早返回,數字不用管。只有子 process 還活著卻量不到時才回錯;它已經結束不算錯。
-	sample(stop <-chan struct{}, max uint64) (used, error)
+	sample(stop <-chan struct{}, max uint64, maxProcs int) (used, error)
 }
 
 // measureSelf 量自己一次。量到 0 也算量不到:核心沒給數字的話,上限會靜靜失效。
 func measureSelf() error {
 	// max 給 0:Linux 兩步都走到
-	u, err := newMeter(os.Getpid()).sample(nil, 0)
+	u, err := newMeter(os.Getpid()).sample(nil, 0, math.MaxInt)
 	if err == nil && u.mem == 0 {
 		err = errors.New("記憶體量到 0")
 	}
@@ -54,7 +56,7 @@ func watch(stop <-chan struct{}, m meter, memMB, procs int) string {
 	misses := 0
 	for {
 		start := time.Now()
-		u, err := m.sample(stop, max)
+		u, err := m.sample(stop, max, procs)
 		took := time.Since(start)
 		switch {
 		case err != nil:

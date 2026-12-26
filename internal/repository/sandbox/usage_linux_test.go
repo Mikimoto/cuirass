@@ -145,7 +145,7 @@ func TestMeterLinuxMainThreadExited(t *testing.T) {
 			continue
 		}
 		for _, max := range []uint64{1 << 40, 1} {
-			if u, err := m.sample(nil, max); err != nil || u.procs != 1 || u.mem < 200<<20 {
+			if u, err := m.sample(nil, max, 1); err != nil || u.procs != 1 || u.mem < 200<<20 {
 				t.Fatalf("max %d:%+v,%v", max, u, err)
 			}
 		}
