@@ -19,8 +19,9 @@ var (
 	spScheme = regexp.MustCompile(`^(?i:bearer|basic|token) +`)
 	// spPlace:網址(帶帳密的不算)、路徑與資源名稱,不是憑證。base64 也會用 / 開頭,所以第一段要像目錄名
 	spPlace = regexp.MustCompile(`^(?:[a-z][a-z0-9+.-]{0,20}://[^@/?#\s"'` + "`" + `\\]*(?:[/?#\s"'` + "`" + `\\]|$)|~?/(?:[a-z]{2,}\d?|v\d|Users|Library)/|~/|\.\.?/|arn:|projects/|[\w./-]{1,200}\.(?:pem|key|crt|cer|p12|pfx|jks|txt|json|ya?ml|env)(?:[\s"'` + "`" + `\\,;)}\]]|$))`)
-	// spARN:AWS 的資源名稱裡有 :secret:名稱,那個 secret 不是鍵名
-	spARN    = regexp.MustCompile(`(?:^|\W)arn:[\w-]+:[\w-]+:[\w-]*:\d*:$`)
+	// spARN:前面可以是 JSON 跳脫(\n、\t);區域與帳號可以是 *、<account-id>、${AWS::Region}。
+	// AWS 的資源名稱裡有 :secret:名稱,那個 secret 不是鍵名
+	spARN    = regexp.MustCompile(`(?:^|\W|\\[bfnrt])arn(?::(?:[\w-]*|\*|<[\w -]+>|\$\{[\w:.]+\})){4}:$`)
 	spNumber = regexp.MustCompile(`^[-+]?[\d.]+(?:[eE][-+]?\d+)?$|^-?0x[0-9a-fA-F]{1,8}$`)
 	// spCode:變數名、屬性與 shell 變數。一段最多 23 個字:Vault 的舊權杖是 s. 加 24 個字
 	spCode  = regexp.MustCompile(`^[&*$@:]*(?:[A-Za-z_]\w{0,22}(?:\.[A-Za-z_]\w{0,22})+|(?:[A-Za-z_]\w*)?(?i:key|token|secret)|Uint8Array)$|^\$[A-Z_][A-Z0-9_]*$`)
@@ -32,7 +33,7 @@ var (
 const spCodeMax = 40
 
 // spARNMax:arn: 離 secret: 最多多遠。
-const spARNMax = 100
+const spARNMax = 150
 
 // findSecretPair 依序回報每個憑證:[a:v) 保留,[v:b) 是要遮的值。
 func findSecretPair(s string, emit func(a, v, b int)) {
