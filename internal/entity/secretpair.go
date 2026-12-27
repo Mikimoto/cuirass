@@ -23,8 +23,8 @@ var (
 	spARN    = regexp.MustCompile(`(?:^|\W)arn:[\w-]+:[\w-]+:[\w-]*:\d*:$`)
 	spNumber = regexp.MustCompile(`^[-+]?[\d.]+(?:[eE][-+]?\d+)?$|^-?0x[0-9a-fA-F]{1,8}$`)
 	// spCode:變數名、屬性與 shell 變數。一段最多 23 個字:Vault 的舊權杖是 s. 加 24 個字
-	spCode  = regexp.MustCompile(`^[&*$@:]*[A-Za-z_]\w*(?:(?:\.[A-Za-z_]\w{0,22})+|(?i:key|token|secret))$|^\$[A-Z_][A-Z0-9_]*$`)
-	spIdent = regexp.MustCompile(`^[A-Za-z_][\w.]*$`)
+	spCode  = regexp.MustCompile(`^[&*$@:]*(?:[A-Za-z_]\w{0,22}(?:\.[A-Za-z_]\w{0,22})+|(?:[A-Za-z_]\w*)?(?i:key|token|secret)|Uint8Array)$|^\$[A-Z_][A-Z0-9_]*$`)
+	spIdent = regexp.MustCompile(`^[A-Za-z_]\w{0,22}(?:\.\w{1,23})*$`)
 	spFill  = regexp.MustCompile(`\$?\{[^{}]*\}|\$\(|%[sdvq]|^<[A-Za-z][\w -]*>`)
 )
 

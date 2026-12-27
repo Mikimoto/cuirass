@@ -71,6 +71,9 @@ func TestRedactSecretPair(t *testing.T) {
 		{"mytool --secret  § x", "abc123def456"},
 		{"mytool --client-secret \t§", "abc123def456"},
 		{"mytool --secret  §", "key-abc123def456"},
+		{"token: §", "abcdef0123456789abcdef0123456789.abc123"},
+		{"aws_secret_access_key = \"§\"", "+Aa1bcdefghijklmnopqrstuvwxyzABCDEFGHIJ23"},
+		{"warn:auth:token: §", "abc123def456"},
 		// 不是 ARN、有帳密的網址
 		{"warn:auth:token=§", "abc123def456"},
 		{"arn:aws:iam::123456789012:token=§", "abc123def456"},
@@ -101,7 +104,7 @@ func TestRedactSecretPairKeeps(t *testing.T) {
 		"token = oa.v1User.BearerToken", "PrivateKey: &testRSA2048PrivateKey,", "api_key = settings.API_KEY", "PrivateKey = ed25519.PrivateKey", "token = $TOKEN_V2", "token: ${TOKEN_V2_X}", `token = "${TOKEN_V2_X}"`, `f"token={token_v2_x}"`, `"token: %s"`, "token: {{ .Values.token1 }}", "api_key: <your-api-key-1>", "token：請到設定頁第3頁拿APIkey",
 		"token_url: https://h/v1/token", "token: https://h/v1/token2", "token: /var/run/secrets/token1", "secret: ./secrets/file1.txt", "secret: arn:aws:secretsmanager:us-east-1:123456789012:secret:x", "secret: projects/p1/secrets/s1/versions/2",
 		"secret: arn:aws:secretsmanager:us-east-1:123456789012:secret:prod/db-a1b2C3", `secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:prod/db-a1b2C3"`, "private_key: certs/server1.pem", "signing_key: \"config/keys/2024.pem\"", "token: /v1/auth/token1", "secret: s3://bucket1/key", "secret: \"op://vault/item1/field\"",
-		"add_encryption_key = 0xc0506617", "token: \"0x06000001\"", `print("token: "+token1234x)`, `f("token: "+token1234x+"y")`,
+		"secretKey: Uint8Array", "secretKey: Uint8Array;", "add_encryption_key = 0xc0506617", "token: \"0x06000001\"", `print("token: "+token1234x)`, `f("token: "+token1234x+"y")`,
 		`token = "the next token after 2 lines"`, `token: "OAuth2.0 token"`, `raise ValueError("bad token: ", token1234x)`, "if token == token12345x:", "if token == nil {", "use --token to log in", "--token string   login token v12345678", "API_TOKEN_FILE: /run/x", "a token12345 b", "token ab123456",
 	} {
 		if got, n := RedactCount(in, nil); got != in || n != 0 {
