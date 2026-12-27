@@ -12,19 +12,27 @@ import (
 const spMin = 8
 
 var (
-	// spKey 的組:1 分隔符號、2 沒有分隔符號時的空白(只有旗標才算)。鍵名後可以有 Go 的型別(var apiKey string = "值")。
-	spKey = regexp.MustCompile(`(?i)(?:secret|token|(?:api|access|secret|private|encryption|signing|auth|master|account|shared)[ _-]?key)` +
-		`(?:(?:(?:\\*["'` + "`" + `]){1,2}\]?|\])?[!?]?(?:\*\*)?(?: \*?string)?` + pwGap + `(:=|=>|[!=]==?|=|:|：)(?:\*\*)?` + pwGap + `|(` + pwGap + `))`)
+	// spKey:複合名稱要排在 secret 前面,否則 secret_key 只認到 secret,後面接不上分隔符號。
+	// 組:1 分隔符號、2 沒有分隔符號時的空白(只有旗標才算)。鍵名後可以有 Go 的型別(var apiKey string = "值")。
+	spKey = regexp.MustCompile(`(?i)(?:(?:api|access|secret|private|encryption|signing|auth|master|account|shared)[ _-]?key|secret|token)(?:\[\d*\])?` +
+		`(?:(?:(?:\\*["'` + "`" + `]){1,2}\]?|\])?[!?]?(?:\*\*)?(?: \*?string)?` + pwGap + `(:=|\?=|=>|[!=]==?|=|:|：)(?:\*\*)?` + pwGap + `|(` + pwGap + `))`)
 	spScheme = regexp.MustCompile(`^(?i:bearer|basic|token) +`)
-	// spPlace:網址、路徑與資源名稱,不是憑證。base64 也會用 / 開頭,所以第一段要是小寫的字
-	spPlace  = regexp.MustCompile(`^(?:https?://|~?/(?:[a-z]{2,}|Users|Library)/|~/|\.\.?/|arn:|projects/)`)
-	spNumber = regexp.MustCompile(`^[-+]?[\d.]+(?:[eE][-+]?\d+)?$`)
-	spCode   = regexp.MustCompile(`^[&*$@:]*[A-Za-z_]\w*(?:(?:\.[A-Za-z_]\w*)+|(?i:key|token|secret))$|^\$[A-Z_][A-Z0-9_]*$`)
-	spFill   = regexp.MustCompile(`\$?\{[^{}]*\}|\$\(|%[sdvq]|^<[A-Za-z][\w -]*>`)
+	// spPlace:網址、路徑與資源名稱,不是憑證。base64 也會用 / 開頭,所以第一段要像目錄名
+	spPlace = regexp.MustCompile(`^(?:[a-z][a-z0-9+.-]{0,20}://|~?/(?:[a-z]{2,}\d?|v\d|Users|Library)/|~/|\.\.?/|arn:|projects/|[\w./-]{1,200}\.(?:pem|key|crt|cer|p12|pfx|jks|txt|json|ya?ml|env)(?:[\s"'` + "`" + `\\,;)}\]]|$))`)
+	// spARN:AWS 的資源名稱裡有 :secret:名稱,那個 secret 不是鍵名
+	spARN    = regexp.MustCompile(`arn:[\w:-]*:$`)
+	spNumber = regexp.MustCompile(`^[-+]?[\d.]+(?:[eE][-+]?\d+)?$|^-?0x[0-9a-fA-F]{1,8}$`)
+	// spCode:變數名、屬性與 shell 變數。一段最多 23 個字:Vault 的舊權杖是 s. 加 24 個字
+	spCode  = regexp.MustCompile(`^[&*$@:]*[A-Za-z_]\w*(?:(?:\.[A-Za-z_]\w{0,22})+|(?i:key|token|secret))$|^\$[A-Z_][A-Z0-9_]*$`)
+	spIdent = regexp.MustCompile(`^[A-Za-z_][\w.]*$`)
+	spFill  = regexp.MustCompile(`\$?\{[^{}]*\}|\$\(|%[sdvq]|^<[A-Za-z][\w -]*>`)
 )
 
 // spCodeMax:沒有引號的變數名最長多少;更長的當成憑證(SendGrid 的金鑰也用點隔開)。
 const spCodeMax = 40
+
+// spARNMax:arn: 離 secret: 最多多遠。
+const spARNMax = 100
 
 // findSecretPair 依序回報每個憑證:[a:v) 保留,[v:b) 是要遮的值。
 func findSecretPair(s string, emit func(a, v, b int)) {
@@ -41,6 +49,10 @@ func findSecretPair(s string, emit func(a, v, b int)) {
 			i = v
 			continue
 		}
+		if spARN.MatchString(s[max(0, a-spARNMax):a]) {
+			i = v
+			continue
+		}
 		if t := pwTyped.FindStringSubmatchIndex(s[v:min(len(s), v+2*pwCodeMax)]); t != nil && sep == ":" {
 			v += t[2] // token: str = "值"
 		}
@@ -52,7 +64,9 @@ func findSecretPair(s string, emit func(a, v, b int)) {
 			continue
 		}
 		b := spEnd(s, v, q > 0)
-		if val := s[v:b]; isCredential(val) && spWhole(s[b:], q > 0) && (q > 0 && strings.IndexByte(",;:)]}+", val[0]) < 0 && !spFill.MatchString(val) ||
+		// 鍵名後的引號其實是結尾("token: " + x、["token:",1])時,後面接的是這些
+		closing := q > 0 && b > v && (strings.IndexByte(",;:)]}", s[v]) >= 0 || s[v] == '+' && isConcat(s[v+1:b]))
+		if val := s[v:b]; isCredential(val) && spWhole(s[b:], q > 0) && !closing && (q > 0 && !spFill.MatchString(val) ||
 			q == 0 && !strings.HasSuffix(sep, "==") && sep != "!=" && !(len(val) <= spCodeMax && spCode.MatchString(val))) {
 			if q == 0 {
 				b = v + len(strings.TrimRight(val, ".:"))
@@ -68,10 +82,10 @@ func findSecretPair(s string, emit func(a, v, b int)) {
 	}
 }
 
-// spEnd 回傳值的結尾:空白、引號或反斜線;沒有引號時標點與括號也算。
+// spEnd 回傳值的結尾:空白、引號或反斜線;沒有引號時標點、括號與非 ASCII 的字也算(值後面接中文)。
 func spEnd(s string, v int, quoted bool) int {
 	n := strings.IndexFunc(s[v:], func(r rune) bool {
-		return r <= ' ' || IsJSSpace(r) || strings.ContainsRune("\"'`\\", r) || !quoted && strings.ContainsRune(",;&<>(){}[]", r)
+		return r <= ' ' || IsJSSpace(r) || strings.ContainsRune("\"'`\\", r) || !quoted && (r >= utf8.RuneSelf || strings.ContainsRune(",;&<>(){}[]", r))
 	})
 	if n < 0 {
 		return len(s)
@@ -89,6 +103,11 @@ func spWhole(rest string, quoted bool) bool {
 		return r == '\n' || r == '\r' || r > ' ' && !IsJSSpace(r)
 	}
 	return strings.IndexByte("([{<", rest[0]) < 0 || strings.HasPrefix(rest, "</") || strings.HasPrefix(rest, "<br") || strings.HasPrefix(rest, "[REDACTED")
+}
+
+// isConcat:+ 後面的 s 是接起來的程式碼,不是 base64(base64 也用 + 開頭,但沒有括號與標點)。
+func isConcat(s string) bool {
+	return strings.ContainsAny(s, "()[]{},;") || strings.HasSuffix(s, "+") || len(s) <= spCodeMax && spIdent.MatchString(s)
 }
 
 func isCredential(s string) bool {

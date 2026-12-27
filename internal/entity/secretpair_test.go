@@ -53,6 +53,21 @@ func TestRedactSecretPair(t *testing.T) {
 		{"token: §\r\nuser: bob", "s3cr3tt0k3n"},
 		{"client_secret: \"§\"", "aB3(x9Kz)!q,z"},
 		{"token: §", "/9j4AAQSkZJRgABAQ"},
+		// secret 後面接 key 是同一個鍵名
+		{"secret_key = \"§\"", "abc123def456"},
+		{"secretKey: §", "abc123def456"},
+		{"stripe_secret_key: §", "sk_live_51Habc123def456ghi789"},
+		{"Secret Key: §", "abc123def456"},
+		{"SECRET_KEY: §", "abc123def456"},
+		{"minio login --secret-key §", "abc123def456"},
+		// base64 可以用 + 開頭
+		{"aws_secret_access_key = \"§\"", "+JalrXUtnFEMI7K7MDENG/bPxRfiCYzEXAMPLE1"},
+		{"encryption_key: '§'", "+8Zq1abcd="},
+		{"API key：§，請勿外流", "abc123def456"},
+		{"API key：§。", "abc123def456"},
+		{"vault_token: §", "s.iyNUhq8Ov4hIAx6snw5mB2nL"},
+		{"char token[33] = \"§\";", "abc123def456"},
+		{"api_key ?= §", "abc123def456"},
 	} {
 		in, want := strings.Replace(c.in, "§", c.secret, 1), strings.Replace(c.in, "§", spMark, 1)
 		if got, n := RedactCount(in, nil); got != want || n != 1 {
@@ -72,8 +87,10 @@ func TestRedactSecretPairKeeps(t *testing.T) {
 		"token", "max_tokens: 128000", "token_count = 12345678", "tokenizer: cl100k_base", "token: 12345678", "token: 1.25e10", "secret_id: abc12345x",
 		"key: abc12345x", "public_key: abc12345x", "primary_key = id12345678", "monkey: abc12345x", "sort-key: abc12345x",
 		"token = lexer.next()", "token := p.peek2()", "token = parse_v2_token(x1)", "tok := tokens1[i]", "token = tokens2024[0]", "token: Map1Generic<String>", "token = nextToken", "token: str = None",
-		"token = oa.v1User.BearerToken", "PrivateKey: &testRSA2048PrivateKey,", "api_key = settings.API_KEY", "PrivateKey = ed25519.PrivateKey", "token = $TOKEN_V2", "token: ${TOKEN_V2_X}", `token = "${TOKEN_V2_X}"`, `f"token={token_v2_x}"`, `"token: %s"`, "token: {{ .Values.token1 }}", "api_key: <your-api-key-1>", "token：請到設定頁第3頁拿APIkey", "secret: 說明文件v2abc123",
+		"token = oa.v1User.BearerToken", "PrivateKey: &testRSA2048PrivateKey,", "api_key = settings.API_KEY", "PrivateKey = ed25519.PrivateKey", "token = $TOKEN_V2", "token: ${TOKEN_V2_X}", `token = "${TOKEN_V2_X}"`, `f"token={token_v2_x}"`, `"token: %s"`, "token: {{ .Values.token1 }}", "api_key: <your-api-key-1>", "token：請到設定頁第3頁拿APIkey",
 		"token_url: https://h/v1/token", "token: https://h/v1/token2", "token: /var/run/secrets/token1", "secret: ./secrets/file1.txt", "secret: arn:aws:secretsmanager:us-east-1:123456789012:secret:x", "secret: projects/p1/secrets/s1/versions/2",
+		"secret: arn:aws:secretsmanager:us-east-1:123456789012:secret:prod/db-a1b2C3", `secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:prod/db-a1b2C3"`, "private_key: certs/server1.pem", "signing_key: \"config/keys/2024.pem\"", "token: /v1/auth/token1", "secret: s3://bucket1/key", "secret: \"op://vault/item1/field\"",
+		"add_encryption_key = 0xc0506617", "token: \"0x06000001\"", `print("token: "+token1234x)`, `f("token: "+token1234x+"y")`,
 		`token = "the next token after 2 lines"`, `token: "OAuth2.0 token"`, `raise ValueError("bad token: ", token1234x)`, "if token == token12345x:", "if token == nil {", "use --token to log in", "--token string   login token v12345678", "API_TOKEN_FILE: /run/x", "a token12345 b", "token ab123456",
 	} {
 		if got, n := RedactCount(in, nil); got != in || n != 0 {
