@@ -21,7 +21,8 @@
 
 ## 機密遮蔽的後續
 
-- [ ] **`password: 值` 這類寫法**：`password: hunter2`、`db_password = "hunter2"`、`--password hunter2` 現在不遮，只有 `NAME=值` 與 JSON 鍵名有規則。只遮值，不整行遮。
+- [x] **`password: 值` 這類寫法**：`password: hunter2`、`db_password = "hunter2"`、`--password hunter2` 只遮值，不整行遮。
+- [ ] **`client_secret: 值`、`api_key: 值`、`token = "值"`**：鍵名不是密碼的同類寫法還不遮，只有 `NAME=值`、JSON 鍵名與認得出格式的 token 有規則。`token`、`key` 在程式碼裡很常見，要先想好怎麼不誤遮。
 - [x] **工具 HTTP 錯誤的長度上限**：連到的主機回傳很長又格式錯誤的轉址時，錯誤訊息可達數 MB。超過 64 KiB 換成固定文字，不進遮蔽，做法同 provider 錯誤。
 - [ ] **JSON 包 JSON 時，帳號的字寫成 `\\u0062` 的 email**：只遮到跳脫後面的部分。
 - [ ] **JSON 跳脫後面剛好拼成金鑰開頭**：`\u006A` 後面接 `Iza…`（或 `KIA…`）時，遮蔽會吃掉跳脫的 `A`，JSON 變得解析不了；金鑰沒有外洩。fuzz 測試找到的，極罕見。

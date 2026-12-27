@@ -288,7 +288,7 @@ func TestRedactEmailJSONByOriginal(t *testing.T) {
 		{`{"t":12345,"d":"x\n@pytest.fixture\ny"}`, "12345", `{"t":[REDACTED],"d":"x\n@pytest.fixture\ny"}`, 0},
 		{`{"t":12345,"d":"x\nbob@corp.com"}`, "12345", `{"t":[REDACTED],"d":"x\n[REDACTED:email]"}`, 1},
 		{"a\n" + `{"t":12345,"d":"x\n@pytest.fixture"}`, "12345", "a\n" + `{"t":[REDACTED],"d":"x\n@pytest.fixture"}`, 0},
-		{`{"env":"PASSWORD=","m":"x\n@functools.lru_cache"}`, "none", `{"env":"PASSWORD=[REDACTED:env]m":"x\n@functools.lru_cache"}`, 1},
+		{`{"env":"API_KEY=","m":"x\n@functools.lru_cache"}`, "none", `{"env":"API_KEY=[REDACTED:env]m":"x\n@functools.lru_cache"}`, 1},
 		{`CORP\bob@corp.com 12345`, "12345", `CORP\[REDACTED:email] [REDACTED]`, 1},
 	} {
 		if got, n := RedactWith(c.in, key(c.key)); got != c.want || n != c.n {
