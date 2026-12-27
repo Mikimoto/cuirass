@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"math/rand/v2"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -252,8 +253,9 @@ func TestRedactPasswordStructure(t *testing.T) {
 func TestRedactPasswordRandom(t *testing.T) {
 	r := rand.New(rand.NewPCG(7, 8))
 	parts := []string{"password", "PASSWORD", "db_pwd", "--password", ": ", "=", " = ", ":=", "==", "=>", " ", "\t", "\n", "\r\n", `"`, "'", "`", `\`, `\"`, `\\`, `\n`, `\t`, `\u0061`, ",", ")", "]", "}", "{", "[", "(", "$", "%s", "str", "a", "x9", "中", "\u3000", "\xff", "**", "a@corp.com", "[REDACTED]", "KEY=", "u://a:b@c", "-----BEGIN PRIVATE KEY-----"}
-	old := DefaultRedactPatterns()
-	old = old[:len(old)-1]
+	all := DefaultRedactPatterns()
+	all = all[:slices.IndexFunc(all, func(p RedactPattern) bool { return p.Name == "password" })+1]
+	old := all[:len(all)-1]
 	for range 50_000 {
 		var b strings.Builder
 		for range r.IntN(12) {
@@ -269,7 +271,7 @@ func TestRedactPasswordRandom(t *testing.T) {
 			s = "x\n" + string(j) + "\n" + s
 		}
 		before, _ := RedactCount(s, old)
-		out := Redact(s)
+		out, _ := RedactCount(s, all)
 		if json.Valid([]byte(before)) && !json.Valid([]byte(out)) {
 			t.Fatalf("JSON 壞掉:%q\n規則前 %q\n規則後 %q", s, before, out)
 		}
