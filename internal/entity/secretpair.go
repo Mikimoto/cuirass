@@ -13,8 +13,9 @@ const spMin = 8
 
 var (
 	// spKey:複合名稱要排在 secret 前面,否則 secret_key 只認到 secret,後面接不上分隔符號。
+	// 開頭固定在 spStart 找到的位置:讓正規式自己找起點,沒有關鍵字的長文字也要慢慢掃完。
 	// 組:1 分隔符號、2 沒有分隔符號時的空白(只有旗標才算)。鍵名後可以有 Go 的型別(var apiKey string = "值")。
-	spKey = regexp.MustCompile(`(?i)(?:(?:api|access|secret|private|encryption|signing|auth|master|account|shared)[ _-]?key|secret|token)(?:\[\d*\])?` +
+	spKey = regexp.MustCompile(`^(?i)(?:(?:api|access|secret|private|encryption|signing|auth|master|account|shared)[ _-]?key|secret|token)(?:\[\d*\])?` +
 		`(?:(?:(?:\\*["'` + "`" + `]){1,2}\]?|\])?[!?]?(?:\*\*)?(?: \*?string)?` + pwGap + `(:=|\?=|=>|[!=]==?|=|:|：)(?:\*\*)?` + pwGap + `|(` + pwGap + `))`)
 	spScheme = regexp.MustCompile(`^(?i:bearer|basic|token) +`)
 	// spPlace:網址(帶帳密的不算)、路徑與資源名稱,不是憑證。base64 也會用 / 開頭,所以第一段要像目錄名
@@ -38,9 +39,13 @@ const spARNMax = 150
 // findSecretPair 依序回報每個憑證:[a:v) 保留,[v:b) 是要遮的值。
 func findSecretPair(s string, emit func(a, v, b int)) {
 	for i := 0; i < len(s); {
+		if i = spStart(s, i); i < 0 {
+			return
+		}
 		m := spKey.FindStringSubmatchIndex(s[i:])
 		if m == nil {
-			return
+			i++
+			continue
 		}
 		a, v := i+m[0], i+m[1]
 		sep := ""
@@ -89,6 +94,24 @@ func findSecretPair(s string, emit func(a, v, b int)) {
 			i = v
 		}
 	}
+}
+
+// spWords 是 spKey 鍵名的開頭。
+var spWords = []string{"access", "account", "api", "auth", "encryption", "master", "private", "secret", "shared", "signing", "token"}
+
+// spStart 回傳從 i 起第一個 spWords(不分大小寫)的位置,沒有就回 -1。
+func spStart(s string, i int) int {
+	for ; i < len(s); i++ {
+		switch s[i] | 0x20 {
+		case 'a', 'e', 'm', 'p', 's', 't':
+			for _, w := range spWords {
+				if w[0] == s[i]|0x20 && len(s)-i >= len(w) && strings.EqualFold(s[i:i+len(w)], w) {
+					return i
+				}
+			}
+		}
+	}
+	return -1
 }
 
 // spEnd 回傳值的結尾:空白、引號或反斜線;沒有引號時標點、括號與非 ASCII 的字也算(值後面接中文)。

@@ -183,12 +183,14 @@ func TestRedactSecretPairRandom(t *testing.T) {
 
 func TestRedactSecretPairLinear(t *testing.T) {
 	const size = 400_000
+	rule := DefaultRedactPatterns()
+	rule = rule[len(rule)-1:] // 只量這條,其他規則有自己的測試
 	for _, unit := range []string{"token", "token ", "token=", "token:", "token: ", "token==", "token=\"", "token=\"a", "token: 'a", "--token ", "--token", "token=https://", "token=/ab/", "token=a.", "token=a(", "token=a<", "token: str=", "token: str ", "token=\\", "token=\\\"", "token=Bearer ", "token=\"Bearer", "token=x[REDACTED", "token=${", "token=\"{", "token=1", "token\"", "token string ", "api ", "-", " ", "{", "<a", "."} {
 		body := "token: " + strings.Repeat(unit, size/len(unit))
 		b, _ := json.Marshal(body)
 		for _, s := range []string{body, string(b), `token="` + body[7:]} {
 			start := time.Now()
-			Redact(s)
+			RedactCount(s, rule)
 			if d := time.Since(start); d > 5*time.Second {
 				t.Errorf("%q × %d 花了 %v", unit, size/len(unit), d)
 			}
