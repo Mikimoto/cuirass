@@ -63,6 +63,7 @@ func TestRedactSecretPair(t *testing.T) {
 		// base64 可以用 + 開頭
 		{"aws_secret_access_key = \"§\"", "+JalrXUtnFEMI7K7MDENG/bPxRfiCYzEXAMPLE1"},
 		{"encryption_key: '§'", "+8Zq1abcd="},
+		{"client_secret: \"§\"", "+A1b2C3d4E5f6G7h"},
 		{"API key：§，請勿外流", "abc123def456"},
 		{"API key：§。", "abc123def456"},
 		// 旗標的值剛好以 key 開頭,不是鍵名 secret key
@@ -106,7 +107,7 @@ func TestRedactSecretPairKeeps(t *testing.T) {
 		"secret: arn:aws:secretsmanager:us-east-1:123456789012:secret:prod/db-a1b2C3", `secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:prod/db-a1b2C3"`, "name\tarn:aws:secretsmanager:us-east-1:123456789012:secret:prod/db-a1b2C3\tx", "arn:aws:secretsmanager:us-east-1:123456789012:secret:prod/db-a1b2C3\narn:aws:secretsmanager:us-east-1:123456789012:secret:prod/db-a1b2C3", "Resource: arn:aws:secretsmanager:*:*:secret:prod/db1-abc", "Resource: \"arn:aws:secretsmanager:us-east-1:<account-id>:secret:prod/db-a1b2C3\"", "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:app1/db-*",
 		"private_key: certs/server1.pem", "signing_key: \"config/keys/2024.pem\"", "token: /v1/auth/token1", "secret: s3://bucket1/key", "secret: \"op://vault/item1/field\"",
 		"secretKey: Uint8Array", "secretKey: Uint8Array;", "add_encryption_key = 0xc0506617", "token: \"0x06000001\"", `print("token: "+token1234x)`, `f("token: "+token1234x+"y")`,
-		`token = "the next token after 2 lines"`, `token: "OAuth2.0 token"`, `raise ValueError("bad token: ", token1234x)`, "if token == token12345x:", "if token == nil {", "use --token to log in", "--token string   login token v12345678", "API_TOKEN_FILE: /run/x", "a token12345 b", "token ab123456",
+		`token = "the next token after 2 lines"`, `token: "OAuth2.0 token"`, `raise ValueError("bad token: ", token1234x)`, "if token == token12345x:", "token!=expected1", "if token!==expected1 {", `x = "token: "+token1234x`, "if token == nil {", "use --token to log in", "--token string   login token v12345678", "API_TOKEN_FILE: /run/x", "a token12345 b", "token ab123456",
 	} {
 		if got, n := RedactCount(in, nil); got != in || n != 0 {
 			t.Errorf("%q 被改成 %q(%d 筆)", in, got, n)
@@ -133,6 +134,8 @@ func TestRedactSecretPairStructure(t *testing.T) {
 		{`{"a":"token: abc12345\nuser: \"bob\""}`, `{"a":"token: ` + spMark + `\nuser: \"bob\""}`},
 		{"log\n" + `{"a":"--token abc12345"}` + "\ntoken: abc12345", "log\n" + `{"a":"--token ` + spMark + `"}` + "\ntoken: " + spMark},
 		{"token=abc12345 token=abc12345", "token=" + spMark + " token=" + spMark},
+		{"token: abc12345-ghp_" + strings.Repeat("a", 36) + "-def12345 x", "token: " + spMark + " x"},
+		{"token: ghp_" + strings.Repeat("a", 36) + "-def12345", "token: " + spMark},
 		{"token=https://h/?token=abc12345", "token=https://h/?token=" + spMark},
 		{`token: "api_key=abc12345 x"`, `token: "api_key=` + spMark + ` x"`},
 	} {

@@ -67,10 +67,14 @@ func findSecretPair(s string, emit func(a, v, b int)) {
 			i = v
 			continue
 		}
+		if sep == "=" && s[i+m[2]-1] == '!' {
+			sep = "!=" // token!=x:! 被當成鍵名後的 TypeScript 記號
+		}
 		if t := pwTyped.FindStringSubmatchIndex(s[v:min(len(s), v+2*pwCodeMax)]); t != nil && sep == ":" {
 			v += t[2] // token: str = "值"
 		}
-		q := len(pwString.FindString(s[v:]))
+		quote := pwString.FindString(s[v:])
+		q := len(quote)
 		v += q
 		v += len(spScheme.FindString(s[v:]))
 		if spPlace.MatchString(s[v:]) {
@@ -79,8 +83,8 @@ func findSecretPair(s string, emit func(a, v, b int)) {
 		}
 		b := spEnd(s, v, q > 0)
 		// 鍵名後的引號其實是結尾("token: " + x、["token:",1])時,後面接的是這些
-		closing := q > 0 && b > v && (strings.IndexByte(",;:)]}", s[v]) >= 0 || s[v] == '+' && isConcat(s[v+1:b]))
-		if val := s[v:b]; isCredential(val) && spWhole(s[b:], q > 0) && !closing && (q > 0 && !spFill.MatchString(val) ||
+		closing := q > 0 && b > v && (strings.IndexByte(",;:)]}", s[v]) >= 0 || s[v] == '+' && isConcat(s[v+1:b], strings.HasPrefix(s[b:], strings.TrimLeft(quote, "bfruBFRU"))))
+		if val := s[v:b]; isCredential(val) && !pwDone.MatchString(val) && spWhole(s[b:], q > 0) && !closing && (q > 0 && !spFill.MatchString(val) ||
 			q == 0 && !strings.HasSuffix(sep, "==") && sep != "!=" && !(len(val) <= spCodeMax && spCode.MatchString(val))) {
 			if q == 0 {
 				b = v + len(strings.TrimRight(val, ".:"))
@@ -114,8 +118,19 @@ func spStart(s string, i int) int {
 	return -1
 }
 
-// spEnd 回傳值的結尾:空白、引號或反斜線;沒有引號時標點、括號與非 ASCII 的字也算(值後面接中文)。
+// spEnd 回傳值的結尾:空白、引號或反斜線;沒有引號時標點、括號與非 ASCII 的字也算(值後面接中文),別的規則留下的標記是值的一部分。
 func spEnd(s string, v int, quoted bool) int {
+	for {
+		v = spRun(s, v, quoted)
+		m := pwMark1.FindString(s[v:])
+		if m == "" {
+			return v
+		}
+		v += len(m)
+	}
+}
+
+func spRun(s string, v int, quoted bool) int {
 	n := strings.IndexFunc(s[v:], func(r rune) bool {
 		return r <= ' ' || IsJSSpace(r) || strings.ContainsRune("\"'`\\", r) || !quoted && (r >= utf8.RuneSelf || strings.ContainsRune(",;&<>(){}[]", r))
 	})
@@ -125,7 +140,7 @@ func spEnd(s string, v int, quoted bool) int {
 	return v + n
 }
 
-// spWhole:rest 是值後面的文字。引號裡還有空白的是說明文字;沒有引號、後面接開括號的是程式碼(</p>、<br> 與標記除外)。
+// spWhole:rest 是值後面的文字。引號裡還有空白的是說明文字;沒有引號、後面接開括號的是程式碼(</p>、<br> 除外)。
 func spWhole(rest string, quoted bool) bool {
 	if rest == "" {
 		return true
@@ -134,7 +149,7 @@ func spWhole(rest string, quoted bool) bool {
 		r, _ := utf8.DecodeRuneInString(rest)
 		return r == '\n' || r == '\r' || r > ' ' && !IsJSSpace(r)
 	}
-	return strings.IndexByte("([{<", rest[0]) < 0 || strings.HasPrefix(rest, "</") || strings.HasPrefix(rest, "<br") || strings.HasPrefix(rest, "[REDACTED")
+	return strings.IndexByte("([{<", rest[0]) < 0 || strings.HasPrefix(rest, "</") || strings.HasPrefix(rest, "<br")
 }
 
 // isARN:s[a:] 前面是 arn:aws:secretsmanager:區域:帳號:。
@@ -145,8 +160,9 @@ func isARN(s string, a int) bool {
 }
 
 // isConcat:+ 後面的 s 是接起來的程式碼,不是 base64(base64 也用 + 開頭,但沒有括號與標點)。
-func isConcat(s string) bool {
-	return strings.ContainsAny(s, "()[]{},;") || strings.HasSuffix(s, "+") || len(s) <= spCodeMax && spIdent.MatchString(s)
+// closed:s 後面緊接成對的結尾引號。程式碼的變數名後面不會緊接引號,要先有一個 +。
+func isConcat(s string, closed bool) bool {
+	return strings.HasSuffix(s, "+") || !closed && (strings.ContainsAny(s, "()[]{},;") || len(s) <= spCodeMax && spIdent.MatchString(s))
 }
 
 func isCredential(s string) bool {
