@@ -17,10 +17,10 @@ var (
 	spKey = regexp.MustCompile(`(?i)(?:(?:api|access|secret|private|encryption|signing|auth|master|account|shared)[ _-]?key|secret|token)(?:\[\d*\])?` +
 		`(?:(?:(?:\\*["'` + "`" + `]){1,2}\]?|\])?[!?]?(?:\*\*)?(?: \*?string)?` + pwGap + `(:=|\?=|=>|[!=]==?|=|:|：)(?:\*\*)?` + pwGap + `|(` + pwGap + `))`)
 	spScheme = regexp.MustCompile(`^(?i:bearer|basic|token) +`)
-	// spPlace:網址、路徑與資源名稱,不是憑證。base64 也會用 / 開頭,所以第一段要像目錄名
-	spPlace = regexp.MustCompile(`^(?:[a-z][a-z0-9+.-]{0,20}://|~?/(?:[a-z]{2,}\d?|v\d|Users|Library)/|~/|\.\.?/|arn:|projects/|[\w./-]{1,200}\.(?:pem|key|crt|cer|p12|pfx|jks|txt|json|ya?ml|env)(?:[\s"'` + "`" + `\\,;)}\]]|$))`)
+	// spPlace:網址(帶帳密的不算)、路徑與資源名稱,不是憑證。base64 也會用 / 開頭,所以第一段要像目錄名
+	spPlace = regexp.MustCompile(`^(?:[a-z][a-z0-9+.-]{0,20}://[^@/?#\s"'` + "`" + `\\]*(?:[/?#\s"'` + "`" + `\\]|$)|~?/(?:[a-z]{2,}\d?|v\d|Users|Library)/|~/|\.\.?/|arn:|projects/|[\w./-]{1,200}\.(?:pem|key|crt|cer|p12|pfx|jks|txt|json|ya?ml|env)(?:[\s"'` + "`" + `\\,;)}\]]|$))`)
 	// spARN:AWS 的資源名稱裡有 :secret:名稱,那個 secret 不是鍵名
-	spARN    = regexp.MustCompile(`arn:[\w:-]*:$`)
+	spARN    = regexp.MustCompile(`(?:^|\W)arn:[\w-]+:[\w-]+:[\w-]*:\d*:$`)
 	spNumber = regexp.MustCompile(`^[-+]?[\d.]+(?:[eE][-+]?\d+)?$|^-?0x[0-9a-fA-F]{1,8}$`)
 	// spCode:變數名、屬性與 shell 變數。一段最多 23 個字:Vault 的舊權杖是 s. 加 24 個字
 	spCode  = regexp.MustCompile(`^[&*$@:]*[A-Za-z_]\w*(?:(?:\.[A-Za-z_]\w{0,22})+|(?i:key|token|secret))$|^\$[A-Z_][A-Z0-9_]*$`)
@@ -45,11 +45,19 @@ func findSecretPair(s string, emit func(a, v, b int)) {
 		sep := ""
 		if m[2] >= 0 {
 			sep = s[i+m[2] : i+m[3]]
-		} else if m[4] == m[5] || !(pwText{s: s, end: len(s)}).isFlag(a) {
-			i = v
-			continue
+		} else {
+			if len(s) > a+len("secret ") && strings.EqualFold(s[a:a+len("secret ")], "secret ") {
+				v = a + len("secret ") // --secret key-abc123:key 是值的開頭,不是鍵名 secret key
+			} else if m[4] == m[5] {
+				i = v
+				continue
+			}
+			if !(pwText{s: s, end: len(s)}).isFlag(a) {
+				i = v
+				continue
+			}
 		}
-		if spARN.MatchString(s[max(0, a-spARNMax):a]) {
+		if sep == ":" && strings.EqualFold(s[a:i+m[2]], "secret") && isARN(s, a) {
 			i = v
 			continue
 		}
@@ -103,6 +111,13 @@ func spWhole(rest string, quoted bool) bool {
 		return r == '\n' || r == '\r' || r > ' ' && !IsJSSpace(r)
 	}
 	return strings.IndexByte("([{<", rest[0]) < 0 || strings.HasPrefix(rest, "</") || strings.HasPrefix(rest, "<br") || strings.HasPrefix(rest, "[REDACTED")
+}
+
+// isARN:s[a:] 前面是 arn:aws:secretsmanager:區域:帳號:。
+func isARN(s string, a int) bool {
+	start := max(0, a-spARNMax)
+	loc := spARN.FindStringIndex(s[start:a])
+	return loc != nil && (start == 0 || loc[0] > 0) // 切斷的地方不算字的開頭
 }
 
 // isConcat:+ 後面的 s 是接起來的程式碼,不是 base64(base64 也用 + 開頭,但沒有括號與標點)。

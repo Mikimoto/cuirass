@@ -56,7 +56,7 @@ func TestRedactSecretPair(t *testing.T) {
 		// secret 後面接 key 是同一個鍵名
 		{"secret_key = \"§\"", "abc123def456"},
 		{"secretKey: §", "abc123def456"},
-		{"stripe_secret_key: §", "sk_live_51Habc123def456ghi789"},
+		{"stripe_secret_key: §", "made-up-51Habc123def456"},
 		{"Secret Key: §", "abc123def456"},
 		{"SECRET_KEY: §", "abc123def456"},
 		{"minio login --secret-key §", "abc123def456"},
@@ -65,6 +65,14 @@ func TestRedactSecretPair(t *testing.T) {
 		{"encryption_key: '§'", "+8Zq1abcd="},
 		{"API key：§，請勿外流", "abc123def456"},
 		{"API key：§。", "abc123def456"},
+		// 旗標的值剛好以 key 開頭,不是鍵名 secret key
+		{"mytool --secret § x", "key-abc123def456"},
+		{"mytool --client-secret §", "key-abc123def456"},
+		// 不是 ARN、有帳密的網址
+		{"warn:auth:token=§", "abc123def456"},
+		{"arn:aws:iam::123456789012:token=§", "abc123def456"},
+		{"secret: §", "redis://:s3cr3tpw1@host"},
+		{"token: \"§\"", "https://abc123def456@host/x"},
 		{"vault_token: §", "s.iyNUhq8Ov4hIAx6snw5mB2nL"},
 		{"char token[33] = \"§\";", "abc123def456"},
 		{"api_key ?= §", "abc123def456"},
