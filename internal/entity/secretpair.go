@@ -27,11 +27,19 @@ var (
 	// spCode:變數名、屬性與 shell 變數。一段最多 23 個字:Vault 的舊權杖是 s. 加 24 個字
 	spCode  = regexp.MustCompile(`^[&*$@:]*(?:[A-Za-z_]\w{0,22}(?:\.[A-Za-z_]\w{0,22})+|(?:[A-Za-z_]\w*)?(?i:key|token|secret)|Uint8Array)$|^\$[A-Z_][A-Z0-9_]*$`)
 	spIdent = regexp.MustCompile(`^[A-Za-z_]\w{0,22}(?:\.\w{1,23})*$`)
+	spMixed = regexp.MustCompile(`\[REDACTED(?::(?:api-key|gemini-key|slack-token|jwt))?\]`)
+	spAlnum = regexp.MustCompile(`[A-Za-z0-9]`)
 	spFill  = regexp.MustCompile(`\$?\{[^{}]*\}|\$\(|%[sdvq]|^<[A-Za-z][\w -]*>`)
 )
 
 // spCodeMax:沒有引號的變數名最長多少;更長的當成憑證(SendGrid 的金鑰也用點隔開)。
 const spCodeMax = 40
+
+// spKeyMax:一個鍵名(含 [33])最多多長。
+const spKeyMax = 24
+
+// spLineMax:往前最多看多遠,判斷引號是開頭還是結尾。
+const spLineMax = 1000
 
 // spARNMax:arn: 離 secret: 最多多遠。
 const spARNMax = 150
@@ -76,6 +84,7 @@ func findSecretPair(s string, emit func(a, v, b int)) {
 		quote := pwString.FindString(s[v:])
 		q := len(quote)
 		v += q
+		from := v // api_key = token = "值":token 也可能是下一個鍵名,不是 scheme
 		v += len(spScheme.FindString(s[v:]))
 		if spPlace.MatchString(s[v:]) {
 			i = v + 1 // 網址裡可能還有 ?token=值
@@ -83,8 +92,8 @@ func findSecretPair(s string, emit func(a, v, b int)) {
 		}
 		b := spEnd(s, v, q > 0)
 		// 鍵名後的引號其實是結尾("token: " + x、["token:",1])時,後面接的是這些
-		closing := q > 0 && b > v && (strings.IndexByte(",;:)]}", s[v]) >= 0 || s[v] == '+' && isConcat(s[v+1:b], strings.HasPrefix(s[b:], strings.TrimLeft(quote, "bfruBFRU"))))
-		if val := s[v:b]; isCredential(val) && !pwDone.MatchString(val) && spWhole(s[b:], q > 0) && !closing && (q > 0 && !spFill.MatchString(val) ||
+		closing := q > 0 && b > v && (strings.IndexByte(",;:)]}", s[v]) >= 0 || s[v] == '+' && isConcat(s, v, b, strings.TrimLeft(quote, "bfruBFRU")))
+		if val := s[v:b]; (isCredential(val) && !pwDone.MatchString(val) || isMixed(val)) && spWhole(s[b:], q > 0) && !closing && (q > 0 && !spFill.MatchString(val) ||
 			q == 0 && !strings.HasSuffix(sep, "==") && sep != "!=" && !(len(val) <= spCodeMax && spCode.MatchString(val))) {
 			if q == 0 {
 				b = v + len(strings.TrimRight(val, ".:"))
@@ -93,9 +102,10 @@ func findSecretPair(s string, emit func(a, v, b int)) {
 			i = b
 			continue
 		}
-		// 不是憑證:沒有引號時,值裡面更短的一段也不會是。引號裡可能還有別的鍵名
-		if i = b; q > 0 {
-			i = v
+		// 不是憑證:引號裡可能還有別的鍵名。沒有引號時,值裡面更短的一段也不會是,
+		// 只要看結尾是不是另一個鍵名(api_key = token = "值");只退一個鍵名的長度,才不會重複掃
+		if i = v; q == 0 {
+			i = max(from, b-spKeyMax)
 		}
 	}
 }
@@ -159,10 +169,27 @@ func isARN(s string, a int) bool {
 	return loc != nil && (start == 0 || loc[0] > 0) // 切斷的地方不算字的開頭
 }
 
-// isConcat:+ 後面的 s 是接起來的程式碼,不是 base64(base64 也用 + 開頭,但沒有括號與標點)。
-// closed:s 後面緊接成對的結尾引號。程式碼的變數名後面不會緊接引號,要先有一個 +。
-func isConcat(s string, closed bool) bool {
-	return strings.HasSuffix(s, "+") || !closed && (strings.ContainsAny(s, "()[]{},;") || len(s) <= spCodeMax && spIdent.MatchString(s))
+// isConcat:s[v:b] 是 + 接起來的程式碼("token: "+x+"y"),不是 base64(base64 也用 + 開頭)。
+// 後面緊接成對的引號時,變數名與引號之間要有 + 或標點;同一行前面的引號都成對時,quote 是開頭,裡面就是值。
+func isConcat(s string, v, b int, quote string) bool {
+	val := s[v+1 : b]
+	code := strings.HasSuffix(val, "+") || strings.ContainsAny(val, "()[]{},;")
+	if !strings.HasPrefix(s[b:], quote) {
+		return code || len(val) <= spCodeMax && spIdent.MatchString(val)
+	}
+	if !code {
+		return false
+	}
+	start := max(0, v-len(quote)-spLineMax)
+	line := s[start : v-len(quote)]
+	nl := max(strings.LastIndexByte(line, '\n'), strings.LastIndex(line, `\n`))
+	return (start == 0 || nl >= 0) && strings.Count(line[nl+1:], quote)%2 == 1
+}
+
+// isMixed:值的一段已經被別的規則當成金鑰遮掉,旁邊還有字。數字可能只在遮掉的那一段。
+func isMixed(s string) bool {
+	rest := spMixed.ReplaceAllString(s, "")
+	return len(rest) < len(s) && strings.IndexFunc(rest, func(r rune) bool { return r >= utf8.RuneSelf }) < 0 && spAlnum.MatchString(rest)
 }
 
 func isCredential(s string) bool {

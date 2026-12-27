@@ -64,6 +64,14 @@ func TestRedactSecretPair(t *testing.T) {
 		{"aws_secret_access_key = \"§\"", "+JalrXUtnFEMI7K7MDENG/bPxRfiCYzEXAMPLE1"},
 		{"encryption_key: '§'", "+8Zq1abcd="},
 		{"client_secret: \"§\"", "+A1b2C3d4E5f6G7h"},
+		{"client_secret: \"§\"", "+Ab1Cd2Ef3G+"},
+		{"x = \"y\"\nclient_secret: '§' # x", "+Ab1Cd2Ef3G+"},
+		{"don't\nf(\"a\", client_secret=\"§\")", "+Ab1Cd2Ef3G+"},
+		// 連續指定
+		{"api_key = token = \"§\"", "abc12345"},
+		{"self.token = token = '§'", "abc12345"},
+		{"token=api_key=\"§\"", "abc12345"},
+		{"secret: token: §", "abc12345"},
 		{"API key：§，請勿外流", "abc123def456"},
 		{"API key：§。", "abc123def456"},
 		// 旗標的值剛好以 key 開頭,不是鍵名 secret key
@@ -106,7 +114,7 @@ func TestRedactSecretPairKeeps(t *testing.T) {
 		"token_url: https://h/v1/token", "token: https://h/v1/token2", "token: /var/run/secrets/token1", "secret: ./secrets/file1.txt", "secret: arn:aws:secretsmanager:us-east-1:123456789012:secret:x", "secret: projects/p1/secrets/s1/versions/2",
 		"secret: arn:aws:secretsmanager:us-east-1:123456789012:secret:prod/db-a1b2C3", `secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:prod/db-a1b2C3"`, "name\tarn:aws:secretsmanager:us-east-1:123456789012:secret:prod/db-a1b2C3\tx", "arn:aws:secretsmanager:us-east-1:123456789012:secret:prod/db-a1b2C3\narn:aws:secretsmanager:us-east-1:123456789012:secret:prod/db-a1b2C3", "Resource: arn:aws:secretsmanager:*:*:secret:prod/db1-abc", "Resource: \"arn:aws:secretsmanager:us-east-1:<account-id>:secret:prod/db-a1b2C3\"", "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:app1/db-*",
 		"private_key: certs/server1.pem", "signing_key: \"config/keys/2024.pem\"", "token: /v1/auth/token1", "secret: s3://bucket1/key", "secret: \"op://vault/item1/field\"",
-		"secretKey: Uint8Array", "secretKey: Uint8Array;", "add_encryption_key = 0xc0506617", "token: \"0x06000001\"", `print("token: "+token1234x)`, `f("token: "+token1234x+"y")`,
+		"secretKey: Uint8Array", "secretKey: Uint8Array;", "add_encryption_key = 0xc0506617", "token: \"0x06000001\"", `print("token: "+token1234x)`, `f("token: "+token1234x+"y")`, `f("token:"+token1234,"x")`, `f("token: "+token1234x+" y")`, `f("token: "+token1234x+"\n")`, "a = 1\nf('token: '+token1234x+'')", "token = api_key = nextToken", "secret: token: 12345678",
 		`token = "the next token after 2 lines"`, `token: "OAuth2.0 token"`, `raise ValueError("bad token: ", token1234x)`, "if token == token12345x:", "token!=expected1", "if token!==expected1 {", `x = "token: "+token1234x`, "if token == nil {", "use --token to log in", "--token string   login token v12345678", "API_TOKEN_FILE: /run/x", "a token12345 b", "token ab123456",
 	} {
 		if got, n := RedactCount(in, nil); got != in || n != 0 {
@@ -136,6 +144,9 @@ func TestRedactSecretPairStructure(t *testing.T) {
 		{"token=abc12345 token=abc12345", "token=" + spMark + " token=" + spMark},
 		{"token: abc12345-ghp_" + strings.Repeat("a", 36) + "-def12345 x", "token: " + spMark + " x"},
 		{"token: ghp_" + strings.Repeat("a", 36) + "-def12345", "token: " + spMark},
+		// 數字只在別的規則遮掉的那一段
+		{"token: prefix-ghp_a1" + strings.Repeat("a", 34) + "-suffix x", "token: " + spMark + " x"},
+		{"token: ghp_a1" + strings.Repeat("a", 34) + ". x", "token: [REDACTED:api-key]. x"},
 		{"token=https://h/?token=abc12345", "token=https://h/?token=" + spMark},
 		{`token: "api_key=abc12345 x"`, `token: "api_key=` + spMark + ` x"`},
 	} {
@@ -188,7 +199,7 @@ func TestRedactSecretPairLinear(t *testing.T) {
 	const size = 400_000
 	rule := DefaultRedactPatterns()
 	rule = rule[len(rule)-1:] // 只量這條,其他規則有自己的測試
-	for _, unit := range []string{"token", "token ", "token=", "token:", "token: ", "token==", "token=\"", "token=\"a", "token: 'a", "--token ", "--token", "token=https://", "token=/ab/", "token=a.", "token=a(", "token=a<", "token: str=", "token: str ", "token=\\", "token=\\\"", "token=Bearer ", "token=\"Bearer", "token=x[REDACTED", "token=${", "token=\"{", "token=1", "token\"", "token string ", "api ", "-", " ", "{", "<a", "."} {
+	for _, unit := range []string{"token", "token ", "token=", "token:", "token: ", "token==", "token=\"", "token=\"a", "token: 'a", "--token ", "--token", "token=https://", "token=/ab/", "token=a.", "token=a(", "token=a<", "token: str=", "token: str ", "token=\\", "token=\\\"", "token=Bearer ", "token=\"Bearer", "token=x[REDACTED", "token=x[REDACTED:api-key]", "token=\"+a+\"", "token=api_key", "token=api_key=", "token = api_key = ", "token = ", "token: token ", "token=${", "token=\"{", "token=1", "token\"", "token string ", "api ", "-", " ", "{", "<a", "."} {
 		body := "token: " + strings.Repeat(unit, size/len(unit))
 		b, _ := json.Marshal(body)
 		for _, s := range []string{body, string(b), `token="` + body[7:]} {
