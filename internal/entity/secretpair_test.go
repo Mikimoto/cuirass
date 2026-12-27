@@ -68,6 +68,9 @@ func TestRedactSecretPair(t *testing.T) {
 		// 旗標的值剛好以 key 開頭,不是鍵名 secret key
 		{"mytool --secret § x", "key-abc123def456"},
 		{"mytool --client-secret §", "key-abc123def456"},
+		{"mytool --secret  § x", "abc123def456"},
+		{"mytool --client-secret \t§", "abc123def456"},
+		{"mytool --secret  §", "key-abc123def456"},
 		// 不是 ARN、有帳密的網址
 		{"warn:auth:token=§", "abc123def456"},
 		{"arn:aws:iam::123456789012:token=§", "abc123def456"},

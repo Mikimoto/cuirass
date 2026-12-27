@@ -46,7 +46,7 @@ func findSecretPair(s string, emit func(a, v, b int)) {
 		if m[2] >= 0 {
 			sep = s[i+m[2] : i+m[3]]
 		} else {
-			if len(s) > a+len("secret ") && strings.EqualFold(s[a:a+len("secret ")], "secret ") {
+			if n := len("secret key"); len(s) >= a+n && strings.EqualFold(s[a:a+n], "secret key") {
 				v = a + len("secret ") // --secret key-abc123:key 是值的開頭,不是鍵名 secret key
 			} else if m[4] == m[5] {
 				i = v
